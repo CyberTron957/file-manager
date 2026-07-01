@@ -1,0 +1,159 @@
+import { useRef, useState } from 'react';
+import { useAppStore } from '../store';
+import { pathParts } from '../utils';
+
+export function Toolbar() {
+  const {
+    currentPath, history, historyIndex,
+    goBack, goForward, goUp, refresh,
+    showHidden, toggleHidden,
+  } = useAppStore();
+
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathInput, setPathInput] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const canBack    = historyIndex > 0;
+  const canForward = historyIndex < history.length - 1;
+  const canUp      = currentPath !== '/' && currentPath !== '';
+
+  const parts = pathParts(currentPath);
+
+  const handleAddressClick = () => {
+    setPathInput(currentPath);
+    setEditingPath(true);
+    setTimeout(() => { inputRef.current?.select(); }, 20);
+  };
+
+  const handlePathSubmit = () => {
+    const val = pathInput.trim();
+    setEditingPath(false);
+    if (val && val !== currentPath) {
+      useAppStore.getState().navigate(val);
+    }
+  };
+
+  const handlePathKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') handlePathSubmit();
+    if (e.key === 'Escape') setEditingPath(false);
+  };
+
+  const navigateToPart = (index: number) => {
+    const path = '/' + parts.slice(0, index + 1).join('/');
+    useAppStore.getState().navigate(path);
+  };
+
+  return (
+    <div className="toolbar">
+      {/* Nav buttons */}
+      <div className="toolbar-nav">
+        <button
+          className="nav-btn"
+          onClick={goBack}
+          disabled={!canBack}
+          title="Back (⌘[)"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>
+          </svg>
+        </button>
+        <button
+          className="nav-btn"
+          onClick={goForward}
+          disabled={!canForward}
+          title="Forward (⌘])"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z"/>
+          </svg>
+        </button>
+        <button
+          className="nav-btn"
+          onClick={goUp}
+          disabled={!canUp}
+          title="Up (⌘↑)"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z"/>
+          </svg>
+        </button>
+        <button
+          className="nav-btn"
+          onClick={refresh}
+          title="Refresh (⌘R)"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M17.65 6.35A7.96 7.96 0 0012 4C7.58 4 4 7.58 4 12s3.58 8 8 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div className="toolbar-separator" />
+
+      {/* Address bar */}
+      <div className="address-bar" onClick={!editingPath ? handleAddressClick : undefined}>
+        {editingPath ? (
+          <input
+            ref={inputRef}
+            className="address-input visible"
+            value={pathInput}
+            onChange={e => setPathInput(e.target.value)}
+            onKeyDown={handlePathKeyDown}
+            onBlur={handlePathSubmit}
+            spellCheck={false}
+          />
+        ) : (
+          <div className="breadcrumbs">
+            <span
+              className="breadcrumb-item"
+              onClick={e => { e.stopPropagation(); useAppStore.getState().navigate('/'); }}
+            >
+              /
+            </span>
+            {parts.map((part, i) => (
+              <span key={i} style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                <span className="breadcrumb-sep">›</span>
+                <span
+                  className="breadcrumb-item"
+                  onClick={e => { e.stopPropagation(); navigateToPart(i); }}
+                >
+                  {part}
+                </span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="toolbar-separator" />
+
+      {/* Hidden files toggle */}
+      <button
+        className="nav-btn"
+        onClick={toggleHidden}
+        title={showHidden ? 'Hide hidden files' : 'Show hidden files'}
+        style={{ color: showHidden ? 'var(--accent)' : undefined }}
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+          {showHidden ? (
+            <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/>
+          ) : (
+            <path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46A11.804 11.804 0 001 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z"/>
+          )}
+        </svg>
+      </button>
+
+      {/* Search */}
+      <div className="search-wrap">
+        <svg className="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+        </svg>
+        <input
+          className="search-input"
+          placeholder="Search"
+          spellCheck={false}
+        />
+      </div>
+    </div>
+  );
+}
