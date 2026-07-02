@@ -10,6 +10,15 @@ pub fn run() {
             fs_ops::get_home_dir,
             fs_ops::path_exists,
             fs_ops::parent_path,
+            fs_ops::get_item_info,
+            fs_ops::open_file,
+            fs_ops::open_in_terminal,
+            fs_ops::create_folder,
+            fs_ops::create_file,
+            fs_ops::rename_item,
+            fs_ops::trash_items,
+            fs_ops::copy_item,
+            fs_ops::move_item,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
