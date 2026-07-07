@@ -112,7 +112,6 @@ export function FileList() {
   const containerRef = useRef<HTMLDivElement>(null);
   const [newItemType, setNewItemType] = useState<'folder' | 'file' | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [dragPaths, setDragPaths] = useState<string[]>([]);
 
   // Rubber band
   const [rbStart, setRbStart] = useState<{ x: number; y: number } | null>(null);
@@ -291,43 +290,72 @@ export function FileList() {
   }, [rbStart]);
 
   // ── Drag & drop ────────────────────────────────────────
+  const dragPathsRef = useRef<string[]>([]);
+
   const handleDragStart = useCallback((e: React.DragEvent, entry: FileEntry) => {
     const paths = selected.has(entry.path) ? [...selected] : [entry.path];
-    setDragPaths(paths);
+    dragPathsRef.current = paths;
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', paths.join('\n'));
   }, [selected]);
 
   const handleDragOver = useCallback((e: React.DragEvent, entry: FileEntry) => {
-    if (!entry.is_dir) return;
-    if (dragPaths.includes(entry.path)) return;
+    if (dragPathsRef.current.includes(entry.path)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     setDropTarget(entry.path);
-  }, [dragPaths]);
+  }, []);
 
   const handleDragLeave = useCallback(() => setDropTarget(null), []);
 
   const handleDrop = useCallback(async (e: React.DragEvent, entry: FileEntry) => {
     e.preventDefault();
     setDropTarget(null);
-    if (!entry.is_dir) return;
-    const paths = dragPaths.filter(p => p !== entry.path);
+    const paths = dragPathsRef.current.filter(p => p !== entry.path);
     if (!paths.length) return;
     const { invoke } = await import('@tauri-apps/api/core');
     try {
-      for (const src of paths) {
-        const name = src.split('/').pop()!;
-        const dst = entry.path === '/' ? `/${name}` : `${entry.path}/${name}`;
-        await invoke('move_item', { from: src, to: dst });
+      if (entry.is_dir) {
+        for (const src of paths) {
+          const name = src.split('/').pop()!;
+          const dst = entry.path === '/' ? `/${name}` : `${entry.path}/${name}`;
+          await invoke('move_item', { from: src, to: dst });
+        }
+        useAppStore.getState().clearSelection();
+        await useAppStore.getState().refresh();
+        useAppStore.getState().addToast(`Moved ${paths.length} item${paths.length > 1 ? 's' : ''} into "${entry.name}"`, 'success');
+      } else {
+        // Target is a file, automatically create a new folder
+        const existingNames = new Set(entries.map(e => e.name));
+        let folderName = 'New Folder';
+        let n = 2;
+        while (existingNames.has(folderName)) {
+          folderName = `New Folder ${n}`;
+          n++;
+        }
+        const dir = entry.path.split('/').slice(0, -1).join('/') || '/';
+        const newFolderPath = dir === '/' ? `/${folderName}` : `${dir}/${folderName}`;
+        
+        await invoke('create_folder', { path: newFolderPath });
+        
+        const targetName = entry.path.split('/').pop()!;
+        const targetDst = `${newFolderPath}/${targetName}`;
+        await invoke('move_item', { from: entry.path, to: targetDst });
+        
+        for (const src of paths) {
+          const name = src.split('/').pop()!;
+          const dst = `${newFolderPath}/${name}`;
+          await invoke('move_item', { from: src, to: dst });
+        }
+        
+        useAppStore.getState().clearSelection();
+        await useAppStore.getState().refresh();
+        useAppStore.getState().addToast(`Created folder "${folderName}" with ${paths.length + 1} items`, 'success');
       }
-      useAppStore.getState().clearSelection();
-      await useAppStore.getState().refresh();
-      useAppStore.getState().addToast(`Moved ${paths.length} item${paths.length > 1 ? 's' : ''} into "${entry.name}"`, 'success');
     } catch (err) {
       useAppStore.getState().addToast(`Move failed: ${String(err)}`, 'error');
     }
-  }, [dragPaths]);
+  }, [entries]);
 
   // ── Context menu ───────────────────────────────────────
   const handleItemContextMenu = useCallback((e: React.MouseEvent, entry: FileEntry) => {

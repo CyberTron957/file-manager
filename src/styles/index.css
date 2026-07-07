@@ -588,6 +588,11 @@ input {
   outline: none;
 }
 
+.icon-item .rename-input {
+  width: 100%;
+  text-align: center;
+}
+
 /* ── Cut opacity ─────────────────────────────── */
 .file-row.cut-item { opacity: 0.4; }
 
