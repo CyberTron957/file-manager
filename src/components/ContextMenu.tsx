@@ -6,7 +6,7 @@ export function ContextMenu() {
     contextMenu, setContextMenu, selected, entries,
     clipboard,
     openSelected, openInTerminal, copySelected, cutSelected, paste,
-    trashSelected, setRenaming, openProperties,
+    trashSelected, setRenaming, openProperties, currentPath,
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -160,6 +160,23 @@ export function ContextMenu() {
               <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm1 11h-3v3h-2v-3H7v-2h3V8h2v3h3v2z" />
             </span>
             New File
+          </div>
+
+          <div className="ctx-separator" />
+
+          <div className="ctx-item" onClick={action(() => openInTerminal(currentPath))}>
+            <span className="ctx-item-icon">
+              <Icon d="M20 19v1H4v-1l1-1v-5.2c0-2.4 1.6-4.5 4-5.2V7a2 2 0 014 0v.6c2.4.7 4 2.8 4 5.2V18l1 1zm-7 2a1 1 0 01-2 0h2z" />
+            </span>
+            Open in Terminal
+          </div>
+
+          <div className="ctx-item" onClick={action(() => openProperties(currentPath))}>
+            <span className="ctx-item-icon">
+              <Icon d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
+            </span>
+            Properties
+            <span className="ctx-shortcut">⌘I</span>
           </div>
         </>
       )}

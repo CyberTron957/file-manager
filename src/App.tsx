@@ -139,8 +139,8 @@ export default function App() {
       }
 
       // New Folder / New File
-      if (e.metaKey && e.shiftKey && e.key === 'N') { e.preventDefault(); setNewItemModal('folder'); return; }
-      if (e.metaKey && e.altKey  && e.key === 'N')  { e.preventDefault(); setNewItemModal('file'); return; }
+      if (e.metaKey && e.shiftKey && (e.code === 'KeyN' || e.key === 'N' || e.key === 'n')) { e.preventDefault(); setNewItemModal('folder'); return; }
+      if (e.metaKey && e.altKey  && (e.code === 'KeyN' || e.key === 'N' || e.key === 'n'))  { e.preventDefault(); setNewItemModal('file'); return; }
 
       // Toggle hidden files
       if (e.metaKey && e.key === '.') { e.preventDefault(); toggleHidden(); return; }

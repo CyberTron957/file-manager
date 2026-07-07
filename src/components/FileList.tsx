@@ -166,14 +166,96 @@ export function FileList() {
     if (e.key === 'Enter') { e.preventDefault(); openSelected(); return; }
     if (e.key === 'Escape') { clearSelection(); return; }
 
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
       e.preventDefault();
       const currentPath = [...selected][0];
       const currentIdx = displayEntries.findIndex(x => x.path === currentPath);
-      const nextIdx = e.key === 'ArrowDown'
-        ? Math.min(currentIdx + 1, displayEntries.length - 1)
-        : Math.max(currentIdx - 1, 0);
-      if (nextIdx >= 0 && nextIdx < displayEntries.length) {
+      
+      // If nothing is selected, select first or last item
+      if (currentIdx === -1) {
+        if (displayEntries.length > 0) {
+          const defaultPath = (e.key === 'ArrowUp' || e.key === 'ArrowLeft')
+            ? displayEntries[displayEntries.length - 1].path
+            : displayEntries[0].path;
+          select(defaultPath);
+        }
+        return;
+      }
+
+      let nextIdx = currentIdx;
+
+      if (viewMode === 'icons') {
+        if (e.key === 'ArrowRight') {
+          nextIdx = Math.min(currentIdx + 1, displayEntries.length - 1);
+        } else if (e.key === 'ArrowLeft') {
+          nextIdx = Math.max(currentIdx - 1, 0);
+        } else {
+          const items = containerRef.current?.querySelectorAll('.icon-item');
+          if (items && items.length === displayEntries.length) {
+            const currentEl = items[currentIdx] as HTMLElement;
+            const currentRect = currentEl.getBoundingClientRect();
+            const currentCenterX = currentRect.left + currentRect.width / 2;
+
+            if (e.key === 'ArrowDown') {
+              let bestIdx = -1;
+              let minDiffY = Infinity;
+              let minDiffX = Infinity;
+              
+              for (let i = 0; i < items.length; i++) {
+                const el = items[i] as HTMLElement;
+                const r = el.getBoundingClientRect();
+                const diffY = r.top - currentRect.top;
+                if (diffY > 5) {
+                  if (diffY < minDiffY) {
+                    minDiffY = diffY;
+                    minDiffX = Math.abs((r.left + r.width / 2) - currentCenterX);
+                    bestIdx = i;
+                  } else if (Math.abs(diffY - minDiffY) < 5) {
+                    const diffX = Math.abs((r.left + r.width / 2) - currentCenterX);
+                    if (diffX < minDiffX) {
+                      minDiffX = diffX;
+                      bestIdx = i;
+                    }
+                  }
+                }
+              }
+              if (bestIdx !== -1) nextIdx = bestIdx;
+            } else if (e.key === 'ArrowUp') {
+              let bestIdx = -1;
+              let minDiffY = Infinity;
+              let minDiffX = Infinity;
+              
+              for (let i = 0; i < items.length; i++) {
+                const el = items[i] as HTMLElement;
+                const r = el.getBoundingClientRect();
+                const diffY = currentRect.top - r.top;
+                if (diffY > 5) {
+                  if (diffY < minDiffY) {
+                    minDiffY = diffY;
+                    minDiffX = Math.abs((r.left + r.width / 2) - currentCenterX);
+                    bestIdx = i;
+                  } else if (Math.abs(diffY - minDiffY) < 5) {
+                    const diffX = Math.abs((r.left + r.width / 2) - currentCenterX);
+                    if (diffX < minDiffX) {
+                      minDiffX = diffX;
+                      bestIdx = i;
+                    }
+                  }
+                }
+              }
+              if (bestIdx !== -1) nextIdx = bestIdx;
+            }
+          }
+        }
+      } else {
+        if (e.key === 'ArrowDown') {
+          nextIdx = Math.min(currentIdx + 1, displayEntries.length - 1);
+        } else if (e.key === 'ArrowUp') {
+          nextIdx = Math.max(currentIdx - 1, 0);
+        }
+      }
+
+      if (nextIdx >= 0 && nextIdx < displayEntries.length && nextIdx !== currentIdx) {
         const nextPath = displayEntries[nextIdx].path;
         if (e.shiftKey) {
           selectRange([...selected, nextPath]);
@@ -182,7 +264,7 @@ export function FileList() {
         }
       }
     }
-  }, [selected, displayEntries, selectAll, trashSelected, setRenaming, openSelected, clearSelection, select, selectRange]);
+  }, [selected, displayEntries, selectAll, trashSelected, setRenaming, openSelected, clearSelection, select, selectRange, viewMode]);
 
   // ── Rubber band (click-drag on empty space) ───────────
   const handleContainerMouseDown = useCallback((e: React.MouseEvent) => {
