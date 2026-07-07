@@ -183,6 +183,72 @@ pub fn get_quick_locations() -> Vec<QuickLocation> {
 }
 
 #[tauri::command]
+pub fn get_volumes() -> Vec<QuickLocation> {
+    let mut locs = Vec::new();
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(entries) = fs::read_dir("/Volumes") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                // Filter out aliases or hidden files, ensure it's a dir or symlink to dir
+                if let Ok(meta) = fs::symlink_metadata(&path) {
+                    if meta.is_dir() || meta.file_type().is_symlink() {
+                        if let Some(name) = path.file_name() {
+                            let name_str = name.to_string_lossy().to_string();
+                            if !name_str.starts_with('.') && name_str != "Macintosh HD" {
+                                locs.push(QuickLocation {
+                                    name: name_str,
+                                    path: path.to_string_lossy().to_string(),
+                                    icon: "drive".into(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = fs::read_dir("/media") {
+            for entry in entries.flatten() {
+                if let Ok(sub_entries) = fs::read_dir(entry.path()) {
+                    for sub_entry in sub_entries.flatten() {
+                        let path = sub_entry.path();
+                        if let Some(name) = path.file_name() {
+                            locs.push(QuickLocation {
+                                name: name.to_string_lossy().to_string(),
+                                path: path.to_string_lossy().to_string(),
+                                icon: "drive".into(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        for b in b'A'..=b'Z' {
+            let path = format!("{}:\\", b as char);
+            if Path::new(&path).exists() {
+                locs.push(QuickLocation {
+                    name: format!("Local Disk ({}:)", b as char),
+                    path,
+                    icon: "drive".into(),
+                });
+            }
+        }
+    }
+
+    locs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    locs
+}
+
+#[tauri::command]
 pub fn get_home_dir() -> String { dirs_home() }
 
 #[tauri::command]

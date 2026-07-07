@@ -296,6 +296,10 @@ input {
 .sidebar::-webkit-scrollbar { width: 3px; }
 .sidebar::-webkit-scrollbar-thumb { background: var(--bg-raised); border-radius: 4px; }
 
+.sidebar.drag-over {
+  background: var(--bg-raised);
+}
+
 .sidebar-section { margin-bottom: 4px; }
 
 .sidebar-label {

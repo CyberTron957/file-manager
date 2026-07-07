@@ -6,7 +6,7 @@ export function ContextMenu() {
     contextMenu, setContextMenu, selected, entries,
     clipboard,
     openSelected, openInTerminal, copySelected, cutSelected, paste,
-    trashSelected, setRenaming, openProperties, currentPath,
+    trashSelected, setRenaming, openProperties, pinToSidebar, currentPath,
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -118,6 +118,18 @@ export function ContextMenu() {
           </div>
 
           <div className="ctx-separator" />
+
+          {targetIsDir && (
+            <div className="ctx-item" onClick={action(() => {
+              const name = targetPath.split('/').pop() || targetPath;
+              pinToSidebar(targetPath, name);
+            })}>
+              <span className="ctx-item-icon">
+                <Icon d="M16 11V3H8v6H2v12h20V11h-6zm-6-6h4v6h-4V5zm10 14H4v-8h6v2h4v-2h6v8z" />
+              </span>
+              Pin to Sidebar
+            </div>
+          )}
 
           <div className="ctx-item" onClick={action(() => openProperties(targetPath))}>
             <span className="ctx-item-icon">

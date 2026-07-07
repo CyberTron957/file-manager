@@ -7,6 +7,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             fs_ops::list_directory,
             fs_ops::get_quick_locations,
+            fs_ops::get_volumes,
             fs_ops::get_home_dir,
             fs_ops::path_exists,
             fs_ops::parent_path,

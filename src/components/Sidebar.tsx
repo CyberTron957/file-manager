@@ -60,29 +60,83 @@ const iconColors: Record<string, string> = {
 };
 
 export function Sidebar({ sidebarWidth }: SidebarProps) {
-  const { quickLocations, currentPath, navigate } = useAppStore();
+  const { quickLocations, volumes, customLocations, currentPath, navigate, pinToSidebar, unpinFromSidebar } = useAppStore();
+
+  const [dragOver, setDragOver] = React.useState(false);
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(true);
+  };
+
+  const handleDragLeave = () => setDragOver(false);
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const data = e.dataTransfer.getData('text/plain');
+    if (!data) return;
+    const paths = data.split('\n');
+    for (const path of paths) {
+      // Basic check: we only pin folders. But frontend doesn't know if it's a folder here easily unless passed.
+      // We'll just assume they are valid paths.
+      const name = path.split('/').pop() || path;
+      pinToSidebar(path, name);
+    }
+  };
+
+  const renderItem = (loc: { name: string, path: string, icon: string }, isCustom = false) => (
+    <div
+      key={loc.path}
+      className={`sidebar-item ${currentPath === loc.path ? 'active' : ''}`}
+      onClick={() => navigate(loc.path)}
+      title={loc.path}
+    >
+      <span
+        className="sidebar-icon"
+        style={{ color: iconColors[loc.icon] || 'var(--text-muted)' }}
+      >
+        {locationIcons[loc.icon] || locationIcons.drive}
+      </span>
+      <span className="sidebar-name">{loc.name}</span>
+      {isCustom && (
+        <span
+          className="sidebar-unpin"
+          onClick={(e) => { e.stopPropagation(); unpinFromSidebar(loc.path); }}
+          title="Remove from Sidebar"
+        >
+          ×
+        </span>
+      )}
+    </div>
+  );
 
   return (
-    <aside className="sidebar" style={{ width: sidebarWidth }}>
+    <aside
+      className={`sidebar ${dragOver ? 'drag-over' : ''}`}
+      style={{ width: sidebarWidth }}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <div className="sidebar-section">
         <div className="sidebar-label">Quick Access</div>
-        {quickLocations.map((loc) => (
-          <div
-            key={loc.path}
-            className={`sidebar-item ${currentPath === loc.path ? 'active' : ''}`}
-            onClick={() => navigate(loc.path)}
-            title={loc.path}
-          >
-            <span
-              className="sidebar-icon"
-              style={{ color: iconColors[loc.icon] || 'var(--text-muted)' }}
-            >
-              {locationIcons[loc.icon] || locationIcons.drive}
-            </span>
-            <span className="sidebar-name">{loc.name}</span>
-          </div>
-        ))}
+        {quickLocations.map(loc => renderItem(loc))}
       </div>
+
+      {customLocations.length > 0 && (
+        <div className="sidebar-section">
+          <div className="sidebar-label">Pinned</div>
+          {customLocations.map(loc => renderItem(loc, true))}
+        </div>
+      )}
+
+      {volumes.length > 0 && (
+        <div className="sidebar-section">
+          <div className="sidebar-label">Drives</div>
+          {volumes.map(loc => renderItem(loc))}
+        </div>
+      )}
     </aside>
   );
 }

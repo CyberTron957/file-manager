@@ -43,6 +43,8 @@ interface AppState {
 
   // Quick locations
   quickLocations: QuickLocation[];
+  volumes: QuickLocation[];
+  customLocations: QuickLocation[];
 
   // ── Navigation ──
   navigate: (path: string, push?: boolean) => Promise<void>;
@@ -87,6 +89,8 @@ interface AppState {
 
   // ── Quick locations ──
   loadQuickLocations: () => Promise<void>;
+  pinToSidebar: (path: string, name: string) => void;
+  unpinFromSidebar: (path: string) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -110,6 +114,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   contextMenu: null,
   toasts: [],
   quickLocations: [],
+  volumes: [],
+  customLocations: [],
 
   // ── Navigation ──────────────────────────────────────────
   navigate: async (path, push = true) => {
@@ -384,9 +390,38 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // ── Quick locations ─────────────────────────────────────
   loadQuickLocations: async () => {
+    // Load custom locations from local storage
+    try {
+      const stored = localStorage.getItem('filemanager_custom_locations');
+      if (stored) {
+        set({ customLocations: JSON.parse(stored) });
+      }
+    } catch {}
+
     try {
       const locations: QuickLocation[] = await invoke('get_quick_locations');
       set({ quickLocations: locations });
     } catch {}
+
+    try {
+      const vols: QuickLocation[] = await invoke('get_volumes');
+      set({ volumes: vols });
+    } catch {}
+  },
+
+  pinToSidebar: (path: string, name: string) => {
+    const { customLocations, addToast } = get();
+    if (customLocations.some(l => l.path === path)) return; // Already pinned
+    const newLocations = [...customLocations, { name, path, icon: 'folder' }];
+    set({ customLocations: newLocations });
+    localStorage.setItem('filemanager_custom_locations', JSON.stringify(newLocations));
+    addToast(`Pinned "${name}" to sidebar`, 'success');
+  },
+
+  unpinFromSidebar: (path: string) => {
+    const { customLocations } = get();
+    const newLocations = customLocations.filter(l => l.path !== path);
+    set({ customLocations: newLocations });
+    localStorage.setItem('filemanager_custom_locations', JSON.stringify(newLocations));
   },
 }));
