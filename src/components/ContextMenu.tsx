@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useAppStore } from '../store';
+import type { SortCol } from '../types';
 
 export function ContextMenu() {
   const {
@@ -7,6 +8,8 @@ export function ContextMenu() {
     clipboard,
     openSelected, openInTerminal, copySelected, cutSelected, paste,
     trashSelected, setRenaming, openProperties, pinToSidebar, currentPath,
+    sortCol, sortDir, setSortCol, foldersFirst, toggleFoldersFirst,
+    viewMode, resetColumnWidths,
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -45,17 +48,20 @@ export function ContextMenu() {
 
   const action = (fn: () => void) => () => { fn(); close(); };
 
-  // Which selection context?
-  // - If right-clicked on an item: ensure it's selected
-  if (targetPath && !selected.has(targetPath)) {
-    useAppStore.getState().select(targetPath);
-  }
-
   const Icon = ({ d }: { d: string }) => (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
       <path d={d} />
     </svg>
   );
+
+  const Check = () => <Icon d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />;
+
+  const SORT_OPTIONS: { col: SortCol; label: string }[] = [
+    { col: 'name', label: 'Name' },
+    { col: 'kind', label: 'Kind' },
+    { col: 'size', label: 'Size' },
+    { col: 'modified', label: 'Date Modified' },
+  ];
 
   return (
     <div ref={menuRef} className="context-menu" style={style} onContextMenu={e => e.preventDefault()}>
@@ -183,6 +189,37 @@ export function ContextMenu() {
             Open in Terminal
           </div>
 
+          <div className="ctx-separator" />
+
+          <div className="ctx-label">Sort by</div>
+          {SORT_OPTIONS.map(opt => (
+            <div key={opt.col} className="ctx-item" onClick={action(() => setSortCol(opt.col))}>
+              <span className="ctx-item-icon">{sortCol === opt.col && <Check />}</span>
+              {opt.label}
+              {sortCol === opt.col && (
+                <span className="ctx-shortcut">{sortDir === 'asc' ? '↑' : '↓'}</span>
+              )}
+            </div>
+          ))}
+
+          <div className="ctx-item" onClick={action(toggleFoldersFirst)}>
+            <span className="ctx-item-icon">{foldersFirst && <Check />}</span>
+            Keep folders on top
+          </div>
+
+          {viewMode === 'details' && (
+            <>
+              <div className="ctx-separator" />
+              <div className="ctx-item" onClick={action(resetColumnWidths)}>
+                <span className="ctx-item-icon">
+                  <Icon d="M4 6h16v2H4zm0 5h16v2H4zm0 5h10v2H4z" />
+                </span>
+                Reset column widths
+              </div>
+            </>
+          )}
+
+          <div className="ctx-separator" />
           <div className="ctx-item" onClick={action(() => openProperties(currentPath))}>
             <span className="ctx-item-icon">
               <Icon d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />

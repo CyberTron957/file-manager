@@ -37,27 +37,60 @@ export function pathParts(path: string): string[] {
   return path.split('/').filter(Boolean);
 }
 
+/**
+ * "New Folder" → "New Folder 2" when the name is taken, so repeatedly
+ * creating items never fails with "File exists".
+ *
+ * This is the optimistic frontend counterpart to Rust's `unique_dest`, which
+ * remains the authority since it checks the real filesystem. A leading dot is
+ * treated as part of the name, not an extension, so ".env" becomes ".env 2".
+ */
+export function uniqueName(name: string, entries: FileEntry[]): string {
+  const taken = new Set(entries.map(e => e.name));
+  if (!taken.has(name)) return name;
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  for (let n = 2; n < 10000; n++) {
+    const candidate = `${stem} ${n}${ext}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return name;
+}
+
 // ── Sorting ─────────────────────────────────────────────────
+
+/** Natural sort so "file10" comes after "file9", like Finder. */
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
 export function sortEntries(
   entries: FileEntry[],
   col: SortCol,
-  dir: SortDir
+  dir: SortDir,
+  foldersFirst = true
 ): FileEntry[] {
-  return [...entries].sort((a, b) => {
-    // Dirs always first
-    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+  const sorted = [...entries];
+  sorted.sort((a, b) => {
+    if (foldersFirst && a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
 
     let cmp = 0;
     if (col === 'name') {
-      cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      cmp = collator.compare(a.name, b.name);
     } else if (col === 'size') {
       cmp = a.size - b.size;
     } else if (col === 'modified') {
       cmp = a.modified - b.modified;
+    } else if (col === 'kind') {
+      cmp = collator.compare(getFileType(a), getFileType(b));
+      if (cmp === 0) cmp = collator.compare(a.ext, b.ext);
     }
+
+    // Stable, predictable tiebreak instead of relying on filesystem order.
+    if (cmp === 0) cmp = collator.compare(a.name, b.name);
 
     return dir === 'asc' ? cmp : -cmp;
   });
+  return sorted;
 }
 
 // ── File type classification ─────────────────────────────────

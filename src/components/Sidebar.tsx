@@ -60,36 +60,82 @@ const iconColors: Record<string, string> = {
 };
 
 export function Sidebar({ sidebarWidth }: SidebarProps) {
-  const { quickLocations, volumes, customLocations, currentPath, navigate, pinToSidebar, unpinFromSidebar } = useAppStore();
+  const quickLocations = useAppStore(s => s.quickLocations);
+  const volumes = useAppStore(s => s.volumes);
+  const customLocations = useAppStore(s => s.customLocations);
+  const currentPath = useAppStore(s => s.currentPath);
+  const navigate = useAppStore(s => s.navigate);
+  const unpinFromSidebar = useAppStore(s => s.unpinFromSidebar);
 
-  const [dragOver, setDragOver] = React.useState(false);
+  // Path of the sidebar row a drag is hovering, or 'pin' for the empty area.
+  const [dropTarget, setDropTarget] = React.useState<string | null>(null);
 
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragOver(true);
+  const pathsFromDrag = (e: React.DragEvent): string[] => {
+    const data = e.dataTransfer.getData('text/plain');
+    return data ? data.split('\n').filter(Boolean) : [];
   };
 
-  const handleDragLeave = () => setDragOver(false);
+  // ── Dropping on a location moves the files into it ──────
+  const handleItemDragOver = (e: React.DragEvent, loc: { path: string }) => {
+    if (!e.dataTransfer.types.includes('text/plain')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
+    setDropTarget(loc.path);
+  };
+
+  const handleItemDrop = (e: React.DragEvent, loc: { path: string }) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropTarget(null);
+    const paths = pathsFromDrag(e);
+    if (!paths.length) return;
+    useAppStore.getState().transfer(paths, loc.path, e.altKey);
+  };
+
+  // ── Dropping on empty sidebar space pins folders ────────
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('text/plain')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'link';
+    setDropTarget('pin');
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    const related = e.relatedTarget as Node | null;
+    if (related && e.currentTarget.contains(related)) return;
+    setDropTarget(null);
+  };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
-    setDragOver(false);
-    const data = e.dataTransfer.getData('text/plain');
-    if (!data) return;
-    const paths = data.split('\n');
-    for (const path of paths) {
-      // Basic check: we only pin folders. But frontend doesn't know if it's a folder here easily unless passed.
-      // We'll just assume they are valid paths.
-      const name = path.split('/').pop() || path;
-      pinToSidebar(path, name);
+    setDropTarget(null);
+    const paths = pathsFromDrag(e);
+    if (!paths.length) return;
+
+    const store = useAppStore.getState();
+    // Only folders make sense as sidebar shortcuts.
+    const folders = paths.filter(p => store.entries.find(en => en.path === p)?.is_dir);
+    if (!folders.length) {
+      store.addToast('Only folders can be pinned to the sidebar', 'error');
+      return;
+    }
+    for (const path of folders) {
+      store.pinToSidebar(path, path.split('/').pop() || path);
     }
   };
 
   const renderItem = (loc: { name: string, path: string, icon: string }, isCustom = false) => (
     <div
       key={loc.path}
-      className={`sidebar-item ${currentPath === loc.path ? 'active' : ''}`}
+      className={[
+        'sidebar-item',
+        currentPath === loc.path && 'active',
+        dropTarget === loc.path && 'drop-target',
+      ].filter(Boolean).join(' ')}
       onClick={() => navigate(loc.path)}
+      onDragOver={e => handleItemDragOver(e, loc)}
+      onDrop={e => handleItemDrop(e, loc)}
       title={loc.path}
     >
       <span
@@ -113,7 +159,7 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
 
   return (
     <aside
-      className={`sidebar ${dragOver ? 'drag-over' : ''}`}
+      className={`sidebar ${dropTarget === 'pin' ? 'drag-over' : ''}`}
       style={{ width: sidebarWidth }}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}

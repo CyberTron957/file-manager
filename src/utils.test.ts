@@ -1,0 +1,231 @@
+import { describe, it, expect } from 'vitest';
+import {
+  formatSize, formatDate, joinPath, pathParts, sortEntries, getFileType, uniqueName,
+} from './utils';
+import type { FileEntry } from './types';
+
+/** Minimal FileEntry factory — only the fields under test need to vary. */
+function entry(over: Partial<FileEntry> = {}): FileEntry {
+  return {
+    name: 'file.txt',
+    path: '/tmp/file.txt',
+    is_dir: false,
+    size: 0,
+    modified: 0,
+    ext: 'txt',
+    is_hidden: false,
+    is_symlink: false,
+    ...over,
+  };
+}
+
+describe('formatSize', () => {
+  it('renders a dash for directories regardless of byte count', () => {
+    expect(formatSize(0, true)).toBe('—');
+    expect(formatSize(999999, true)).toBe('—');
+  });
+
+  it('formats bytes below 1 KiB without a decimal', () => {
+    expect(formatSize(0, false)).toBe('0 B');
+    expect(formatSize(1, false)).toBe('1 B');
+    expect(formatSize(1023, false)).toBe('1023 B');
+  });
+
+  it('switches unit exactly at each 1024 boundary', () => {
+    expect(formatSize(1024, false)).toBe('1.0 KB');
+    expect(formatSize(1048575, false)).toBe('1024.0 KB');
+    expect(formatSize(1048576, false)).toBe('1.0 MB');
+    expect(formatSize(1073741823, false)).toBe('1024.0 MB');
+    expect(formatSize(1073741824, false)).toBe('1.00 GB');
+  });
+
+  it('keeps two decimals in the gigabyte range', () => {
+    expect(formatSize(1610612736, false)).toBe('1.50 GB');
+  });
+});
+
+describe('formatDate', () => {
+  it('renders a dash for a zero timestamp', () => {
+    // The Rust layer uses 0 as "unknown mtime", so this must not become 1970.
+    expect(formatDate(0)).toBe('—');
+  });
+
+  it('prefixes today with "Today,"', () => {
+    const now = Math.floor(Date.now() / 1000);
+    expect(formatDate(now)).toMatch(/^Today, /);
+  });
+
+  it('omits the year for dates in the current year', () => {
+    const d = new Date();
+    // Mid-year date in the current year, avoiding today so it isn't "Today".
+    const sameYear = new Date(d.getFullYear(), 5, 15, 12, 0, 0);
+    const out = formatDate(Math.floor(sameYear.getTime() / 1000));
+    expect(out).not.toMatch(/\b\d{4}\b/);
+    expect(out).toMatch(/Jun 15/);
+  });
+
+  it('includes the year for dates outside the current year', () => {
+    const old = new Date(2019, 0, 2, 9, 30, 0);
+    const out = formatDate(Math.floor(old.getTime() / 1000));
+    expect(out).toMatch(/2019/);
+  });
+});
+
+describe('joinPath', () => {
+  it('does not double the separator at filesystem root', () => {
+    expect(joinPath('/', 'Users')).toBe('/Users');
+  });
+
+  it('joins a normal directory to a name', () => {
+    expect(joinPath('/Users/me', 'file.txt')).toBe('/Users/me/file.txt');
+  });
+
+  it('tolerates a trailing slash on the base', () => {
+    expect(joinPath('/Users/me/', 'file.txt')).toBe('/Users/me/file.txt');
+  });
+});
+
+describe('pathParts', () => {
+  it('returns an empty array for root', () => {
+    expect(pathParts('/')).toEqual([]);
+  });
+
+  it('splits a path and drops empty segments', () => {
+    expect(pathParts('/Users/me/Documents')).toEqual(['Users', 'me', 'Documents']);
+    expect(pathParts('//Users//me//')).toEqual(['Users', 'me']);
+  });
+});
+
+describe('getFileType', () => {
+  it('classifies directories as folder before consulting the extension', () => {
+    expect(getFileType(entry({ is_dir: true, ext: 'zip' }))).toBe('folder');
+  });
+
+  it('maps known extensions to their class', () => {
+    expect(getFileType(entry({ ext: 'ts' }))).toBe('code');
+    expect(getFileType(entry({ ext: 'png' }))).toBe('image');
+    expect(getFileType(entry({ ext: 'mp3' }))).toBe('audio');
+    expect(getFileType(entry({ ext: 'pdf' }))).toBe('pdf');
+    expect(getFileType(entry({ ext: 'yaml' }))).toBe('config');
+  });
+
+  it('falls back to file for unknown extensions', () => {
+    expect(getFileType(entry({ ext: 'xyzzy' }))).toBe('file');
+    expect(getFileType(entry({ ext: '' }))).toBe('file');
+  });
+});
+
+describe('sortEntries', () => {
+  const dirA = entry({ name: 'alpha', is_dir: true, ext: '', size: 0, modified: 300 });
+  const dirZ = entry({ name: 'zeta', is_dir: true, ext: '', size: 0, modified: 100 });
+  const fileB = entry({ name: 'beta.txt', size: 500, modified: 200 });
+  const fileY = entry({ name: 'yankee.txt', size: 100, modified: 400 });
+
+  it('does not mutate the input array', () => {
+    const input = [fileY, dirA];
+    const copy = [...input];
+    sortEntries(input, 'name', 'asc', true);
+    expect(input).toEqual(copy);
+  });
+
+  it('keeps folders on top when foldersFirst is set, in both directions', () => {
+    const asc = sortEntries([fileB, dirZ, fileY, dirA], 'name', 'asc', true);
+    expect(asc.map(e => e.name)).toEqual(['alpha', 'zeta', 'beta.txt', 'yankee.txt']);
+
+    // Folders must stay on top even when the sort direction flips.
+    const desc = sortEntries([fileB, dirZ, fileY, dirA], 'name', 'desc', true);
+    expect(desc.slice(0, 2).every(e => e.is_dir)).toBe(true);
+    expect(desc.map(e => e.name)).toEqual(['zeta', 'alpha', 'yankee.txt', 'beta.txt']);
+  });
+
+  it('interleaves folders and files when foldersFirst is off', () => {
+    const out = sortEntries([fileB, dirZ, fileY, dirA], 'name', 'asc', false);
+    expect(out.map(e => e.name)).toEqual(['alpha', 'beta.txt', 'yankee.txt', 'zeta']);
+  });
+
+  it('sorts numeric filenames naturally, not lexicographically', () => {
+    const files = [
+      entry({ name: 'file10.txt' }),
+      entry({ name: 'file9.txt' }),
+      entry({ name: 'file1.txt' }),
+    ];
+    const out = sortEntries(files, 'name', 'asc', true);
+    // Lexicographic order would wrongly place file10 before file9.
+    expect(out.map(e => e.name)).toEqual(['file1.txt', 'file9.txt', 'file10.txt']);
+  });
+
+  it('sorts by size and by modified time', () => {
+    const bySize = sortEntries([fileB, fileY], 'size', 'asc', true);
+    expect(bySize.map(e => e.name)).toEqual(['yankee.txt', 'beta.txt']);
+
+    const byModified = sortEntries([fileY, fileB], 'modified', 'asc', true);
+    expect(byModified.map(e => e.name)).toEqual(['beta.txt', 'yankee.txt']);
+  });
+
+  it('groups by kind and falls back to name within a kind', () => {
+    const files = [
+      entry({ name: 'b.png', ext: 'png' }),
+      entry({ name: 'a.ts', ext: 'ts' }),
+      entry({ name: 'a.png', ext: 'png' }),
+    ];
+    const out = sortEntries(files, 'kind', 'asc', true);
+    // 'code' sorts before 'image'; within image, name breaks the tie.
+    expect(out.map(e => e.name)).toEqual(['a.ts', 'a.png', 'b.png']);
+  });
+
+  it('breaks ties by name so equal keys produce a stable order', () => {
+    const same = [
+      entry({ name: 'ccc.txt', size: 10 }),
+      entry({ name: 'aaa.txt', size: 10 }),
+      entry({ name: 'bbb.txt', size: 10 }),
+    ];
+    const out = sortEntries(same, 'size', 'asc', true);
+    expect(out.map(e => e.name)).toEqual(['aaa.txt', 'bbb.txt', 'ccc.txt']);
+  });
+
+  it('is case-insensitive when ordering names', () => {
+    const files = [entry({ name: 'Zebra' }), entry({ name: 'apple' })];
+    const out = sortEntries(files, 'name', 'asc', true);
+    expect(out.map(e => e.name)).toEqual(['apple', 'Zebra']);
+  });
+});
+
+
+describe('uniqueName', () => {
+  const taken = (...names: string[]) => names.map(name => entry({ name }));
+
+  it('returns the name unchanged when it is free', () => {
+    expect(uniqueName('New Folder', [])).toBe('New Folder');
+    expect(uniqueName('New Folder', taken('Other'))).toBe('New Folder');
+  });
+
+  it('starts numbering at 2 on the first collision', () => {
+    expect(uniqueName('New Folder', taken('New Folder'))).toBe('New Folder 2');
+  });
+
+  it('skips past every existing numbered variant', () => {
+    expect(uniqueName('New Folder', taken('New Folder', 'New Folder 2', 'New Folder 3')))
+      .toBe('New Folder 4');
+  });
+
+  it('fills the first gap in the sequence', () => {
+    expect(uniqueName('New Folder', taken('New Folder', 'New Folder 3'))).toBe('New Folder 2');
+  });
+
+  it('inserts the number before the extension', () => {
+    expect(uniqueName('New File.txt', taken('New File.txt'))).toBe('New File 2.txt');
+  });
+
+  it('treats only the final segment as the extension', () => {
+    expect(uniqueName('bundle.tar.gz', taken('bundle.tar.gz'))).toBe('bundle.tar 2.gz');
+  });
+
+  it('treats a leading dot as part of the name, not an extension', () => {
+    // ".env 2" is right; "  2.env" would be wrong.
+    expect(uniqueName('.env', taken('.env'))).toBe('.env 2');
+  });
+
+  it('handles names with no extension', () => {
+    expect(uniqueName('Makefile', taken('Makefile'))).toBe('Makefile 2');
+  });
+});

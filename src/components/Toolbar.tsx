@@ -9,6 +9,7 @@ export function Toolbar() {
     showHidden, toggleHidden,
     viewMode, setViewMode,
     searchQuery, setSearchQuery,
+    previewOpen, togglePreview,
   } = useAppStore();
 
   const [editingPath, setEditingPath] = useState(false);
@@ -146,6 +147,20 @@ export function Toolbar() {
           </svg>
         </button>
       </div>
+
+      {/* Preview panel toggle */}
+      <button
+        className="nav-btn"
+        onClick={togglePreview}
+        title={previewOpen ? 'Hide preview (Space)' : 'Show preview (Space)'}
+        aria-pressed={previewOpen}
+        style={{ color: previewOpen ? 'var(--accent)' : undefined }}
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <line x1="14" y1="4" x2="14" y2="20" />
+        </svg>
+      </button>
 
       {/* Search */}
       <div className="search-wrap">

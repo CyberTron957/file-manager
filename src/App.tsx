@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from './store';
+import { previewTarget, dirtyPaths } from './store/selectors';
+import { useDragResize } from './hooks/useDragResize';
+import { PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH } from './store/settings';
 import { Sidebar }          from './components/Sidebar';
 import { Toolbar }          from './components/Toolbar';
 import { FileList }         from './components/FileList';
@@ -8,7 +11,16 @@ import { StatusBar }        from './components/StatusBar';
 import { ContextMenu }      from './components/ContextMenu';
 import { ToastContainer }   from './components/Toast';
 import { PropertiesPanel }  from './components/PropertiesPanel';
+import { PreviewPane }      from './components/PreviewPane';
 import './styles/index.css';
+
+/** Sidebar resize bounds, and the width its divider snaps back to. */
+const SIDEBAR_W_MIN = 140;
+const SIDEBAR_W_MAX = 380;
+const SIDEBAR_W_DEFAULT = 220;
+
+/** The file list never shrinks below this, however wide the preview is dragged. */
+const LIST_W_FLOOR = 260;
 
 // ── New-item dialog modal ─────────────────────────────────
 
@@ -55,6 +67,49 @@ function NewItemModal({ type, onCommit, onCancel }: {
 
 // ── App root ─────────────────────────────────────────────
 
+/**
+ * Force the window shut, bypassing the close handler below. Wrapped because the
+ * Tauri window API is unavailable outside the app shell (tests, `vite preview`).
+ */
+async function closeWindowNow() {
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().destroy();
+  } catch {
+    // Nothing to close.
+  }
+}
+
+/** Last chance to keep unsaved edits when the window is closing. */
+function UnsavedChangesModal({ paths, onSaveAll, onDiscard, onCancel }: {
+  paths: string[];
+  onSaveAll: () => void;
+  onDiscard: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="modal-backdrop" onClick={onCancel}>
+      <div className="modal" onClick={e => e.stopPropagation()} role="alertdialog" aria-modal="true">
+        <div className="modal-title">Unsaved changes</div>
+        <div className="modal-text">
+          {paths.length === 1
+            ? <>“{paths[0].split('/').pop()}” has unsaved changes.</>
+            : <>{paths.length} files have unsaved changes.</>}
+        </div>
+        <ul className="modal-list">
+          {paths.slice(0, 6).map(p => <li key={p} title={p}>{p.split('/').pop()}</li>)}
+          {paths.length > 6 && <li>and {paths.length - 6} more…</li>}
+        </ul>
+        <div className="modal-actions">
+          <button className="btn btn-ghost" onClick={onCancel}>Cancel</button>
+          <button className="btn btn-ghost" onClick={onDiscard}>Discard</button>
+          <button className="btn btn-primary" onClick={onSaveAll}>Save All</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const {
     navigate, loadQuickLocations,
@@ -67,13 +122,36 @@ export default function App() {
     propertiesPath,
     createFolder, createFile,
     setContextMenu,
+    previewOpen, previewWidth, togglePreview,
+    setPreviewWidth, commitPreviewWidth,
   } = useAppStore();
 
-  const [sidebarWidth, setSidebarWidth] = useState(220);
+  const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_W_DEFAULT);
   const [newItemModal, setNewItemModal] = useState<'folder' | 'file' | null>(null);
-  const isDragging  = useRef(false);
-  const dragStart   = useRef({ x: 0, w: 0 });
-  const handleRef   = useRef<HTMLDivElement>(null);
+  const [closePrompt, setClosePrompt] = useState<string[] | null>(null);
+
+  const sidebarResize = useDragResize({
+    value: sidebarWidth,
+    min: SIDEBAR_W_MIN,
+    max: SIDEBAR_W_MAX,
+    onChange: setSidebarWidth,
+    resetTo: SIDEBAR_W_DEFAULT,
+    label: 'Resize sidebar',
+  });
+
+  const previewResize = useDragResize({
+    value: previewWidth,
+    min: PREVIEW_W_MIN,
+    // Re-read at drag time so the panel can never crowd out the file list,
+    // whatever the window has been resized to since startup.
+    max: () => Math.min(PREVIEW_W_MAX, window.innerWidth - sidebarWidth - LIST_W_FLOOR),
+    onChange: setPreviewWidth,
+    onCommit: commitPreviewWidth,
+    // The divider is on the panel's left edge, so leftward drags widen it.
+    invert: true,
+    resetTo: DEFAULT_PREVIEW_WIDTH,
+    label: 'Resize preview panel',
+  });
 
   // Boot
   useEffect(() => {
@@ -85,11 +163,40 @@ export default function App() {
     boot();
   }, []);
 
+  // Intercept the window close while any buffer has unsaved edits. This is the
+  // only guard on the edit flow: switching files keeps dirty buffers in memory,
+  // so quitting is the one point where work could actually be lost.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const off = await getCurrentWindow().onCloseRequested(event => {
+          const paths = dirtyPaths(useAppStore.getState());
+          if (!paths.length) return; // nothing to lose; let it close
+          event.preventDefault();
+          setClosePrompt(paths);
+        });
+        if (cancelled) off();
+        else unlisten = off;
+      } catch {
+        // Not running inside the app shell, so there is no window to guard.
+      }
+    })();
+
+    return () => { cancelled = true; unlisten?.(); };
+  }, []);
+
   // Global keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement).tagName;
-      const inInput = tag === 'INPUT' || tag === 'TEXTAREA';
+      const el = e.target as HTMLElement;
+      const tag = el.tagName;
+      // `isContentEditable` matters for the code editor arriving in a later
+      // step — CodeMirror's surface is a contenteditable div, not a textarea.
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
 
       // '/' or Cmd+F → focus search
       if (!inInput && (e.key === '/' || (e.key === 'f' && (e.metaKey || e.ctrlKey)))) {
@@ -98,9 +205,17 @@ export default function App() {
         return;
       }
 
-      // Escape → close context menu / properties
+      // Escape → close context menu, otherwise drop the selection
       if (e.key === 'Escape') {
-        setContextMenu(null);
+        const s = useAppStore.getState();
+        if (s.contextMenu) { setContextMenu(null); return; }
+        if (s.renamingPath) { setRenaming(null); return; }
+        // Escape inside the editor belongs to the editor — it closes the find
+        // panel. CodeMirror calls preventDefault but the event still reaches
+        // this window listener, and clearing the selection here would swap the
+        // previewed file out from under the search the user just dismissed.
+        if (inInput) return;
+        s.clearSelection();
         return;
       }
 
@@ -110,6 +225,9 @@ export default function App() {
       if (e.altKey && e.key === 'ArrowLeft')  { e.preventDefault(); goBack(); return; }
       if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); goForward(); return; }
       if (e.altKey && e.key === 'ArrowUp')    { e.preventDefault(); goUp(); return; }
+      // macOS conventions: ⌘↑ goes up a level, ⌘↓ opens the selection.
+      if (e.metaKey && e.key === 'ArrowUp')   { e.preventDefault(); goUp(); return; }
+      if (e.metaKey && e.key === 'ArrowDown') { e.preventDefault(); openSelected(); return; }
       if ((e.key === 'F5') || (e.metaKey && e.key === 'r')) { e.preventDefault(); refresh(); return; }
 
       // Clipboard
@@ -145,6 +263,39 @@ export default function App() {
       // Toggle hidden files
       if (e.metaKey && e.key === '.') { e.preventDefault(); toggleHidden(); return; }
 
+      // Save the previewed buffer. When CodeMirror has focus this never runs —
+      // `inInput` catches its contenteditable surface and its own keymap fires.
+      if (e.metaKey && (e.code === 'KeyS' || e.key === 's')) {
+        e.preventDefault();
+        const s = useAppStore.getState();
+        const t = previewTarget(s);
+        if (t && !t.is_dir) void s.saveBuffer(t.path);
+        return;
+      }
+
+      // Toggle edit mode, opening the panel if it was closed.
+      if (e.metaKey && (e.code === 'KeyE' || e.key === 'e')) {
+        e.preventDefault();
+        const s = useAppStore.getState();
+        if (!s.previewOpen) s.setPreviewOpen(true);
+        s.toggleEditing();
+        return;
+      }
+
+      // Preview panel — Space mirrors Quick Look, ⌘⌥P is the explicit binding.
+      if (e.key === ' ' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        // A focused button treats Space as activation; don't do both.
+        if (el.closest('button')) return;
+        e.preventDefault();
+        togglePreview();
+        return;
+      }
+      if (e.metaKey && e.altKey && (e.code === 'KeyP' || e.key === 'p' || e.key === 'P')) {
+        e.preventDefault();
+        togglePreview();
+        return;
+      }
+
       // Properties
       if (e.metaKey && e.key === 'i') {
         e.preventDefault();
@@ -159,47 +310,24 @@ export default function App() {
     return () => window.removeEventListener('keydown', handler);
   }, [selected, propertiesPath, showHidden]);
 
-  // Sidebar resize drag
-  const onResizeMouseDown = (e: React.MouseEvent) => {
-    isDragging.current = true;
-    dragStart.current  = { x: e.clientX, w: sidebarWidth };
-    handleRef.current?.classList.add('dragging');
-    document.body.style.cursor     = 'col-resize';
-    document.body.style.userSelect = 'none';
-  };
-
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!isDragging.current) return;
-      const delta = e.clientX - dragStart.current.x;
-      setSidebarWidth(Math.max(140, Math.min(380, dragStart.current.w + delta)));
-    };
-    const onUp = () => {
-      if (isDragging.current) {
-        isDragging.current = false;
-        handleRef.current?.classList.remove('dragging');
-        document.body.style.cursor     = '';
-        document.body.style.userSelect = '';
-      }
-    };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup',  onUp);
-    return () => {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup',  onUp);
-    };
-  }, []);
-
   return (
     <div className="app-shell">
       <Toolbar />
 
       <div className="main-layout">
         <Sidebar sidebarWidth={sidebarWidth} />
-        <div ref={handleRef} className="resize-handle" onMouseDown={onResizeMouseDown} />
+        <div {...sidebarResize.handleProps} />
         <div className="content-pane">
           <FileList />
         </div>
+        {previewOpen && (
+          <>
+            <div {...previewResize.handleProps} />
+            <div className="preview-slot" style={{ width: previewWidth }}>
+              <PreviewPane />
+            </div>
+          </>
+        )}
       </div>
 
       <StatusBar />
@@ -219,6 +347,26 @@ export default function App() {
             setNewItemModal(null);
           }}
           onCancel={() => setNewItemModal(null)}
+        />
+      )}
+
+      {/* Quit guard */}
+      {closePrompt && (
+        <UnsavedChangesModal
+          paths={closePrompt}
+          onCancel={() => setClosePrompt(null)}
+          onDiscard={() => { setClosePrompt(null); void closeWindowNow(); }}
+          onSaveAll={async () => {
+            const { saveBuffer } = useAppStore.getState();
+            // Sequential so a conflict on one file stops the quit rather than
+            // racing several writes and closing over the top of a prompt.
+            for (const p of closePrompt) {
+              const ok = await saveBuffer(p);
+              if (!ok) { setClosePrompt(null); return; }
+            }
+            setClosePrompt(null);
+            void closeWindowNow();
+          }}
         />
       )}
     </div>

@@ -1,16 +1,83 @@
+import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
+import { formatSize } from '../utils';
+
+/** Selections larger than this aren't worth a recursive size scan. */
+const SIZE_SCAN_LIMIT = 25;
+const SIZE_DEBOUNCE_MS = 300;
 
 export function StatusBar() {
-  const { entries, selected, currentPath, loading } = useAppStore();
+  const entries = useAppStore(s => s.entries);
+  const selected = useAppStore(s => s.selected);
+  const currentPath = useAppStore(s => s.currentPath);
+  const loading = useAppStore(s => s.loading);
+  const busy = useAppStore(s => s.busy);
+
+  const [selSize, setSelSize] = useState<number | null>(null);
+  const [sizePending, setSizePending] = useState(false);
+  const seq = useRef(0);
 
   const totalItems = entries.length;
-  const selCount   = selected.size;
+  const selCount = selected.size;
 
-  const statusText = loading
-    ? 'Loading…'
-    : selCount > 0
-      ? `${selCount} of ${totalItems} item${totalItems !== 1 ? 's' : ''} selected`
-      : `${totalItems} item${totalItems !== 1 ? 's' : ''}`;
+  useEffect(() => {
+    const mySeq = ++seq.current;
+
+    if (selCount === 0) {
+      setSelSize(null);
+      setSizePending(false);
+      return;
+    }
+
+    const paths = [...selected];
+    const chosen = paths
+      .map(p => entries.find(e => e.path === p))
+      .filter((e): e is NonNullable<typeof e> => Boolean(e));
+
+    // Files carry their size in the listing already — no IPC needed.
+    if (!chosen.some(e => e.is_dir)) {
+      setSelSize(chosen.reduce((sum, e) => sum + e.size, 0));
+      setSizePending(false);
+      return;
+    }
+
+    // Folders need a recursive scan, so debounce it and skip huge selections.
+    if (chosen.length > SIZE_SCAN_LIMIT) {
+      setSelSize(null);
+      setSizePending(false);
+      return;
+    }
+
+    setSizePending(true);
+    const timer = setTimeout(async () => {
+      try {
+        const total: number = await invoke('get_total_size', { paths });
+        if (seq.current !== mySeq) return; // selection moved on
+        setSelSize(total);
+      } catch {
+        if (seq.current === mySeq) setSelSize(null);
+      } finally {
+        if (seq.current === mySeq) setSizePending(false);
+      }
+    }, SIZE_DEBOUNCE_MS);
+
+    return () => clearTimeout(timer);
+  }, [selected, entries, selCount]);
+
+  let statusText: string;
+  if (loading) {
+    statusText = 'Loading…';
+  } else if (busy) {
+    statusText = 'Working…';
+  } else if (selCount > 0) {
+    const base = `${selCount} of ${totalItems} item${totalItems !== 1 ? 's' : ''} selected`;
+    if (selSize !== null) statusText = `${base} · ${formatSize(selSize, false)}`;
+    else if (sizePending) statusText = `${base} · calculating…`;
+    else statusText = base;
+  } else {
+    statusText = `${totalItems} item${totalItems !== 1 ? 's' : ''}`;
+  }
 
   return (
     <div className="status-bar">

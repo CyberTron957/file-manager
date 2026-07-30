@@ -1,0 +1,110 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import type { FileEntry } from '../types';
+
+const convertFileSrc = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc, invoke: vi.fn() }));
+
+import { MediaView } from './MediaView';
+
+function entry(over: Partial<FileEntry> = {}): FileEntry {
+  return {
+    name: 'photo.png',
+    path: '/dir/photo.png',
+    is_dir: false,
+    size: 4096,
+    modified: 0,
+    ext: 'png',
+    is_hidden: false,
+    is_symlink: false,
+    ...over,
+  };
+}
+
+beforeEach(() => {
+  convertFileSrc.mockReset();
+  convertFileSrc.mockImplementation((p: string) => `asset://localhost${p}`);
+});
+
+describe('MediaView', () => {
+  it('renders an image straight from the asset protocol', () => {
+    render(<MediaView entry={entry()} kind="image" />);
+
+    const img = screen.getByAltText('photo.png');
+    expect(img).toHaveAttribute('src', 'asset://localhost/dir/photo.png');
+    expect(convertFileSrc).toHaveBeenCalledWith('/dir/photo.png');
+  });
+
+  it('renders a video with controls', () => {
+    const { container } = render(
+      <MediaView entry={entry({ name: 'clip.mp4', path: '/dir/clip.mp4', ext: 'mp4' })} kind="video" />
+    );
+
+    const video = container.querySelector('video')!;
+    expect(video).toHaveAttribute('src', 'asset://localhost/dir/clip.mp4');
+    expect(video).toHaveAttribute('controls');
+    // Streaming metadata only keeps switching between large files responsive.
+    expect(video).toHaveAttribute('preload', 'metadata');
+  });
+
+  it('renders audio with the filename', () => {
+    const { container } = render(
+      <MediaView entry={entry({ name: 'song.mp3', path: '/dir/song.mp3', ext: 'mp3' })} kind="audio" />
+    );
+
+    expect(container.querySelector('audio')).toHaveAttribute('src', 'asset://localhost/dir/song.mp3');
+    expect(screen.getByText('song.mp3')).toBeInTheDocument();
+  });
+
+  it('hands a PDF to the built-in viewer', () => {
+    const { container } = render(
+      <MediaView entry={entry({ name: 'doc.pdf', path: '/dir/doc.pdf', ext: 'pdf' })} kind="pdf" />
+    );
+
+    const embed = container.querySelector('embed')!;
+    expect(embed).toHaveAttribute('src', 'asset://localhost/dir/doc.pdf');
+    expect(embed).toHaveAttribute('type', 'application/pdf');
+  });
+
+  it('falls back to a card when a decode fails', () => {
+    render(<MediaView entry={entry()} kind="image" />);
+    fireEvent.error(screen.getByAltText('photo.png'));
+
+    expect(screen.getByText("Can't display this file")).toBeInTheDocument();
+    expect(screen.getByText(/4\.0 KB/)).toBeInTheDocument();
+    expect(screen.getByText(/PNG/)).toBeInTheDocument();
+  });
+
+  // Otherwise a broken file would poison the panel for every later selection.
+  it('retries for the next file after a failure', () => {
+    const { rerender } = render(<MediaView entry={entry()} kind="image" />);
+    fireEvent.error(screen.getByAltText('photo.png'));
+    expect(screen.getByText("Can't display this file")).toBeInTheDocument();
+
+    rerender(
+      <MediaView entry={entry({ name: 'other.png', path: '/dir/other.png' })} kind="image" />
+    );
+    expect(screen.getByAltText('other.png')).toBeInTheDocument();
+  });
+
+  // `convertFileSrc` throws outside the app shell; the panel must survive it.
+  it('shows the fallback when the asset protocol is unavailable', () => {
+    convertFileSrc.mockImplementation(() => { throw new Error('no tauri'); });
+    render(<MediaView entry={entry()} kind="image" />);
+
+    expect(screen.getByText("Can't display this file")).toBeInTheDocument();
+  });
+
+  it('gives a fresh element per file so the previous frame is not held', () => {
+    const { container, rerender } = render(
+      <MediaView entry={entry({ name: 'a.mp4', path: '/a.mp4', ext: 'mp4' })} kind="video" />
+    );
+    const first = container.querySelector('video');
+
+    rerender(
+      <MediaView entry={entry({ name: 'b.mp4', path: '/b.mp4', ext: 'mp4' })} kind="video" />
+    );
+
+    expect(container.querySelector('video')).not.toBe(first);
+  });
+});

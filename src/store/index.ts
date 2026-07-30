@@ -1,0 +1,24 @@
+import { create } from 'zustand';
+import type { AppState } from './types';
+import { createFsSlice } from './slices/fs';
+import { createSelectionSlice } from './slices/selection';
+import { createViewSlice } from './slices/view';
+import { createClipboardSlice } from './slices/clipboard';
+import { createLocationsSlice } from './slices/locations';
+import { createUiSlice } from './slices/ui';
+import { createEditorSlice } from './slices/editor';
+
+export const useAppStore = create<AppState>()((...a) => ({
+  ...createFsSlice(...a),
+  ...createSelectionSlice(...a),
+  ...createViewSlice(...a),
+  ...createClipboardSlice(...a),
+  ...createLocationsSlice(...a),
+  ...createUiSlice(...a),
+  ...createEditorSlice(...a),
+}));
+
+export type { AppState } from './types';
+export type { ClipboardEntry } from './slices/clipboard';
+export type { EditorBuffer } from './slices/editor';
+export { DEFAULT_COLUMN_WIDTHS } from './settings';
