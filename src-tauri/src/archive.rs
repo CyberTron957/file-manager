@@ -1,0 +1,550 @@
+//! Archive support: browse .zip/.tar(.gz) as folders, compress, extract.
+//!
+//! Listing reads archive indexes directly (zip crate / tar crate) so entering
+//! an archive is instant. Compression is written in-process with the zip
+//! crate — `ditto` can't archive multiple sources, and doing it ourselves
+//! preserves unix permissions, mtimes and symlinks while surfacing real
+//! errors. Extraction shells out — `ditto` for zip (Finder's own engine,
+//! preserves macOS metadata) and `tar` for tarballs, whose bsdtar build
+//! auto-detects gz/bz2/xz compression.
+
+use crate::models::{DirListing, FileEntry};
+use flate2::read::GzDecoder;
+use std::collections::HashSet;
+use std::fs;
+use std::io::BufReader;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+/// Extensions that can be *navigated into* as virtual folders.
+fn is_browsable_archive(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".zip")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+}
+
+/// Anything we can extract, even if not browsable.
+fn is_extractable(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    is_browsable_archive(&lower)
+        || lower.ends_with(".tar.bz2")
+        || lower.ends_with(".tbz2")
+        || lower.ends_with(".tar.xz")
+        || lower.ends_with(".txz")
+}
+
+/// If `path` points inside an archive (`/a/b.zip/inner`), returns the
+/// archive's real path and the inner prefix ("" at the archive root).
+pub fn split_archive_path(path: &str) -> Option<(PathBuf, String)> {
+    let p = Path::new(path);
+    let mut cur = PathBuf::new();
+    for comp in p.components() {
+        cur.push(comp.as_os_str());
+        let name = match comp {
+            Component::Normal(n) => n.to_string_lossy(),
+            _ => continue,
+        };
+        if is_browsable_archive(&name) && cur.is_file() {
+            let inner = p
+                .strip_prefix(&cur)
+                .map(|r| r.to_string_lossy().to_string())
+                .unwrap_or_default();
+            return Some((cur, inner));
+        }
+    }
+    None
+}
+
+/// DOS-style (y/m/d h:m:s) → unix seconds. Good enough for display.
+fn dos_to_unix(y: u16, mo: u8, d: u8, h: u8, mi: u8, s: u8) -> u64 {
+    // days-from-civil (Howard Hinnant's algorithm)
+    let y = y as i64 - if mo <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = ((mo as i64) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    (days * 86400 + h as i64 * 3600 + mi as i64 * 60 + s as i64).max(0) as u64
+}
+
+fn make_entry(name: String, path: String, is_dir: bool, size: u64, modified: u64) -> FileEntry {
+    let ext = if is_dir {
+        String::new()
+    } else {
+        Path::new(&name)
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase()
+    };
+    FileEntry {
+        name,
+        path,
+        is_dir,
+        size,
+        modified,
+        ext,
+        is_hidden: false,
+        is_symlink: false,
+    }
+}
+
+/// Collects the immediate children of `inner` from a flat member list.
+/// `members` yields (relative_name, is_dir, size, mtime) for every member.
+fn collect_level(
+    members: Vec<(String, bool, u64, u64)>,
+    inner: &str,
+    display_path: &str,
+) -> DirListing {
+    let prefix = if inner.is_empty() {
+        String::new()
+    } else {
+        format!("{inner}/")
+    };
+    let mut entries = Vec::new();
+    let mut seen_dirs: HashSet<String> = HashSet::new();
+
+    for (name, is_dir, size, modified) in members {
+        let rest = match name.strip_prefix(&prefix) {
+            Some(r) if !r.is_empty() => r,
+            _ => continue,
+        };
+        let first = rest.split('/').next().unwrap_or_default();
+        if first.is_empty() {
+            continue;
+        }
+        let deeper = rest.contains('/');
+        let child_path = format!("{}/{}", display_path.trim_end_matches('/'), first);
+        if deeper || is_dir {
+            // Only surfaces each directory once, however many members sit below it.
+            if seen_dirs.insert(first.to_string()) {
+                entries.push(make_entry(first.to_string(), child_path, true, 0, modified));
+            }
+        } else {
+            entries.push(make_entry(first.to_string(), child_path, false, size, modified));
+        }
+    }
+
+    entries.sort_by(|a, b| {
+        if a.is_dir != b.is_dir {
+            return b.is_dir.cmp(&a.is_dir);
+        }
+        a.name.to_lowercase().cmp(&b.name.to_lowercase())
+    });
+
+    DirListing {
+        path: display_path.to_string(),
+        entries,
+    }
+}
+
+fn list_zip(archive: &Path, inner: &str, display_path: &str) -> Result<DirListing, String> {
+    let f = fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(f)).map_err(|e| e.to_string())?;
+
+    let mut members = Vec::with_capacity(zip.len());
+    for i in 0..zip.len() {
+        let zf = match zip.by_index(i) {
+            Ok(zf) => zf,
+            Err(_) => continue,
+        };
+        let name = zf.name().trim_end_matches('/').to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let mtime = zf
+            .last_modified()
+            .map(|dt| {
+                dos_to_unix(
+                    dt.year(),
+                    dt.month(),
+                    dt.day(),
+                    dt.hour(),
+                    dt.minute(),
+                    dt.second(),
+                )
+            })
+            .unwrap_or(0);
+        members.push((name, zf.is_dir(), zf.size(), mtime));
+    }
+    Ok(collect_level(members, inner, display_path))
+}
+
+fn list_tar(archive: &Path, inner: &str, display_path: &str) -> Result<DirListing, String> {
+    let f = fs::File::open(archive).map_err(|e| e.to_string())?;
+    let lower = archive.to_string_lossy().to_lowercase();
+    let mut members = Vec::new();
+
+    let mut read_entries = |ar: &mut tar::Archive<Box<dyn std::io::Read>>| -> Result<(), String> {
+        for entry in ar.entries().map_err(|e| e.to_string())?.flatten() {
+            let name = entry
+                .path()
+                .map(|p| p.to_string_lossy().trim_end_matches('/').to_string())
+                .unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            let header = entry.header();
+            members.push((
+                name,
+                header.entry_type().is_dir(),
+                header.size().unwrap_or(0),
+                header.mtime().unwrap_or(0),
+            ));
+        }
+        Ok(())
+    };
+
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        let mut ar = tar::Archive::new(Box::new(GzDecoder::new(f)) as Box<dyn std::io::Read>);
+        read_entries(&mut ar)?;
+    } else {
+        let mut ar = tar::Archive::new(Box::new(f) as Box<dyn std::io::Read>);
+        read_entries(&mut ar)?;
+    }
+    Ok(collect_level(members, inner, display_path))
+}
+
+/// Lists an archive path (`/x/a.zip` or `/x/a.zip/sub/dir`) as a directory.
+/// Called from `list_directory` before the real-filesystem checks.
+pub fn list_archive_listing(display_path: &str, show_hidden: bool) -> Result<DirListing, String> {
+    let (archive, inner) = split_archive_path(display_path)
+        .ok_or_else(|| format!("Not inside an archive: {display_path}"))?;
+
+    let listing = if archive.to_string_lossy().to_lowercase().ends_with(".zip") {
+        list_zip(&archive, &inner, display_path)?
+    } else {
+        list_tar(&archive, &inner, display_path)?
+    };
+
+    Ok(DirListing {
+        path: listing.path,
+        entries: listing
+            .entries
+            .into_iter()
+            .filter(|e| show_hidden || !e.is_hidden)
+            .collect(),
+    })
+}
+
+// ── Compression ────────────────────────────────────────────
+
+/// Builds per-entry zip options: deflate, unix mode bits, mtime, and the
+/// >4 GB flag the zip format needs for very large files.
+fn zip_options(meta: &fs::Metadata) -> zip::write::SimpleFileOptions {
+    let mut opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(meta.len() > u32::MAX as u64);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        opts = opts.unix_permissions(meta.mode() & 0o777);
+    }
+    if let Ok(mtime) = meta.modified() {
+        let odt = time::OffsetDateTime::from(mtime);
+        let pdt = time::PrimitiveDateTime::new(odt.date(), odt.time());
+        if let Ok(dt) = zip::DateTime::try_from(pdt) {
+            opts = opts.last_modified_time(dt);
+        }
+    }
+    opts
+}
+
+/// Adds `src` under `arc_name` in the zip, recursing into directories.
+/// Symlinks are stored as links — following them would let a symlink cycle
+/// explode the archive.
+fn zip_add(
+    zw: &mut zip::ZipWriter<fs::File>,
+    src: &Path,
+    arc_name: &str,
+) -> Result<(), String> {
+    let meta = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let opts = zip_options(&meta);
+
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(src).map_err(|e| e.to_string())?;
+        return zw
+            .add_symlink(arc_name, target.to_string_lossy(), opts)
+            .map_err(|e| e.to_string());
+    }
+
+    if meta.is_dir() {
+        zw.add_directory(format!("{arc_name}/"), opts)
+            .map_err(|e| e.to_string())?;
+        let mut children: Vec<PathBuf> = fs::read_dir(src)
+            .map_err(|e| format!("{}: {e}", src.display()))?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        children.sort();
+        for child in children {
+            let child_name = format!(
+                "{}/{}",
+                arc_name,
+                child.file_name().unwrap_or_default().to_string_lossy()
+            );
+            zip_add(zw, &child, &child_name)?;
+        }
+        Ok(())
+    } else {
+        zw.start_file(arc_name, opts).map_err(|e| e.to_string())?;
+        let mut r = fs::File::open(src).map_err(|e| e.to_string())?;
+        std::io::copy(&mut r, zw).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+/// Compresses items into a .zip in `dest_dir`. Each item lands at the zip
+/// root under its own name — the same layout Finder's Compress produces.
+fn compress_items_sync(paths: &[String], dest_dir: &str) -> Result<String, String> {
+    if paths.is_empty() {
+        return Err("Nothing to compress".into());
+    }
+    let dest = PathBuf::from(dest_dir);
+    if !dest.is_dir() {
+        return Err(format!("Destination is not a directory: {dest_dir}"));
+    }
+
+    let base = if paths.len() == 1 {
+        Path::new(&paths[0])
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string()
+    } else {
+        "Archive".to_string()
+    };
+    let out = crate::util::unique_dest(&dest, &format!("{base}.zip"));
+
+    let file = fs::File::create(&out).map_err(|e| e.to_string())?;
+    let mut zw = zip::ZipWriter::new(file);
+    let mut errs = Vec::new();
+    let mut wrote = false;
+
+    for p in paths {
+        let src = Path::new(p);
+        let name = match src.file_name() {
+            Some(n) => n.to_string_lossy().to_string(),
+            None => {
+                errs.push(format!("Invalid source path: {p}"));
+                continue;
+            }
+        };
+        match zip_add(&mut zw, src, &name) {
+            Ok(()) => wrote = true,
+            Err(e) => errs.push(e),
+        }
+    }
+
+    if !wrote {
+        drop(zw);
+        let _ = fs::remove_file(&out);
+        return Err(errs.first().cloned().unwrap_or_else(|| "Nothing compressed".into()));
+    }
+    zw.finish().map_err(|e| e.to_string())?;
+    Ok(out.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn compress_items(paths: Vec<String>, dest_dir: String) -> Result<String, String> {
+    crate::util::blocking(move || compress_items_sync(&paths, &dest_dir)).await
+}
+
+/// Extracts an archive into a sibling folder named after it (unique-named).
+/// Returns the extracted folder path so the UI can select it.
+#[tauri::command]
+pub async fn extract_archive(path: String) -> Result<String, String> {
+    crate::util::blocking(move || {
+        let archive = PathBuf::from(&path);
+        if !archive.is_file() {
+            return Err(format!("Not a file: {path}"));
+        }
+        if !is_extractable(&archive.to_string_lossy()) {
+            return Err(format!("Unsupported archive: {path}"));
+        }
+
+        let parent = archive.parent().unwrap_or(Path::new("/"));
+        // Longest compound suffix first (".tar.gz" before ".gz").
+        let name = archive.file_name().unwrap_or_default().to_string_lossy();
+        let stem = ["tar.gz", "tar.bz2", "tar.xz", "tgz", "tbz2", "txz"]
+            .iter()
+            .find(|s| name.to_lowercase().ends_with(&format!(".{s}")))
+            .map(|s| name[..name.len() - s.len() - 1].to_string())
+            .or_else(|| {
+                archive
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| "Archive".to_string());
+        let dest = crate::util::unique_dest(parent, &stem);
+
+        let lower = name.to_lowercase();
+        let status = if lower.ends_with(".zip") {
+            Command::new("ditto")
+                .arg("-x")
+                .arg("-k")
+                .arg(&archive)
+                .arg(&dest)
+                .status()
+                .map_err(|e| e.to_string())?
+        } else {
+            // bsdtar auto-detects the compression format.
+            fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+            Command::new("tar")
+                .arg("-xf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&dest)
+                .status()
+                .map_err(|e| e.to_string())?
+        };
+
+        if !status.success() {
+            let _ = fs::remove_dir_all(&dest);
+            return Err(format!("Extraction failed ({status})"));
+        }
+        Ok(dest.to_string_lossy().to_string())
+    })
+    .await
+}
+
+/// Extracts a single member to a temp file and returns its path — used to
+/// open a file that lives inside an archive.
+#[tauri::command]
+pub async fn extract_archive_member(
+    archive_path: String,
+    inner_path: String,
+) -> Result<String, String> {
+    crate::util::blocking(move || {
+        let archive = PathBuf::from(&archive_path);
+        if !archive.is_file() {
+            return Err(format!("Not a file: {archive_path}"));
+        }
+        let tmp_root = std::env::temp_dir().join("filemanager-tauri-extract");
+        fs::create_dir_all(&tmp_root).map_err(|e| e.to_string())?;
+
+        let leaf = Path::new(&inner_path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let out = crate::util::unique_dest(&tmp_root, &leaf);
+
+        let lower = archive.to_string_lossy().to_lowercase();
+        let output = if lower.ends_with(".zip") {
+            Command::new("unzip")
+                .arg("-p")
+                .arg(&archive)
+                .arg(&inner_path)
+                .output()
+                .map_err(|e| e.to_string())?
+        } else {
+            Command::new("tar")
+                .arg("-xOf")
+                .arg(&archive)
+                .arg(&inner_path)
+                .output()
+                .map_err(|e| e.to_string())?
+        };
+
+        if !output.status.success() {
+            return Err(format!(
+                "Could not extract {inner_path}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        fs::write(&out, &output.stdout).map_err(|e| e.to_string())?;
+        Ok(out.to_string_lossy().to_string())
+    })
+    .await
+}
+
+// ── Tests ──────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn s(p: &Path) -> String {
+        p.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn split_archive_path_finds_the_archive_boundary() {
+        assert_eq!(split_archive_path("/tmp/no-archive/file.txt"), None);
+        // The archive must actually exist for the split to fire.
+        let dir = tempdir().unwrap();
+        let zip_path = dir.path().join("a.zip");
+        fs::write(&zip_path, b"PK").unwrap();
+        let (arc, inner) = split_archive_path(&format!("{}/dir/f.txt", s(&zip_path))).unwrap();
+        assert_eq!(arc, zip_path);
+        assert_eq!(inner, "dir/f.txt");
+    }
+
+    #[test]
+    fn compress_items_sync_writes_multiple_sources_at_zip_root() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), b"aaa").unwrap();
+        fs::write(dir.path().join("b.txt"), b"bb").unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("sub/nested.txt"), b"n").unwrap();
+
+        let paths = vec![
+            s(&dir.path().join("a.txt")),
+            s(&dir.path().join("b.txt")),
+            s(&dir.path().join("sub")),
+        ];
+        let out = compress_items_sync(&paths, &s(dir.path())).unwrap();
+        assert!(out.ends_with("Archive.zip"));
+
+        // The produced zip must be browsable by our own listing code.
+        let listing = list_zip(Path::new(&out), "", &out).unwrap();
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["sub", "a.txt", "b.txt"]);
+
+        let inner = list_zip(Path::new(&out), "sub", &format!("{out}/sub")).unwrap();
+        assert_eq!(inner.entries[0].name, "nested.txt");
+    }
+
+    #[test]
+    fn compress_items_sync_names_single_source_after_the_item() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("report.txt"), b"data").unwrap();
+
+        let out = compress_items_sync(&[s(&dir.path().join("report.txt"))], &s(dir.path())).unwrap();
+        assert!(out.ends_with("report.zip"));
+
+        // A second run must not clobber the first.
+        let out2 = compress_items_sync(&[s(&dir.path().join("report.txt"))], &s(dir.path())).unwrap();
+        assert_ne!(out, out2);
+        assert!(Path::new(&out).exists() && Path::new(&out2).exists());
+    }
+
+    #[test]
+    fn compress_items_sync_errors_instead_of_writing_an_empty_zip() {
+        let dir = tempdir().unwrap();
+        let err = compress_items_sync(&[s(&dir.path().join("ghost.txt"))], &s(dir.path()));
+        assert!(err.is_err());
+        // Nothing should be left behind on total failure.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compress_items_sync_stores_symlinks_as_links() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("real.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink("real.txt", dir.path().join("link.txt")).unwrap();
+
+        let out = compress_items_sync(&[s(&dir.path().join("link.txt"))], &s(dir.path())).unwrap();
+        let f = fs::File::open(&out).unwrap();
+        let mut zip = zip::ZipArchive::new(f).unwrap();
+        let entry = zip.by_name("link.txt").unwrap();
+        // Unix symlink flag in the mode bits — not a followed copy.
+        assert_eq!(entry.unix_mode().unwrap() & 0o170000, 0o120000);
+    }
+}

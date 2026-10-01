@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { DirListing, FileEntry, TransferResult } from '../types';
+import type { DirListing, FileEntry } from '../types';
 
 /**
  * The Tauri bridge is unavailable under jsdom, so every command is mocked and
@@ -7,6 +7,18 @@ import type { DirListing, FileEntry, TransferResult } from '../types';
  */
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+
+/**
+ * Event listeners are captured so tests can emit backend events (transfer
+ * progress, conflicts, fs-changed) straight into the store.
+ */
+const listenHandlers = vi.hoisted(() => new Map<string, (ev: { payload: any }) => void>());
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: (event: string, cb: (ev: { payload: any }) => void) => {
+    listenHandlers.set(event, cb);
+    return Promise.resolve(() => { listenHandlers.delete(event); });
+  },
+}));
 
 import { useAppStore } from './index';
 import { __resetFsSequencing } from './slices/fs';
@@ -427,9 +439,7 @@ describe('clipboard', () => {
 
   it('records a copy and keeps it available after pasting', async () => {
     invoke.mockImplementation((cmd: string) => {
-      if (cmd === 'transfer_items') {
-        return Promise.resolve({ moved: [], failed: [] } as TransferResult);
-      }
+      if (cmd === 'start_transfer') return Promise.resolve('job-1');
       return Promise.resolve(listing([], '/dest'));
     });
 
@@ -437,7 +447,7 @@ describe('clipboard', () => {
     expect(useAppStore.getState().clipboard).toEqual({ op: 'copy', paths: ['/dir/a', '/dir/b'] });
 
     await useAppStore.getState().paste();
-    expect(invoke).toHaveBeenCalledWith('transfer_items', {
+    expect(invoke).toHaveBeenCalledWith('start_transfer', {
       sources: ['/dir/a', '/dir/b'],
       destDir: '/dest',
       copy: true,
@@ -448,16 +458,14 @@ describe('clipboard', () => {
 
   it('consumes a cut once pasted', async () => {
     invoke.mockImplementation((cmd: string) => {
-      if (cmd === 'transfer_items') {
-        return Promise.resolve({ moved: [], failed: [] } as TransferResult);
-      }
+      if (cmd === 'start_transfer') return Promise.resolve('job-1');
       return Promise.resolve(listing([], '/dest'));
     });
 
     useAppStore.getState().cutSelected();
     await useAppStore.getState().paste();
 
-    expect(invoke).toHaveBeenCalledWith('transfer_items', expect.objectContaining({ copy: false }));
+    expect(invoke).toHaveBeenCalledWith('start_transfer', expect.objectContaining({ copy: false }));
     expect(useAppStore.getState().clipboard).toBeNull();
   });
 
@@ -475,40 +483,89 @@ describe('clipboard', () => {
 });
 
 describe('transfer', () => {
-  it('selects the landed items and reports each failure', async () => {
-    invoke.mockImplementation((cmd: string) => {
-      if (cmd === 'transfer_items') {
-        return Promise.resolve({
-          moved: ['/dest/a', '/dest/elsewhere'],
-          failed: [{ path: '/dir/c', error: 'Cannot move "c" into itself' }],
-        } as TransferResult);
-      }
-      // Only '/dest/a' exists in the directory currently on screen.
-      return Promise.resolve(listing(['/dest/a'], '/dest'));
+  it('starts a transfer job with sources, destination and the copy flag', async () => {
+    invoke.mockResolvedValue('job-1');
+
+    await useAppStore.getState().transfer(['/dir/a', '/dir/b'], '/dest', false);
+
+    expect(invoke).toHaveBeenCalledWith('start_transfer', {
+      sources: ['/dir/a', '/dir/b'],
+      destDir: '/dest',
+      copy: false,
     });
-    useAppStore.setState({ currentPath: '/dest' });
-
-    await useAppStore.getState().transfer(['/dir/a', '/dir/c'], '/dest', false);
-
-    const s = useAppStore.getState();
-    expect([...s.selected]).toEqual(['/dest/a']);
-    expect(s.busy).toBe(false);
-    expect(s.toasts.some(t => t.type === 'error' && t.message.includes('into itself'))).toBe(true);
   });
 
-  it('clears the busy flag even when the command throws', async () => {
+  it('reports an error toast when the job cannot start', async () => {
     invoke.mockRejectedValue('disk full');
 
     await useAppStore.getState().transfer(['/dir/a'], '/dest', true);
 
-    const s = useAppStore.getState();
-    expect(s.busy).toBe(false);
-    expect(s.toasts.some(t => t.message.includes('Copy failed'))).toBe(true);
+    expect(useAppStore.getState().toasts.some(t => t.message.includes('Copy failed'))).toBe(true);
   });
 
   it('does nothing when given no sources', async () => {
     await useAppStore.getState().transfer([], '/dest', false);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('selects landed items and reports failures when a job finishes', async () => {
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'list_directory') return Promise.resolve(listing(['/dest/a'], '/dest'));
+      if (cmd === 'journal_state') {
+        return Promise.resolve({ canUndo: true, undoLabel: 'Move', canRedo: false, redoLabel: null });
+      }
+      return Promise.resolve(undefined);
+    });
+    useAppStore.setState({ currentPath: '/dest' });
+    useAppStore.getState().initTransfers();
+
+    listenHandlers.get('transfer-finished')?.({
+      payload: {
+        jobId: 'job-1', outcome: 'done', copy: false, destDir: '/dest',
+        // '/dest/elsewhere' landed but isn't visible — must not be selected.
+        moved: ['/dest/a', '/dest/elsewhere'],
+        failed: [{ path: '/dir/c', error: 'Cannot move "c" into itself' }],
+      },
+    });
+    // The handler awaits refresh() before selecting.
+    await new Promise(r => setTimeout(r, 0));
+
+    const s = useAppStore.getState();
+    expect([...s.selected]).toEqual(['/dest/a']);
+    expect(s.toasts.some(t => t.message.includes('into itself'))).toBe(true);
+    expect(s.canUndo).toBe(true);
+    expect(s.undoLabel).toBe('Move');
+  });
+
+  it('tracks progress events and queues conflict prompts', () => {
+    useAppStore.getState().initTransfers();
+
+    listenHandlers.get('transfer-progress')?.({
+      payload: {
+        jobId: 'job-9', phase: 'running', label: 'big.iso', copy: true,
+        destDir: '/dest', totalItems: 3, totalBytes: 1000,
+        doneItems: 1, doneBytes: 500, current: '/dir/big.iso',
+        bytesPerSec: 250, movedCount: 0, failedCount: 0,
+      },
+    });
+    listenHandlers.get('transfer-conflict')?.({
+      payload: {
+        jobId: 'job-9', src: '/dir/big.iso', dst: '/dest/big.iso',
+        srcSize: 10, dstSize: 20, srcModified: 1, dstModified: 2, bothDirs: false,
+      },
+    });
+
+    const s = useAppStore.getState();
+    const job = s.jobs.find(j => j.id === 'job-9');
+    expect(job?.doneBytes).toBe(500);
+    expect(job?.bytesPerSec).toBe(250);
+    expect(s.conflicts[0]?.dst).toBe('/dest/big.iso');
+
+    s.resolveConflict('job-9', 'keepBoth', true);
+    expect(invoke).toHaveBeenCalledWith('resolve_transfer_conflict', {
+      jobId: 'job-9', action: 'keepBoth', applyAll: true,
+    });
+    expect(useAppStore.getState().conflicts).toHaveLength(0);
   });
 });
 
@@ -643,5 +700,267 @@ describe('toasts', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('drag and drop state', () => {
+  it('begins a drag, tracks the drop target, and ends cleanly', () => {
+    const st = () => useAppStore.getState();
+    st().beginDrag(['/a/one.txt', '/a/two.txt'], true);
+
+    expect(st().dragPaths).toEqual(['/a/one.txt', '/a/two.txt']);
+    expect(st().internalDrag).toBe(true);
+    expect(st().dropTarget).toBeNull();
+
+    st().setDropTarget({ kind: 'dir', path: '/a/sub' });
+    expect(st().dropTarget).toEqual({ kind: 'dir', path: '/a/sub' });
+
+    st().endDrag();
+    expect(st().dragPaths).toEqual([]);
+    expect(st().internalDrag).toBe(false);
+    expect(st().dropTarget).toBeNull();
+  });
+
+  it('marks foreign drags as external', () => {
+    const st = () => useAppStore.getState();
+    st().beginDrag(['/ext/file.txt'], false);
+    expect(st().internalDrag).toBe(false);
+    st().endDrag();
+  });
+});
+
+describe('tabs', () => {
+  beforeEach(() => {
+    localStorage.removeItem('filemanager_tabs');
+  });
+
+  it('creates, switches and closes tabs, keeping per-tab history', async () => {
+    invoke.mockImplementation((cmd: string, args: any) => {
+      if (cmd === 'list_directory') {
+        return Promise.resolve(listing([`${args.path}/x`], args.path));
+      }
+      return Promise.resolve(undefined);
+    });
+
+    await useAppStore.getState().initTabs('/home');
+    expect(useAppStore.getState().tabs).toHaveLength(1);
+    expect(useAppStore.getState().currentPath).toBe('/home');
+
+    await useAppStore.getState().newTab('/work');
+    const s1 = useAppStore.getState();
+    expect(s1.tabs).toHaveLength(2);
+    expect(s1.currentPath).toBe('/work');
+    const firstTabId = s1.tabs[0].id;
+
+    // Navigate inside the second tab, then switch back: tab one must still
+    // hold its own history, and the live state must restore it.
+    await useAppStore.getState().navigate('/work/sub');
+    await useAppStore.getState().activateTab(firstTabId);
+    const s2 = useAppStore.getState();
+    expect(s2.currentPath).toBe('/home');
+    expect(s2.history).toEqual(['/home']);
+
+    await useAppStore.getState().closeTab(firstTabId);
+    expect(useAppStore.getState().tabs).toHaveLength(1);
+    expect(useAppStore.getState().currentPath).toBe('/work/sub');
+  });
+
+  it('restores persisted tab paths on boot', async () => {
+    localStorage.setItem('filemanager_tabs', JSON.stringify({
+      paths: ['/a', '/b'], active: 1,
+    }));
+    invoke.mockImplementation((cmd: string, args: any) => {
+      if (cmd === 'list_directory') return Promise.resolve(listing([], args.path));
+      return Promise.resolve(undefined);
+    });
+
+    await useAppStore.getState().initTabs('/home');
+
+    const s = useAppStore.getState();
+    expect(s.tabs.map(t => t.path)).toEqual(['/a', '/b']);
+    expect(s.currentPath).toBe('/b');
+  });
+});
+
+describe('git status sync', () => {
+  it('maps porcelain codes to paths and marks dirty ancestor dirs', async () => {
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === 'git_status') {
+        return Promise.resolve({
+          root: '/repo', branch: 'main', detached: false, ahead: 2, behind: 1,
+          files: [
+            { path: '/repo/src/a.rs', xy: ' M' },
+            { path: '/repo/src/deep/b.rs', xy: 'A ' },
+            { path: '/repo/README.md', xy: '??' },
+          ],
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    await useAppStore.getState().syncGitFor('/repo/src');
+
+    const s = useAppStore.getState();
+    expect(s.gitRoot).toBe('/repo');
+    expect(s.gitBranch).toBe('main');
+    expect(s.gitAhead).toBe(2);
+    expect(s.gitBehind).toBe(1);
+    expect(s.gitStatus['/repo/src/a.rs']).toBe(' M');
+    expect(s.gitStatus['/repo/README.md']).toBe('??');
+    expect(s.gitDirtyDirs.has('/repo/src')).toBe(true);
+    expect(s.gitDirtyDirs.has('/repo/src/deep')).toBe(true);
+    // The root itself is not dot-marked — it's always the context.
+    expect(s.gitDirtyDirs.has('/repo')).toBe(false);
+  });
+
+  it('clears git state when leaving a repository', async () => {
+    useAppStore.setState({
+      gitRoot: '/repo', gitBranch: 'main',
+      gitStatus: { '/repo/a': ' M' },
+      gitDirtyDirs: new Set(['/repo']),
+    });
+    invoke.mockResolvedValue(null);
+
+    await useAppStore.getState().syncGitFor('/plain/dir');
+
+    const s = useAppStore.getState();
+    expect(s.gitRoot).toBeNull();
+    expect(s.gitStatus).toEqual({});
+    expect(s.gitDirtyDirs.size).toBe(0);
+  });
+
+  it('skips git entirely inside archive paths', async () => {
+    useAppStore.setState({ gitRoot: '/repo' });
+    await useAppStore.getState().syncGitFor('/x/a.zip/inner');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(useAppStore.getState().gitRoot).toBeNull();
+  });
+
+  it('discards a status response superseded by a newer navigation', async () => {
+    let release: (v: unknown) => void = () => {};
+    const slow = new Promise(res => { release = res; });
+    invoke
+      .mockReturnValueOnce(slow)
+      .mockResolvedValueOnce({ root: '/b', branch: 'dev', detached: false, ahead: 0, behind: 0, files: [] });
+
+    const first = useAppStore.getState().syncGitFor('/a');
+    await useAppStore.getState().syncGitFor('/b');
+    release({ root: '/a', branch: 'stale', detached: false, ahead: 0, behind: 0, files: [] });
+    await first;
+
+    expect(useAppStore.getState().gitRoot).toBe('/b');
+    expect(useAppStore.getState().gitBranch).toBe('dev');
+  });
+});
+
+describe('git history', () => {
+  it('loads a page of commits and marks the log done on a short page', async () => {
+    useAppStore.setState({ gitRoot: '/repo', gitCommits: [], gitLogLoading: false });
+    invoke.mockImplementation((cmd: string) =>
+      cmd === 'git_log'
+        ? Promise.resolve([
+            { hash: 'abc1234', short: 'abc1234', author: 'me', email: 'm@m', time: 100, subject: 'init', refs: '' },
+          ])
+        : Promise.resolve(undefined)
+    );
+
+    await useAppStore.getState().loadGitLog(true);
+
+    const s = useAppStore.getState();
+    expect(s.gitCommits).toHaveLength(1);
+    expect(s.gitLogDone).toBe(true); // 1 < page size
+    expect(invoke).toHaveBeenCalledWith('git_log', { path: '/repo', limit: 100, skip: 0 });
+  });
+
+  it('toggles a commit detail open and closed', async () => {
+    useAppStore.setState({ gitRoot: '/repo' });
+    invoke.mockImplementation((cmd: string) =>
+      cmd === 'git_commit_detail'
+        ? Promise.resolve({
+            hash: 'abc', short: 'abc', author: 'me', email: 'm@m', time: 1,
+            body: 'init', files: [{ status: 'A', path: '/repo/f.txt' }],
+            patch: '', patch_truncated: false,
+          })
+        : Promise.resolve(undefined)
+    );
+
+    await useAppStore.getState().loadGitDetail('abc');
+    expect(useAppStore.getState().gitDetail?.hash).toBe('abc');
+
+    await useAppStore.getState().loadGitDetail('abc');
+    expect(useAppStore.getState().gitDetail).toBeNull();
+  });
+});
+
+describe('agent launch profiles', () => {
+  beforeEach(() => {
+    useAppStore.setState({
+      terminals: [{ id: 'terminal', name: 'Terminal', supports_command: true }],
+      agentProfiles: [
+        { id: 'claude', name: 'Claude Code', command: 'claude', terminal: 'auto' },
+      ],
+      preferredTerminal: 'auto',
+      currentPath: '/proj',
+    });
+  });
+
+  it('launches a profile command at the current directory', async () => {
+    invoke.mockResolvedValue(undefined);
+    await useAppStore.getState().launchAgent('claude');
+    expect(invoke).toHaveBeenCalledWith('launch_in_terminal', {
+      dir: '/proj', command: 'claude', terminal: 'terminal',
+    });
+  });
+
+  it('honours the profile terminal but falls back when it cannot run commands', async () => {
+    useAppStore.setState({
+      terminals: [
+        { id: 'warp', name: 'Warp', supports_command: false },
+        { id: 'ghostty', name: 'Ghostty', supports_command: true },
+      ],
+      agentProfiles: [{ id: 'x', name: 'X', command: 'xc', terminal: 'warp' }],
+    });
+    invoke.mockResolvedValue(undefined);
+
+    await useAppStore.getState().launchAgent('x', '/p');
+    // Warp can't run a startup command — falls back to Terminal.app.
+    expect(invoke).toHaveBeenCalledWith('launch_in_terminal', {
+      dir: '/p', command: 'xc', terminal: 'terminal',
+    });
+  });
+
+  it('uses the preferred terminal for plain opens', async () => {
+    useAppStore.setState({
+      terminals: [
+        { id: 'terminal', name: 'Terminal', supports_command: true },
+        { id: 'ghostty', name: 'Ghostty', supports_command: true },
+      ],
+      preferredTerminal: 'ghostty',
+    });
+    invoke.mockResolvedValue(undefined);
+
+    await useAppStore.getState().openTerminalAt('/dir');
+    expect(invoke).toHaveBeenCalledWith('launch_in_terminal', {
+      dir: '/dir', command: null, terminal: 'ghostty',
+    });
+  });
+
+  it('adds and removes profiles, persisting them', () => {
+    const st = () => useAppStore.getState();
+    st().addAgentProfile('Aider', 'aider --model o3');
+    expect(st().agentProfiles.at(-1)).toMatchObject({ name: 'Aider', command: 'aider --model o3' });
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY)!);
+    expect(saved.agentProfiles.at(-1).command).toBe('aider --model o3');
+
+    const id = st().agentProfiles.at(-1)!.id;
+    st().removeAgentProfile(id);
+    expect(st().agentProfiles.some(p => p.id === id)).toBe(false);
+  });
+
+  it('checks profile availability from the first command word', () => {
+    useAppStore.setState({ commandsOnPath: new Set(['claude']) });
+    const s = useAppStore.getState();
+    expect(s.profileInstalled({ id: 'a', name: '', command: 'claude --x', terminal: 'auto' })).toBe(true);
+    expect(s.profileInstalled({ id: 'b', name: '', command: 'codex', terminal: 'auto' })).toBe(false);
   });
 });

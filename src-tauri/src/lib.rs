@@ -1,13 +1,30 @@
+mod archive;
 mod commands;
+mod dupes;
+mod git;
+mod images;
+mod journal;
 mod models;
+mod pdf;
+mod rename;
+mod security;
+mod terminal;
+mod transfer;
 mod util;
+mod watch;
 
 use commands::{edit, fs as fs_cmd, locations, preview, system};
+use journal::Journal;
+use transfer::TransferManager;
+use watch::WatchState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .manage(TransferManager::default())
+        .manage(Journal::default())
+        .manage(WatchState::default())
         .invoke_handler(tauri::generate_handler![
             // Listing and metadata
             fs_cmd::list_directory,
@@ -15,6 +32,8 @@ pub fn run() {
             fs_cmd::parent_path,
             fs_cmd::get_item_info,
             fs_cmd::get_total_size,
+            fs_cmd::volume_space,
+            fs_cmd::folder_sizes,
             // Mutations
             fs_cmd::create_folder,
             fs_cmd::create_file,
@@ -23,6 +42,51 @@ pub fn run() {
             fs_cmd::copy_item,
             fs_cmd::move_item,
             fs_cmd::transfer_items,
+            // Transfer engine (progress, pause, cancel, conflicts)
+            transfer::start_transfer,
+            transfer::pause_transfer,
+            transfer::resume_transfer,
+            transfer::cancel_transfer,
+            transfer::resolve_transfer_conflict,
+            // Undo journal
+            journal::journal_record,
+            journal::journal_state,
+            journal::undo_op,
+            journal::redo_op,
+            // Filesystem watching
+            watch::watch_dir,
+            watch::unwatch_dir,
+            // Archives
+            archive::compress_items,
+            archive::extract_archive,
+            archive::extract_archive_member,
+            // Git
+            git::git_status,
+            git::git_log,
+            git::git_commit_detail,
+            git::git_branches,
+            git::git_checkout,
+            // Terminals & agent launchers
+            terminal::list_terminals,
+            terminal::launch_in_terminal,
+            terminal::check_commands,
+            // Local tool utilities (PDF / images / dupes / batch rename)
+            pdf::pdf_merge,
+            pdf::pdf_extract,
+            pdf::pdf_rotate,
+            pdf::pdf_compress,
+            pdf::pdf_to_images,
+            pdf::images_to_pdf,
+            images::image_convert,
+            images::image_compress,
+            images::image_strip_metadata,
+            dupes::find_duplicates,
+            rename::rename_preview,
+            rename::apply_renames,
+            // Security & integrity
+            security::hash_file,
+            security::verify_hash,
+            security::secure_delete,
             // Preview panel
             preview::read_text_preview,
             // Editing
@@ -35,6 +99,9 @@ pub fn run() {
             system::open_file,
             system::open_in_terminal,
             system::open_external,
+            // Native drag & drop
+            system::start_file_drag,
+            system::current_modifiers,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

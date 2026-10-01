@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   formatSize, formatDate, joinPath, pathParts, sortEntries, getFileType, uniqueName,
+  isArchiveName, archiveSplit, groupEntries, gitBadge,
 } from './utils';
 import type { FileEntry } from './types';
 
@@ -227,5 +228,95 @@ describe('uniqueName', () => {
 
   it('handles names with no extension', () => {
     expect(uniqueName('Makefile', taken('Makefile'))).toBe('Makefile 2');
+  });
+});
+
+describe('isArchiveName / archiveSplit', () => {
+  it('recognises browsable archive extensions', () => {
+    expect(isArchiveName('a.zip')).toBe(true);
+    expect(isArchiveName('b.tar')).toBe(true);
+    expect(isArchiveName('c.tar.gz')).toBe(true);
+    expect(isArchiveName('d.tgz')).toBe(true);
+    expect(isArchiveName('e.txt')).toBe(false);
+    expect(isArchiveName('f.zipx')).toBe(false);
+  });
+
+  it('splits a virtual archive path into archive + member', () => {
+    expect(archiveSplit('/x/a.zip/dir/f.txt')).toEqual({
+      archive: '/x/a.zip', inner: 'dir/f.txt',
+    });
+    expect(archiveSplit('/x/a.zip')).toEqual({ archive: '/x/a.zip', inner: '' });
+    expect(archiveSplit('/x/plain/f.txt')).toBeNull();
+  });
+});
+
+describe('groupEntries', () => {
+  const mk = (name: string, over: Partial<FileEntry> = {}): FileEntry => ({
+    name, path: `/d/${name}`, is_dir: false, size: 10, modified: 0,
+    ext: name.split('.').pop() ?? '', is_hidden: false, is_symlink: false,
+    ...over,
+  });
+
+  it('returns a single unlabeled group when grouping is off', () => {
+    const out = groupEntries([mk('a'), mk('b')], 'none');
+    expect(out).toHaveLength(1);
+    expect(out[0].label).toBe('');
+    expect(out[0].entries).toHaveLength(2);
+  });
+
+  it('groups by kind with folders first', () => {
+    const out = groupEntries([
+      mk('z.txt'), mk('pics', { is_dir: true }), mk('p.png'),
+    ], 'kind');
+    expect(out[0].label).toBe('Folders');
+    expect(out.map(g => g.label)).toContain('Images');
+  });
+
+  it('groups by first letter for name grouping', () => {
+    const out = groupEntries([mk('apple'), mk('apricot'), mk('banana')], 'name');
+    expect(out.map(g => g.label)).toEqual(['A', 'B']);
+    expect(out[0].entries.map(e => e.name)).toEqual(['apple', 'apricot']);
+  });
+
+  it('groups folders separately under size grouping', () => {
+    const out = groupEntries([
+      mk('big.bin', { size: 2 * 1024 * 1024 * 1024 }),
+      mk('dir', { is_dir: true }),
+    ], 'size');
+    expect(out[0].label).toBe('Folders');
+    expect(out[1].label).toBe('Over 1 GB');
+  });
+
+  it('keeps the incoming order inside each bucket', () => {
+    const out = groupEntries([mk('b.txt'), mk('a.txt'), mk('c.png')], 'kind');
+    const docs = out.find(g => g.label === 'Documents')!;
+    expect(docs.entries.map(e => e.name)).toEqual(['b.txt', 'a.txt']);
+  });
+});
+
+describe('gitBadge', () => {
+  it('prefers the worktree letter over the index letter', () => {
+    expect(gitBadge(' M')).toMatchObject({ ch: 'M', cls: 'git-mod' });
+    expect(gitBadge('M ')).toMatchObject({ ch: 'M', cls: 'git-mod' });
+    expect(gitBadge('MM')).toMatchObject({ ch: 'M', cls: 'git-mod' });
+  });
+
+  it('maps added, deleted, renamed and untracked states', () => {
+    expect(gitBadge('A ')).toMatchObject({ ch: 'A', cls: 'git-add' });
+    expect(gitBadge('D ')).toMatchObject({ ch: 'D', cls: 'git-del' });
+    expect(gitBadge('R ')).toMatchObject({ ch: 'R', cls: 'git-ren' });
+    expect(gitBadge('??')).toMatchObject({ ch: '?', cls: 'git-untracked' });
+  });
+
+  it('collapses every unmerged combination to a conflict mark', () => {
+    for (const xy of ['UU', 'AA', 'DU', 'UD', 'AU', 'UA', 'DD']) {
+      expect(gitBadge(xy)).toMatchObject({ ch: 'U', cls: 'git-conflict' });
+    }
+  });
+
+  it('returns null for clean or absent codes', () => {
+    expect(gitBadge(undefined)).toBeNull();
+    expect(gitBadge('  ')).toBeNull();
+    expect(gitBadge('')).toBeNull();
   });
 });

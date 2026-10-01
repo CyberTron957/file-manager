@@ -1,4 +1,4 @@
-import type { SortCol, SortDir, ViewMode, ColumnWidths } from '../types';
+import type { AgentProfile, GroupBy, SortCol, SortDir, ViewMode, ColumnWidths } from '../types';
 
 export const SETTINGS_KEY = 'filemanager_settings';
 export const LOCATIONS_KEY = 'filemanager_custom_locations';
@@ -10,10 +10,22 @@ export interface PersistedSettings {
   sortDir: SortDir;
   showHidden: boolean;
   foldersFirst: boolean;
+  groupBy: GroupBy;
   columnWidths: ColumnWidths;
   previewOpen: boolean;
   previewWidth: number;
+  /** Preferred terminal id from `list_terminals`, or 'auto'. */
+  preferredTerminal: string;
+  /** "Open agent here" launchers — name + shell command + terminal. */
+  agentProfiles: AgentProfile[];
 }
+
+/** Seeded on first run; users can add arbitrary commands via the UI. */
+export const DEFAULT_AGENT_PROFILES: AgentProfile[] = [
+  { id: 'claude', name: 'Claude Code', command: 'claude', terminal: 'auto' },
+  { id: 'codex', name: 'Codex', command: 'codex', terminal: 'auto' },
+  { id: 'gemini', name: 'Gemini CLI', command: 'gemini', terminal: 'auto' },
+];
 
 export const DEFAULT_COLUMN_WIDTHS: ColumnWidths = { size: 90, modified: 150 };
 
@@ -37,10 +49,28 @@ export const DEFAULT_SETTINGS: PersistedSettings = {
   sortDir: 'asc',
   showHidden: false,
   foldersFirst: true,
+  groupBy: 'none',
   columnWidths: DEFAULT_COLUMN_WIDTHS,
   previewOpen: false,
   previewWidth: DEFAULT_PREVIEW_WIDTH,
+  preferredTerminal: 'auto',
+  agentProfiles: DEFAULT_AGENT_PROFILES,
 };
+
+/** Drops malformed entries so a hand-edited settings blob can't crash the menu. */
+function sanitizeProfiles(value: unknown): AgentProfile[] {
+  if (!Array.isArray(value)) return DEFAULT_AGENT_PROFILES;
+  const clean = value.filter(
+    (p): p is AgentProfile =>
+      p !== null &&
+      typeof p === 'object' &&
+      typeof (p as AgentProfile).id === 'string' &&
+      typeof (p as AgentProfile).name === 'string' &&
+      typeof (p as AgentProfile).command === 'string' &&
+      typeof (p as AgentProfile).terminal === 'string',
+  );
+  return clean;
+}
 
 /**
  * Reads persisted settings, falling back to defaults for anything missing or
@@ -55,11 +85,17 @@ export function loadSettings(): PersistedSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      groupBy: ['none', 'kind', 'date', 'size', 'name'].includes(parsed.groupBy)
+        ? parsed.groupBy
+        : 'none',
       columnWidths: { ...DEFAULT_COLUMN_WIDTHS, ...(parsed.columnWidths ?? {}) },
       // Re-clamp on read: the window may be narrower than when this was saved,
       // and a hand-edited value should never escape the bounds.
       previewOpen: parsed.previewOpen === true,
       previewWidth: clampPreviewWidth(parsed.previewWidth ?? DEFAULT_PREVIEW_WIDTH),
+      preferredTerminal:
+        typeof parsed.preferredTerminal === 'string' ? parsed.preferredTerminal : 'auto',
+      agentProfiles: sanitizeProfiles(parsed.agentProfiles),
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -74,9 +110,12 @@ export function persistSettings(s: PersistedSettings): void {
     sortDir: s.sortDir,
     showHidden: s.showHidden,
     foldersFirst: s.foldersFirst,
+    groupBy: s.groupBy,
     columnWidths: s.columnWidths,
     previewOpen: s.previewOpen,
     previewWidth: s.previewWidth,
+    preferredTerminal: s.preferredTerminal,
+    agentProfiles: s.agentProfiles,
   };
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(payload));

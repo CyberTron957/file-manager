@@ -1,17 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from './store';
 import { previewTarget, dirtyPaths } from './store/selectors';
 import { useDragResize } from './hooks/useDragResize';
 import { PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH } from './store/settings';
 import { Sidebar }          from './components/Sidebar';
 import { Toolbar }          from './components/Toolbar';
+import { TabBar }           from './components/TabBar';
 import { FileList }         from './components/FileList';
 import { StatusBar }        from './components/StatusBar';
 import { ContextMenu }      from './components/ContextMenu';
 import { ToastContainer }   from './components/Toast';
 import { PropertiesPanel }  from './components/PropertiesPanel';
 import { PreviewPane }      from './components/PreviewPane';
+import { TransferPanel }    from './components/TransferPanel';
+import { ConflictDialog }   from './components/ConflictDialog';
+import { GitPanel }         from './components/GitPanel';
+import { ProfilesModal }    from './components/AgentMenu';
+import { ToolModals, DuplicatesModal } from './components/ToolModals';
 import './styles/index.css';
 
 /** Sidebar resize bounds, and the width its divider snaps back to. */
@@ -112,7 +119,7 @@ function UnsavedChangesModal({ paths, onSaveAll, onDiscard, onCancel }: {
 
 export default function App() {
   const {
-    navigate, loadQuickLocations,
+    loadQuickLocations,
     goBack, goForward, goUp, refresh,
     copySelected, cutSelected, paste,
     trashSelected, selectAll,
@@ -124,6 +131,7 @@ export default function App() {
     setContextMenu,
     previewOpen, previewWidth, togglePreview,
     setPreviewWidth, commitPreviewWidth,
+    initTabs, initTransfers, loadLaunchInfo,
   } = useAppStore();
 
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_W_DEFAULT);
@@ -158,9 +166,36 @@ export default function App() {
     async function boot() {
       await loadQuickLocations();
       const home: string = await invoke('get_home_dir');
-      await navigate(home);
+      // Restores persisted tabs (or opens one at home) and navigates.
+      await initTabs(home);
     }
     boot();
+    initTransfers();
+    void loadLaunchInfo();
+  }, []);
+
+  // Live refresh: the backend watches the current directory and emits
+  // fs-changed; debounce coalesces bursts (e.g. a transfer writing many
+  // files) into one listing refresh. Events for other directories are
+  // ignored — only what is visible gets refreshed.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    listen<{ dir: string; paths: string[] }>('fs-changed', ev => {
+      if (ev.payload.dir !== useAppStore.getState().currentPath) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { void useAppStore.getState().refresh(); }, 250);
+    }).then(fn => {
+      if (cancelled) fn(); else unlisten = fn;
+    }).catch(() => {});
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   // Intercept the window close while any buffer has unsaved edits. This is the
@@ -219,7 +254,43 @@ export default function App() {
         return;
       }
 
+      // Tab management — window-level keys, valid even while a field has
+      // focus (⌘T/⌘W/⌃⇥ never do anything useful inside a text input).
+      // Actions come from getState() so this effect stays stable across
+      // tab switches.
+      if (e.metaKey && !e.shiftKey && !e.altKey && (e.code === 'KeyT' || e.key === 't')) {
+        e.preventDefault();
+        void useAppStore.getState().newTab();
+        return;
+      }
+      if (e.metaKey && !e.shiftKey && !e.altKey && (e.code === 'KeyW' || e.key === 'w')) {
+        e.preventDefault();
+        const s = useAppStore.getState();
+        void s.closeTab(s.activeTabId);
+        return;
+      }
+      if (e.ctrlKey && e.key === 'Tab') {
+        e.preventDefault();
+        const s = useAppStore.getState();
+        if (e.shiftKey) s.prevTab(); else s.nextTab();
+        return;
+      }
+      if (e.metaKey && e.shiftKey && (e.key === ']' || e.key === '[')) {
+        e.preventDefault();
+        const s = useAppStore.getState();
+        if (e.key === ']') s.nextTab(); else s.prevTab();
+        return;
+      }
+
       if (inInput) return; // Don't trigger below shortcuts while typing
+
+      // Undo/redo — after the inInput guard so text fields keep native undo.
+      if (e.metaKey && !e.altKey && (e.code === 'KeyZ' || e.key === 'z')) {
+        e.preventDefault();
+        const s = useAppStore.getState();
+        if (e.shiftKey) void s.redo(); else void s.undo();
+        return;
+      }
 
       // Navigation
       if (e.altKey && e.key === 'ArrowLeft')  { e.preventDefault(); goBack(); return; }
@@ -262,6 +333,13 @@ export default function App() {
 
       // Toggle hidden files
       if (e.metaKey && e.key === '.') { e.preventDefault(); toggleHidden(); return; }
+
+      // Git panel
+      if (e.metaKey && e.shiftKey && (e.code === 'KeyG' || e.key === 'G')) {
+        e.preventDefault();
+        useAppStore.getState().toggleGitPanel();
+        return;
+      }
 
       // Save the previewed buffer. When CodeMirror has focus this never runs —
       // `inInput` catches its contenteditable surface and its own keymap fires.
@@ -313,6 +391,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <Toolbar />
+      <TabBar />
 
       <div className="main-layout">
         <Sidebar sidebarWidth={sidebarWidth} />
@@ -328,6 +407,7 @@ export default function App() {
             </div>
           </>
         )}
+        <GitPanel />
       </div>
 
       <StatusBar />
@@ -336,6 +416,11 @@ export default function App() {
       <ContextMenu />
       <ToastContainer />
       <PropertiesPanel />
+      <TransferPanel />
+      <ConflictDialog />
+      <ProfilesModal />
+      <ToolModals />
+      <DuplicatesModal />
 
       {/* New item modal */}
       {newItemModal && (

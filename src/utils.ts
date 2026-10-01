@@ -1,4 +1,4 @@
-import type { FileEntry, SortCol, SortDir } from './types';
+import type { FileEntry, GroupBy, SortCol, SortDir } from './types';
 
 // ── Formatting ──────────────────────────────────────────────
 export function formatSize(bytes: number, isDir: boolean): string {
@@ -136,4 +136,184 @@ const EXT_MAP: Record<string, FileTypeClass> = {
 export function getFileType(entry: FileEntry): FileTypeClass {
   if (entry.is_dir) return 'folder';
   return EXT_MAP[entry.ext] || 'file';
+}
+
+// ── Archives ────────────────────────────────────────────────
+
+/** Extensions the app can navigate into as virtual folders. */
+export function isArchiveName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith('.zip') ||
+    lower.endsWith('.tar') ||
+    lower.endsWith('.tar.gz') ||
+    lower.endsWith('.tgz')
+  );
+}
+
+/**
+ * Splits `/x/a.zip/inner/dir` into the archive's real path and the member
+ * prefix. Returns null when the path isn't inside a browsable archive.
+ */
+export function archiveSplit(path: string): { archive: string; inner: string } | null {
+  const parts = path.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    if (isArchiveName(parts[i])) {
+      const archive = parts.slice(0, i + 1).join('/');
+      const inner = parts.slice(i + 1).join('/');
+      return { archive, inner };
+    }
+  }
+  return null;
+}
+
+// ── Grouping ────────────────────────────────────────────────
+
+export interface EntryGroup {
+  label: string;
+  entries: FileEntry[];
+}
+
+const DAY_MS = 86_400_000;
+
+function dateGroupLabel(modified: number, now: number): string {
+  if (!modified) return 'No Date';
+  const age = now - modified * 1000;
+    const days = Math.floor(age / DAY_MS);
+  if (days <= 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days <= 7) return 'Last 7 Days';
+  if (days <= 30) return 'Last 30 Days';
+  const d = new Date(modified * 1000);
+  return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+}
+
+function sizeGroupLabel(entry: FileEntry): string {
+  if (entry.is_dir) return 'Folders';
+  const s = entry.size;
+  if (s === 0) return 'Empty';
+  if (s < 1024 * 1024) return 'Under 1 MB';
+  if (s < 100 * 1024 * 1024) return 'Under 100 MB';
+  if (s < 1024 * 1024 * 1024) return 'Under 1 GB';
+  return 'Over 1 GB';
+}
+
+function nameGroupLabel(name: string): string {
+  const ch = name[0]?.toUpperCase() ?? '#';
+  return /[A-Z]/.test(ch) ? ch : '#';
+}
+
+const KIND_ORDER: FileTypeClass[] = [
+  'folder', 'doc', 'pdf', 'image', 'video', 'audio', 'code', 'config', 'zip', 'file',
+];
+
+const KIND_LABEL: Record<FileTypeClass, string> = {
+  folder: 'Folders',
+  doc: 'Documents',
+  pdf: 'PDFs',
+  image: 'Images',
+  video: 'Videos',
+  audio: 'Audio',
+  code: 'Code',
+  config: 'Configuration',
+  zip: 'Archives',
+  file: 'Other',
+};
+
+const SIZE_ORDER = ['Folders', 'Empty', 'Under 1 MB', 'Under 100 MB', 'Under 1 GB', 'Over 1 GB'];
+
+/**
+ * Buckets entries for the details view's grouped rendering. Groups keep the
+ * user's existing sort inside each bucket; bucket order is semantic (kind
+ * importance, recency, size) rather than alphabetical.
+ */
+export function groupEntries(entries: FileEntry[], groupBy: GroupBy): EntryGroup[] {
+  if (groupBy === 'none') return [{ label: '', entries }];
+
+  const now = Date.now();
+  const buckets = new Map<string, FileEntry[]>();
+  const order: string[] = [];
+
+  const keyOf = (e: FileEntry): string => {
+    switch (groupBy) {
+      case 'kind': return KIND_LABEL[getFileType(e)];
+      case 'date': return dateGroupLabel(e.modified, now);
+      case 'size': return sizeGroupLabel(e);
+      case 'name': return nameGroupLabel(e.name);
+      default: return '';
+    }
+  };
+
+  for (const e of entries) {
+    const key = keyOf(e);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(key, bucket);
+      order.push(key);
+    }
+    bucket.push(e);
+  }
+
+  const sortKeys = (keys: string[]): string[] => {
+    if (groupBy === 'kind') {
+      return keys.sort(
+        (a, b) => KIND_ORDER.indexOf(KIND_LABEL_REVERSE[a] ?? 'file') -
+                  KIND_ORDER.indexOf(KIND_LABEL_REVERSE[b] ?? 'file')
+      );
+    }
+    if (groupBy === 'size') {
+      return keys.sort((a, b) => SIZE_ORDER.indexOf(a) - SIZE_ORDER.indexOf(b));
+    }
+    if (groupBy === 'date') {
+      // Newest bucket first — "Today" above "Last 7 Days".
+      const rank = (l: string) =>
+        l === 'Today' ? 0 : l === 'Yesterday' ? 1 : l === 'Last 7 Days' ? 2 :
+        l === 'Last 30 Days' ? 3 : l === 'No Date' ? 99 : 4;
+      return keys.sort((a, b) => {
+        const ra = rank(a), rb = rank(b);
+        if (ra !== rb) return ra - rb;
+        // Month buckets sort newest first.
+        return new Date(b).getTime() - new Date(a).getTime() || collator.compare(a, b);
+      });
+    }
+    return keys.sort(collator.compare);
+  };
+
+  return sortKeys(order).map(label => ({ label, entries: buckets.get(label)! }));
+}
+
+const KIND_LABEL_REVERSE: Record<string, FileTypeClass> = Object.fromEntries(
+  Object.entries(KIND_LABEL).map(([k, v]) => [v, k as FileTypeClass])
+);
+
+// ── Git status badges ─────────────────────────────────────
+
+export interface GitBadge {
+  /** Single letter shown on the row: M, A, D, R, ?, U. */
+  ch: string;
+  /** CSS class suffix: git-mod, git-add, git-del, git-ren, git-untracked, git-conflict. */
+  cls: string;
+}
+
+const UNMERGED = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+
+/**
+ * Collapses a two-letter porcelain code into the one badge a file row shows.
+ * The worktree letter (Y) wins over the index letter (X) because the row
+ * reflects what's on disk; conflicts and untracked get their own marks.
+ */
+export function gitBadge(xy: string | undefined): GitBadge | null {
+  if (!xy) return null;
+  if (UNMERGED.has(xy)) return { ch: 'U', cls: 'git-conflict' };
+  const ch = xy === '??' ? '?' : xy === '!!' ? '!' : xy[1] !== ' ' ? xy[1] : xy[0];
+  switch (ch) {
+    case 'M': case 'T': return { ch: 'M', cls: 'git-mod' };
+    case 'A': return { ch: 'A', cls: 'git-add' };
+    case 'D': return { ch: 'D', cls: 'git-del' };
+    case 'R': case 'C': return { ch: 'R', cls: 'git-ren' };
+    case '?': return { ch: '?', cls: 'git-untracked' };
+    case '!': return { ch: '!', cls: 'git-ignored' };
+    default: return null;
+  }
 }

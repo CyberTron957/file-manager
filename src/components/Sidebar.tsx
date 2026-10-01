@@ -66,64 +66,9 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
   const currentPath = useAppStore(s => s.currentPath);
   const navigate = useAppStore(s => s.navigate);
   const unpinFromSidebar = useAppStore(s => s.unpinFromSidebar);
-
-  // Path of the sidebar row a drag is hovering, or 'pin' for the empty area.
-  const [dropTarget, setDropTarget] = React.useState<string | null>(null);
-
-  const pathsFromDrag = (e: React.DragEvent): string[] => {
-    const data = e.dataTransfer.getData('text/plain');
-    return data ? data.split('\n').filter(Boolean) : [];
-  };
-
-  // ── Dropping on a location moves the files into it ──────
-  const handleItemDragOver = (e: React.DragEvent, loc: { path: string }) => {
-    if (!e.dataTransfer.types.includes('text/plain')) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
-    setDropTarget(loc.path);
-  };
-
-  const handleItemDrop = (e: React.DragEvent, loc: { path: string }) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDropTarget(null);
-    const paths = pathsFromDrag(e);
-    if (!paths.length) return;
-    useAppStore.getState().transfer(paths, loc.path, e.altKey);
-  };
-
-  // ── Dropping on empty sidebar space pins folders ────────
-  const handleDragOver = (e: React.DragEvent) => {
-    if (!e.dataTransfer.types.includes('text/plain')) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'link';
-    setDropTarget('pin');
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    const related = e.relatedTarget as Node | null;
-    if (related && e.currentTarget.contains(related)) return;
-    setDropTarget(null);
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setDropTarget(null);
-    const paths = pathsFromDrag(e);
-    if (!paths.length) return;
-
-    const store = useAppStore.getState();
-    // Only folders make sense as sidebar shortcuts.
-    const folders = paths.filter(p => store.entries.find(en => en.path === p)?.is_dir);
-    if (!folders.length) {
-      store.addToast('Only folders can be pinned to the sidebar', 'error');
-      return;
-    }
-    for (const path of folders) {
-      store.pinToSidebar(path, path.split('/').pop() || path);
-    }
-  };
+  // Drops are resolved by FileList's native drag handler; data-drop-path
+  // marks each item as a drop zone and this only drives the highlight.
+  const dropTarget = useAppStore(s => s.dropTarget);
 
   const renderItem = (loc: { name: string, path: string, icon: string }, isCustom = false) => (
     <div
@@ -131,11 +76,10 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
       className={[
         'sidebar-item',
         currentPath === loc.path && 'active',
-        dropTarget === loc.path && 'drop-target',
+        dropTarget?.kind === 'dir' && dropTarget.path === loc.path && 'drop-target',
       ].filter(Boolean).join(' ')}
+      data-drop-path={loc.path}
       onClick={() => navigate(loc.path)}
-      onDragOver={e => handleItemDragOver(e, loc)}
-      onDrop={e => handleItemDrop(e, loc)}
       title={loc.path}
     >
       <span
@@ -159,11 +103,8 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
 
   return (
     <aside
-      className={`sidebar ${dropTarget === 'pin' ? 'drag-over' : ''}`}
+      className={`sidebar ${dropTarget?.kind === 'pin' ? 'drag-over' : ''}`}
       style={{ width: sidebarWidth }}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
     >
       <div className="sidebar-section">
         <div className="sidebar-label">Quick Access</div>

@@ -84,7 +84,7 @@ pub struct TransferResult {
     pub failed: Vec<TransferError>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct TransferError {
     pub path: String,
     pub error: String,

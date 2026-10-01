@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { FileEntry, DirListing, TransferResult } from '../../types';
+import type { FileEntry, DirListing } from '../../types';
 import type { SliceCreator } from '../types';
-import { uniqueName, joinPath } from '../../utils';
+import { uniqueName, joinPath, isArchiveName, archiveSplit } from '../../utils';
 
 /**
  * Bumped on every navigation and refresh. Any listing that resolves with a
@@ -16,6 +16,18 @@ const SPINNER_DELAY_MS = 120;
 
 /** Guards against a stray Cmd+A + Enter launching hundreds of apps. */
 const MAX_BULK_OPEN = 10;
+
+/**
+ * Fire-and-forget invoke: swallows rejections AND synchronous throws, which
+ * happen when the Tauri bridge is absent (tests, plain-browser dev).
+ */
+function fire(cmd: string, args?: Record<string, unknown>) {
+  try {
+    void invoke(cmd, args).catch(() => {});
+  } catch {
+    // No bridge — the command simply never runs.
+  }
+}
 
 function clearSpinner() {
   if (spinnerTimer) {
@@ -53,8 +65,10 @@ export interface FsSlice {
   createFile: (name: string) => Promise<void>;
   renameItem: (from: string, newName: string) => Promise<void>;
   trashSelected: () => Promise<void>;
-  /** Batch copy/move used by paste and drag-and-drop. */
-  transfer: (sources: string[], destDir: string, copy: boolean) => Promise<void>;
+  /** Compresses the selection (or `paths`) into a .zip in `destDir`. */
+  compressItems: (paths: string[], destDir: string) => Promise<void>;
+  /** Extracts an archive into a sibling folder. */
+  extractArchive: (path: string) => Promise<void>;
 }
 
 export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
@@ -100,6 +114,14 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
         history: newHistory,
         historyIndex: push ? newHistory.length - 1 : historyIndex,
       });
+      get().syncActiveTab();
+      // Live refresh watches the browsed directory. Archive paths aren't real
+      // directories, so the command rejects them and the catch swallows it.
+      fire('watch_dir', { path: listing.path });
+      // Git badges/branch: resolves the repo (or clears git state) in one call.
+      void get().syncGitFor(listing.path);
+      // Recursive sizes for the size column run behind the listing.
+      void get().loadFolderSizes(listing.path);
     } catch (e) {
       if (seq !== listSeq) return;
       clearSpinner();
@@ -153,6 +175,9 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
         cursorPath: cursorPath && live.has(cursorPath) ? cursorPath : null,
         anchorPath: anchorPath && live.has(anchorPath) ? anchorPath : null,
       });
+      // Refreshes triggered by fs-changed may reflect git work — resync badges.
+      void get().syncGitFor(currentPath);
+      void get().loadFolderSizes(currentPath);
     } catch (e) {
       if (seq !== listSeq) return;
       set({ loading: false, error: String(e) });
@@ -162,9 +187,19 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
   openPath: async (path) => {
     const { entries, navigate, addToast } = get();
     const item = entries.find(e => e.path === path);
-    if (item?.is_dir) { navigate(path); return; }
+    // Folders and browsable archives both navigate in.
+    if (item?.is_dir || (item && isArchiveName(item.name))) { navigate(path); return; }
     try {
-      await invoke('open_file', { path });
+      // A path inside an archive isn't real: extract the member to a temp
+      // file and open that.
+      const inside = archiveSplit(path);
+      const target = inside
+        ? await invoke<string>('extract_archive_member', {
+            archivePath: inside.archive,
+            innerPath: inside.inner,
+          })
+        : path;
+      await invoke('open_file', { path: target });
     } catch (e) {
       addToast(`Cannot open: ${String(e)}`, 'error');
     }
@@ -177,12 +212,16 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     // Prefer the cursor row so Enter opens what the user last moved to.
     const paths = [...selected];
     const primary = cursorPath && selected.has(cursorPath) ? cursorPath : paths[0];
-    if (entries.find(e => e.path === primary)?.is_dir) {
+    const primaryEntry = entries.find(e => e.path === primary);
+    if (primaryEntry?.is_dir || (primaryEntry && isArchiveName(primaryEntry.name))) {
       navigate(primary);
       return;
     }
 
-    const files = paths.filter(p => !entries.find(e => e.path === p)?.is_dir);
+    const files = paths.filter(p => {
+      const e = entries.find(x => x.path === p);
+      return e && !e.is_dir && !isArchiveName(e.name);
+    });
     if (files.length > MAX_BULK_OPEN) {
       addToast(`Refusing to open ${files.length} files at once`, 'error');
       return;
@@ -197,11 +236,9 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
   },
 
   openInTerminal: async (path) => {
-    try {
-      await invoke('open_in_terminal', { path });
-    } catch (e) {
-      get().addToast(`Cannot open terminal: ${String(e)}`, 'error');
-    }
+    // Routes through the launch layer so the user's preferred terminal
+    // (iTerm, Ghostty, …) is honoured rather than always Terminal.app.
+    await get().openTerminalAt(path);
   },
 
   createFolder: async (name) => {
@@ -210,6 +247,8 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     const newPath = joinPath(currentPath, finalName);
     try {
       await invoke('create_folder', { path: newPath });
+      fire('journal_record', { op: { kind: 'create', items: [[newPath, true]] } });
+      void get().refreshJournal();
       await refresh();
       // Drop straight into rename so the placeholder name can be replaced.
       set({
@@ -230,6 +269,8 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     const newPath = joinPath(currentPath, finalName);
     try {
       await invoke('create_file', { path: newPath });
+      fire('journal_record', { op: { kind: 'create', items: [[newPath, false]] } });
+      void get().refreshJournal();
       await refresh();
       set({
         selected: new Set([newPath]),
@@ -251,6 +292,8 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     if (from === to) return;
     try {
       await invoke('rename_item', { from, to });
+      fire('journal_record', { op: { kind: 'rename', from, to } });
+      void get().refreshJournal();
       await refresh();
       set({ selected: new Set([to]), cursorPath: to, anchorPath: to });
       addToast(`Renamed to "${newName}"`, 'success');
@@ -265,10 +308,16 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     const paths = [...selected];
     set({ busy: true });
     try {
-      await invoke('trash_items', { paths });
+      // trash_items returns (original, trashed) pairs — what undo needs to
+      // put everything back.
+      const trashed: [string, string][] = await invoke('trash_items', { paths });
+      if (trashed.length) {
+        fire('journal_record', { op: { kind: 'trash', items: trashed } });
+      }
+      void get().refreshJournal();
       clearSelection();
       await refresh();
-      addToast(`Moved ${paths.length} item${paths.length > 1 ? 's' : ''} to Trash`, 'success');
+      addToast(`Moved ${trashed.length} item${trashed.length !== 1 ? 's' : ''} to Trash`, 'success');
     } catch (e) {
       addToast(`Delete failed: ${String(e)}`, 'error');
     } finally {
@@ -276,34 +325,35 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     }
   },
 
-  transfer: async (sources, destDir, copy) => {
+  compressItems: async (paths, destDir) => {
     const { refresh, addToast } = get();
-    if (!sources.length) return;
-    set({ busy: true });
+    if (!paths.length) return;
     try {
-      const result: TransferResult = await invoke('transfer_items', { sources, destDir, copy });
+      const out: string = await invoke('compress_items', { paths, destDir });
+      fire('journal_record', { op: { kind: 'create', items: [[out, false]] } });
+      void get().refreshJournal();
       await refresh();
-
-      if (result.moved.length) {
-        const n = result.moved.length;
-        addToast(`${copy ? 'Copied' : 'Moved'} ${n} item${n > 1 ? 's' : ''}`, 'success');
-
-        // Select what landed, but only if it landed in the visible directory.
-        const live = new Set(get().entries.map(e => e.path));
-        const landed = result.moved.filter(p => live.has(p));
-        if (landed.length) {
-          set({ selected: new Set(landed), cursorPath: landed[0], anchorPath: landed[0] });
-        }
-      }
-
-      // Partial failure is normal, so report each one rather than aborting.
-      for (const f of result.failed) {
-        addToast(f.error, 'error');
-      }
+      const live = get().entries.some(e => e.path === out);
+      if (live) set({ selected: new Set([out]), cursorPath: out, anchorPath: out });
+      addToast(`Created "${out.split('/').pop()}"`, 'success');
     } catch (e) {
-      addToast(`${copy ? 'Copy' : 'Move'} failed: ${String(e)}`, 'error');
-    } finally {
-      set({ busy: false });
+      addToast(`Compress failed: ${String(e)}`, 'error');
+    }
+  },
+
+  extractArchive: async (path) => {
+    const { refresh, addToast } = get();
+    try {
+      const out: string = await invoke('extract_archive', { path });
+      fire('journal_record', { op: { kind: 'create', items: [[out, true]] } });
+      void get().refreshJournal();
+      await refresh();
+      if (get().entries.some(e => e.path === out)) {
+        set({ selected: new Set([out]), cursorPath: out, anchorPath: out });
+      }
+      addToast(`Extracted to "${out.split('/').pop()}"`, 'success');
+    } catch (e) {
+      addToast(`Extract failed: ${String(e)}`, 'error');
     }
   },
 });

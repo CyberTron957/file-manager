@@ -77,3 +77,171 @@ export interface ContextMenuState {
   y: number;
   targetPath: string | null; // null = background right-click
 }
+
+// ── Transfer engine ───────────────────────────────────────
+
+/** Mirrors `transfer-progress` events from Rust. */
+export type TransferPhase =
+  | 'scanning' | 'running' | 'paused' | 'conflict'
+  | 'done' | 'cancelled' | 'failed';
+
+export interface TransferJob {
+  id: string;
+  label: string;
+  copy: boolean;
+  destDir: string;
+  phase: TransferPhase;
+  totalItems: number;
+  totalBytes: number;
+  doneItems: number;
+  doneBytes: number;
+  current: string;
+  bytesPerSec: number;
+  movedCount: number;
+  failedCount: number;
+  startedAt: number;
+}
+
+/** Mirrors `transfer-conflict`. */
+export interface ConflictInfo {
+  jobId: string;
+  src: string;
+  dst: string;
+  srcSize: number;
+  dstSize: number;
+  srcModified: number;
+  dstModified: number;
+  bothDirs: boolean;
+}
+
+export type ConflictAction = 'replace' | 'skip' | 'keepBoth';
+
+// ── Tabs ──────────────────────────────────────────────────
+
+export interface TabInfo {
+  id: string;
+  /** Last browsed path — snapshot target on tab switch. */
+  path: string;
+  history: string[];
+  historyIndex: number;
+}
+
+// ── Grouping ──────────────────────────────────────────────
+
+export type GroupBy = 'none' | 'kind' | 'date' | 'size' | 'name';
+
+// ── Git ───────────────────────────────────────────────────
+
+/** One changed path from `git status --porcelain`. */
+export interface GitStatusFile {
+  /** Absolute path. */
+  path: string;
+  /** Two-letter porcelain code: " M", "M ", "??", "R ", "UU"… */
+  xy: string;
+  /** Source path for renames/copies. */
+  old_path?: string | null;
+}
+
+export interface GitStatusInfo {
+  root: string;
+  /** Empty when HEAD is detached. */
+  branch: string;
+  detached: boolean;
+  ahead: number;
+  behind: number;
+  files: GitStatusFile[];
+}
+
+export interface GitCommit {
+  hash: string;
+  short: string;
+  author: string;
+  email: string;
+  time: number;
+  subject: string;
+  refs: string;
+}
+
+export interface GitCommitFile {
+  status: string;
+  path: string;
+  old_path?: string | null;
+}
+
+export interface GitCommitDetail {
+  hash: string;
+  short: string;
+  author: string;
+  email: string;
+  time: number;
+  body: string;
+  files: GitCommitFile[];
+  patch: string;
+  patch_truncated: boolean;
+}
+
+export interface GitBranch {
+  name: string;
+  short_hash: string;
+  is_head: boolean;
+  upstream: string;
+  is_remote: boolean;
+}
+
+// ── Terminals & agent launch profiles ─────────────────────
+
+export interface TerminalInfo {
+  id: string;
+  name: string;
+  /** False when the terminal can open a directory but not run a command. */
+  supports_command: boolean;
+}
+
+/**
+ * A launchable agent/tool profile. `command` is a shell line run inside the
+ * terminal at the target directory; `terminal` is a TerminalInfo id or
+ * 'auto' (first installed terminal that can run commands).
+ */
+export interface AgentProfile {
+  id: string;
+  name: string;
+  command: string;
+  terminal: string;
+}
+
+// ── Local tools (PDF / images / dupes / rename) ────────────
+
+export interface DuplicateGroup {
+  size: number;
+  paths: string[];
+}
+
+export interface RenamePreviewItem {
+  from: string;
+  to: string;
+  error?: string | null;
+}
+
+export interface RenameResult {
+  renamed: [string, string][];
+  failed: TransferError[];
+}
+
+export type RenameRule =
+  | { mode: 'replace'; find: string; replace: string; regex: boolean }
+  | { mode: 'add'; text: string; position: 'before' | 'after' }
+  | { mode: 'format'; pattern: string; start: number; pad: number };
+
+export interface HashEntry {
+  algo: string;
+  hex: string;
+}
+
+/** Which tool dialog is open; `null` when none. */
+export type ToolModal =
+  | { kind: 'rename'; paths: string[] }
+  | { kind: 'image'; paths: string[] }
+  | { kind: 'pdfExtract'; path: string }
+  | { kind: 'pdfCompress'; path: string }
+  | { kind: 'checksums'; path: string }
+  | { kind: 'secureDelete'; paths: string[] };

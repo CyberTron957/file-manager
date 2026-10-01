@@ -13,14 +13,27 @@ export function StatusBar() {
   const currentPath = useAppStore(s => s.currentPath);
   const loading = useAppStore(s => s.loading);
   const busy = useAppStore(s => s.busy);
+  const jobs = useAppStore(s => s.jobs);
+  const gitRoot = useAppStore(s => s.gitRoot);
+  const gitBranch = useAppStore(s => s.gitBranch);
+  const gitDetached = useAppStore(s => s.gitDetached);
+  const gitAhead = useAppStore(s => s.gitAhead);
+  const gitBehind = useAppStore(s => s.gitBehind);
 
   const [selSize, setSelSize] = useState<number | null>(null);
   const [sizePending, setSizePending] = useState(false);
+  const [space, setSpace] = useState<{ free: number; total: number } | null>(null);
   const seq = useRef(0);
 
   const totalItems = entries.length;
   const selCount = selected.size;
 
+  const activeJobs = jobs.filter(j =>
+    j.phase === 'running' || j.phase === 'scanning' || j.phase === 'paused' || j.phase === 'conflict'
+  );
+  const leadJob = activeJobs[0];
+
+  // ── Selection size ──────────────────────────────────────
   useEffect(() => {
     const mySeq = ++seq.current;
 
@@ -65,6 +78,17 @@ export function StatusBar() {
     return () => clearTimeout(timer);
   }, [selected, entries, selCount]);
 
+  // ── Volume free space ──────────────────────────────────
+  useEffect(() => {
+    let cancelled = false;
+    setSpace(null);
+    if (!currentPath) return;
+    invoke<[number, number]>('volume_space', { path: currentPath })
+      .then(([free, total]) => { if (!cancelled) setSpace({ free, total }); })
+      .catch(() => { if (!cancelled) setSpace(null); });
+    return () => { cancelled = true; };
+  }, [currentPath]);
+
   let statusText: string;
   if (loading) {
     statusText = 'Loading…';
@@ -82,7 +106,36 @@ export function StatusBar() {
   return (
     <div className="status-bar">
       <span className="status-text">{statusText}</span>
+
+      {leadJob && (
+        <span className="status-transfer" title={leadJob.label}>
+          {leadJob.copy ? 'Copying' : 'Moving'} {leadJob.label}
+          {leadJob.totalBytes > 0 &&
+            ` · ${Math.round((leadJob.doneBytes / leadJob.totalBytes) * 100)}%`}
+          {activeJobs.length > 1 && ` (+${activeJobs.length - 1})`}
+        </span>
+      )}
+
+      <span className="status-spacer" />
+      {gitRoot && (
+        <span
+          className="status-git"
+          title={`${gitRoot}${gitDetached ? ' (detached HEAD)' : ''}`}
+        >
+          ⎇ {gitDetached ? 'detached' : gitBranch || '—'}
+          {gitAhead > 0 && ` ↑${gitAhead}`}
+          {gitBehind > 0 && ` ↓${gitBehind}`}
+        </span>
+      )}
       <span className="status-path">{currentPath}</span>
+      {space && (
+        <span
+          className="status-space"
+          title={`${formatSize(space.free, false)} free of ${formatSize(space.total, false)}`}
+        >
+          {formatSize(space.free, false)} free
+        </span>
+      )}
     </div>
   );
 }

@@ -6,6 +6,12 @@ import type { ClipboardSlice } from './slices/clipboard';
 import type { LocationsSlice } from './slices/locations';
 import type { UiSlice } from './slices/ui';
 import type { EditorSlice } from './slices/editor';
+import type { DndSlice } from './slices/dnd';
+import type { TransfersSlice } from './slices/transfers';
+import type { TabsSlice } from './slices/tabs';
+import type { GitSlice } from './slices/git';
+import type { AgentsSlice } from './slices/agents';
+import type { ToolsSlice } from './slices/tools';
 
 /**
  * The full store shape. Slices are intersected rather than nested so the
@@ -19,7 +25,13 @@ export type AppState =
   & ClipboardSlice
   & LocationsSlice
   & UiSlice
-  & EditorSlice;
+  & EditorSlice
+  & DndSlice
+  & TransfersSlice
+  & TabsSlice
+  & GitSlice
+  & AgentsSlice
+  & ToolsSlice;
 
 /**
  * Slice creators receive the whole `AppState` for `get`/`set`, which is what

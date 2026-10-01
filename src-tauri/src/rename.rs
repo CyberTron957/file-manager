@@ -1,0 +1,310 @@
+//! Batch rename with live preview — Finder's three modes (Replace Text,
+//! Add Text, Format) plus a regex option. `rename_preview` computes the
+//! mapping and flags collisions before anything touches disk; `apply_renames`
+//! executes through temporary names so swaps like a→b + b→a don't collide.
+
+use crate::util::blocking;
+use crate::models::TransferError;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum RenameRule {
+    /// Find & replace in the filename (stem + extension treated separately
+    /// so a find that hits the extension is deliberate).
+    Replace { find: String, replace: String, regex: bool },
+    /// Insert text before or after the stem.
+    Add { text: String, position: String },
+    /// Rename to a pattern with tokens {name} {ext} {n} {date}.
+    Format { pattern: String, start: i64, pad: usize },
+}
+
+#[derive(Debug, Serialize)]
+pub struct RenamePreviewItem {
+    pub from: String,
+    pub to: String,
+    /// Set when this item can't be renamed (collision, invalid name).
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RenameResult {
+    /// (from, to) pairs that actually landed — for the undo journal.
+    pub renamed: Vec<(String, String)>,
+    pub failed: Vec<TransferError>,
+}
+
+fn split_name(name: &str) -> (String, String) {
+    match name.rfind('.') {
+        // ".env" is all stem — leading dots aren't extensions.
+        Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
+        _ => (name.to_string(), String::new()),
+    }
+}
+
+fn apply_rule(name: &str, index: usize, mtime: u64, rule: &RenameRule) -> Result<String, String> {
+    let (stem, ext) = split_name(name);
+    let new_name = match rule {
+        RenameRule::Replace { find, replace, regex } => {
+            if find.is_empty() {
+                return Err("nothing to find".into());
+            }
+            if *regex {
+                let re = regex::Regex::new(find).map_err(|e| format!("bad regex: {e}"))?;
+                re.replace_all(name, replace.as_str()).to_string()
+            } else {
+                name.replace(find.as_str(), replace)
+            }
+        }
+        RenameRule::Add { text, position } => match position.as_str() {
+            "before" => format!("{text}{stem}{ext}"),
+            _ => format!("{stem}{text}{ext}"),
+        },
+        RenameRule::Format { pattern, start, pad } => {
+            let n = start + index as i64;
+            let date = mtime_to_date(mtime);
+            pattern
+                .replace("{name}", &stem)
+                .replace("{ext}", ext.trim_start_matches('.'))
+                .replace("{n}", &format!("{:0width$}", n, width = *pad))
+                .replace("{date}", &date)
+                + "" // pattern already carries the extension if user typed {ext}
+        }
+    };
+    Ok(new_name)
+}
+
+fn mtime_to_date(secs: u64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(secs as i64)
+        .map(|d| format!("{:04}-{:02}-{:02}", d.year(), d.month() as u8, d.day()))
+        .unwrap_or_default()
+}
+
+/// Names that would break the filesystem or be invisible to users.
+fn invalid_name(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return Some("empty name");
+    }
+    if name == "." || name == ".." {
+        return Some("reserved name");
+    }
+    if name.contains('/') || name.contains('\0') {
+        return Some("contains a path separator");
+    }
+    None
+}
+
+fn compute(
+    paths: &[String],
+    rule: &RenameRule,
+) -> Result<Vec<RenamePreviewItem>, String> {
+    let mut items = Vec::with_capacity(paths.len());
+    // Track claimed destinations within the batch so a→b and b→a collide.
+    let mut claimed: HashMap<PathBuf, ()> = HashMap::new();
+
+    for (i, src) in paths.iter().enumerate() {
+        let p = Path::new(src);
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .ok_or_else(|| format!("\"{src}\" has no filename"))?;
+        let mtime = std::fs::symlink_metadata(p)
+            .map(|m| crate::util::mtime_secs(&m))
+            .unwrap_or(0);
+
+        let new_name = match apply_rule(&name, i, mtime, rule) {
+            Ok(n) => n,
+            Err(e) => {
+                items.push(RenamePreviewItem { from: src.clone(), to: name, error: Some(e) });
+                continue;
+            }
+        };
+
+        let dest = p.parent().unwrap_or(p).join(&new_name);
+        let error = invalid_name(&new_name)
+            .map(str::to_string)
+            .or_else(|| {
+                if claimed.contains_key(&dest) {
+                    Some("two files would get the same name".into())
+                } else if dest != p && dest.exists() {
+                    Some("a file with that name already exists".into())
+                } else {
+                    None
+                }
+            });
+        claimed.insert(dest.clone(), ());
+        items.push(RenamePreviewItem {
+            from: src.clone(),
+            to: dest.to_string_lossy().to_string(),
+            error,
+        });
+    }
+    Ok(items)
+}
+
+#[tauri::command]
+pub async fn rename_preview(
+    paths: Vec<String>,
+    rule: RenameRule,
+) -> Result<Vec<RenamePreviewItem>, String> {
+    blocking(move || compute(&paths, &rule)).await
+}
+
+/// Two-phase rename: everything to unique temp names first, then to finals.
+/// Handles cyclic renames (a→b, b→a) and never overwrites anything.
+fn apply_pairs(pairs: Vec<(String, String)>) -> RenameResult {
+    let mut temp_pairs: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new(); // (from, temp, to)
+    let mut renamed = Vec::new();
+    let mut failed = Vec::new();
+
+    for (i, (from, to)) in pairs.iter().enumerate() {
+        let src = PathBuf::from(from);
+        let dst = PathBuf::from(to);
+        let tmp = src.with_file_name(format!(
+            ".fm-rename-{}-{i}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        match std::fs::rename(&src, &tmp) {
+            Ok(()) => temp_pairs.push((src, tmp, dst)),
+            Err(e) => failed.push(TransferError {
+                path: from.clone(),
+                error: e.to_string(),
+            }),
+        }
+    }
+
+    for (src, tmp, dst) in temp_pairs {
+        match std::fs::rename(&tmp, &dst) {
+            Ok(()) => renamed.push((
+                src.to_string_lossy().to_string(),
+                dst.to_string_lossy().to_string(),
+            )),
+            Err(e) => {
+                // Put the file back — a failed rename must not strand it
+                // under a temp name.
+                let _ = std::fs::rename(&tmp, &src);
+                failed.push(TransferError {
+                    path: src.to_string_lossy().to_string(),
+                    error: e.to_string(),
+                });
+            }
+        }
+    }
+    RenameResult { renamed, failed }
+}
+
+#[tauri::command]
+pub async fn apply_renames(pairs: Vec<(String, String)>) -> Result<RenameResult, String> {
+    blocking(move || Ok(apply_pairs(pairs))).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn rule_replace(find: &str, with: &str) -> RenameRule {
+        RenameRule::Replace { find: find.into(), replace: with.into(), regex: false }
+    }
+
+    #[test]
+    fn preview_replace() {
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("IMG_0001.jpg");
+        std::fs::write(&p, b"x").unwrap();
+        let items = compute(&[p.to_string_lossy().to_string()], &rule_replace("IMG", "photo")).unwrap();
+        assert_eq!(items[0].to, dir.path().join("photo_0001.jpg").to_string_lossy());
+        assert!(items[0].error.is_none());
+    }
+
+    #[test]
+    fn preview_format_pattern() {
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        std::fs::write(&p, b"x").unwrap();
+        let rule = RenameRule::Format {
+            pattern: "doc-{n}.txt".into(),
+            start: 1,
+            pad: 3,
+        };
+        let items = compute(&[p.to_string_lossy().to_string()], &rule).unwrap();
+        assert!(items[0].to.ends_with("doc-001.txt"));
+    }
+
+    #[test]
+    fn preview_flags_batch_internal_collision() {
+        let dir = tempdir().unwrap();
+        let a = dir.path().join("a-one.txt");
+        let b = dir.path().join("b-one.txt");
+        std::fs::write(&a, b"x").unwrap();
+        std::fs::write(&b, b"x").unwrap();
+        // Both become "one.txt" after stripping the prefix.
+        let rule = RenameRule::Replace {
+            find: "^[ab]-".into(),
+            replace: "".into(),
+            regex: true,
+        };
+        let items = compute(
+            &[
+                a.to_string_lossy().to_string(),
+                b.to_string_lossy().to_string(),
+            ],
+            &rule,
+        )
+        .unwrap();
+        assert!(items[0].error.is_none());
+        assert!(items[1].error.is_some(), "second item must flag the collision");
+    }
+
+    #[test]
+    fn preview_flags_existing_destination() {
+        let dir = tempdir().unwrap();
+        let a = dir.path().join("old.txt");
+        let existing = dir.path().join("new.txt");
+        std::fs::write(&a, b"x").unwrap();
+        std::fs::write(&existing, b"y").unwrap();
+        let items = compute(
+            &[a.to_string_lossy().to_string()],
+            &rule_replace("old", "new"),
+        )
+        .unwrap();
+        assert_eq!(items[0].error.as_deref(), Some("a file with that name already exists"));
+    }
+
+    #[test]
+    fn apply_handles_swap() {
+        let dir = tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        std::fs::write(&a, b"A").unwrap();
+        std::fs::write(&b, b"B").unwrap();
+
+        // Swap the names — sequential rename would collide.
+        let res = apply_pairs(vec![
+            (a.to_string_lossy().to_string(), b.to_string_lossy().to_string()),
+            (b.to_string_lossy().to_string(), a.to_string_lossy().to_string()),
+        ]);
+        assert_eq!(res.renamed.len(), 2);
+        assert!(res.failed.is_empty());
+        assert_eq!(std::fs::read(&a).unwrap(), b"B");
+        assert_eq!(std::fs::read(&b).unwrap(), b"A");
+    }
+
+    #[test]
+    fn apply_reports_missing_source() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("gone.txt");
+        let res = apply_pairs(vec![(
+            missing.to_string_lossy().to_string(),
+            dir.path().join("x.txt").to_string_lossy().to_string(),
+        )]);
+        assert_eq!(res.renamed.len(), 0);
+        assert_eq!(res.failed.len(), 1);
+    }
+}

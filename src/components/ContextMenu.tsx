@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useAppStore } from '../store';
-import type { SortCol } from '../types';
+import { isArchiveName, archiveSplit } from '../utils';
+import type { GroupBy, SortCol } from '../types';
 
 export function ContextMenu() {
   const {
@@ -10,6 +11,9 @@ export function ContextMenu() {
     trashSelected, setRenaming, openProperties, pinToSidebar, currentPath,
     sortCol, sortDir, setSortCol, foldersFirst, toggleFoldersFirst,
     viewMode, resetColumnWidths,
+    compressItems, extractArchive, newTab, groupBy, setGroupBy,
+    agentProfiles, launchAgent, profileInstalled,
+    openToolModal, pdfMerge, pdfRotate, pdfToImages, imagesToPdf, openDupes,
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -36,7 +40,24 @@ export function ContextMenu() {
   const { x, y, targetPath } = contextMenu;
   const targetEntry = targetPath ? entries.find(e => e.path === targetPath) : null;
   const targetIsDir = targetEntry?.is_dir ?? false;
+  const targetIsArchive = Boolean(targetEntry && !targetEntry.is_dir && isArchiveName(targetEntry.name));
   const singleSelected = selected.size === 1;
+  // Virtual archive paths aren't writable directories — suppress file ops there.
+  const insideArchive = archiveSplit(currentPath) !== null;
+
+  // Tool actions operate on the effective selection — the right-clicked item
+  // if it isn't part of the current selection.
+  const IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff', 'tif', 'heic', 'heif', 'webp', 'avif']);
+  const selPaths = targetPath
+    ? (selected.has(targetPath) ? [...selected] : [targetPath])
+    : [...selected];
+  const selEntries = selPaths
+    .map(p => entries.find(e => e.path === p))
+    .filter((e): e is NonNullable<typeof e> => Boolean(e));
+  const files = selEntries.filter(e => !e.is_dir);
+  const allImages = files.length > 0 && files.every(e => IMG_EXTS.has(e.ext));
+  const pdfs = files.filter(e => e.ext === 'pdf');
+  const allPdfs = files.length > 0 && pdfs.length === files.length;
 
   // Clamp to viewport
   const style: React.CSSProperties = {
@@ -56,11 +77,22 @@ export function ContextMenu() {
 
   const Check = () => <Icon d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />;
 
+  const basename = (paths: Set<string>) =>
+    [...paths][0]?.split('/').filter(Boolean).pop() ?? '';
+
   const SORT_OPTIONS: { col: SortCol; label: string }[] = [
     { col: 'name', label: 'Name' },
     { col: 'kind', label: 'Kind' },
     { col: 'size', label: 'Size' },
     { col: 'modified', label: 'Date Modified' },
+  ];
+
+  const GROUP_OPTIONS: { key: GroupBy; label: string }[] = [
+    { key: 'none', label: 'None' },
+    { key: 'kind', label: 'Kind' },
+    { key: 'date', label: 'Date' },
+    { key: 'size', label: 'Size' },
+    { key: 'name', label: 'Name' },
   ];
 
   return (
@@ -85,6 +117,39 @@ export function ContextMenu() {
             </div>
           )}
 
+          {/* Agents on real directories only — virtual archive paths would
+              fail the terminal's cd. */}
+          {targetIsDir && !insideArchive && archiveSplit(targetPath) === null &&
+            agentProfiles.map(p => (
+              <div
+                key={p.id}
+                className="ctx-item"
+                onClick={action(() => void launchAgent(p.id, targetPath))}
+                title={p.command}
+              >
+                <span className={`agent-dot${profileInstalled(p) ? ' on' : ''}`} />
+                Open {p.name} Here
+              </div>
+            ))}
+
+          {(targetIsDir || targetIsArchive) && (
+            <div className="ctx-item" onClick={action(() => void newTab(targetPath))}>
+              <span className="ctx-item-icon">
+                <Icon d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
+              </span>
+              Open in New Tab
+            </div>
+          )}
+
+          {singleSelected && targetIsArchive && (
+            <div className="ctx-item" onClick={action(() => void extractArchive(targetPath))}>
+              <span className="ctx-item-icon">
+                <Icon d="M20.55 5.22l-1.39-1.68A1.51 1.51 0 0018 3H6a1.5 1.5 0 00-1.16.54L3.45 5.22A1.68 1.68 0 003 6.35V19a2 2 0 002 2h14a2 2 0 002-2V6.35a1.68 1.68 0 00-.45-1.13zM6 5h12l1 1H5l1-1zM5 19V8h14v11H5z" />
+              </span>
+              Extract Here
+            </div>
+          )}
+
           <div className="ctx-separator" />
 
           <div className="ctx-item" onClick={action(cutSelected)}>
@@ -103,7 +168,95 @@ export function ContextMenu() {
             <span className="ctx-shortcut">⌘C</span>
           </div>
 
-          <div className="ctx-separator" />
+          {!insideArchive && (
+            <div className="ctx-item" onClick={action(() => void compressItems([...selected], currentPath))}>
+              <span className="ctx-item-icon">
+                <Icon d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 6h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z" />
+              </span>
+              Compress {selected.size > 1 ? `${selected.size} Items` : `“${basename(selected)}”`}
+            </div>
+          )}
+
+          {/* ── Local tools — the operations people leave the app for ── */}
+          {!insideArchive && files.length > 0 && (
+            <>
+              <div className="ctx-separator" />
+              <div className="ctx-label">Tools</div>
+
+              {allPdfs && pdfs.length > 1 && (
+                <div className="ctx-item" onClick={action(() => void pdfMerge(pdfs.map(e => e.path)))}>
+                  <span className="ctx-item-icon">
+                    <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zM8 12h8v2H8v-2zm0 4h8v2H8v-2zm5-9v5.5L18.5 8H13z" />
+                  </span>
+                  Merge {pdfs.length} PDFs
+                </div>
+              )}
+
+              {allPdfs && pdfs.length === 1 && (
+                <>
+                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'pdfExtract', path: pdfs[0].path }))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm-1 14v-2h-4v-4h2v4h4V9h2v7h-2zM6 20V4h7v5h5v11H6z" />
+                    </span>
+                    Extract Pages…
+                  </div>
+                  <div className="ctx-item" onClick={action(() => void pdfRotate(pdfs[0].path, 90))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M7.11 8.53L5.7 7.11C4.8 8.27 4.24 9.61 4.07 11h2.02c.14-.87.49-1.72 1.02-2.47zM6.09 13H4.07c.17 1.39.72 2.73 1.62 3.89l1.41-1.42c-.52-.75-.87-1.59-1.01-2.47zm1.01 5.32c1.16.9 2.51 1.45 3.9 1.61v-2.02c-.87-.15-1.71-.49-2.46-1.03l-1.44 1.44zM13 4.07V1L8.45 5.55 13 10V6.09c2.84.48 5 2.94 5 5.91s-2.16 5.43-5 5.91v2.02c3.95-.49 7-3.85 7-7.93s-3.05-7.44-7-7.93z" />
+                    </span>
+                    Rotate 90°
+                  </div>
+                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'pdfCompress', path: pdfs[0].path }))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 6h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z" />
+                    </span>
+                    Compress PDF…
+                  </div>
+                  <div className="ctx-item" onClick={action(() => void pdfToImages(pdfs[0].path, 'png'))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z" />
+                    </span>
+                    Pages → PNG Images
+                  </div>
+                </>
+              )}
+
+              {allImages && (
+                <>
+                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'image', paths: files.map(e => e.path) }))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z" />
+                    </span>
+                    Image Tools…
+                  </div>
+                  <div className="ctx-item" onClick={action(() => void imagesToPdf(files.map(e => e.path)))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zM6 20V4h7v5h5v11H6z" />
+                    </span>
+                    Combine into PDF
+                  </div>
+                </>
+              )}
+
+              {selEntries.length > 1 && (
+                <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'rename', paths: selPaths }))}>
+                  <span className="ctx-item-icon">
+                    <Icon d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z" />
+                  </span>
+                  Batch Rename {selEntries.length} Items…
+                </div>
+              )}
+
+              {singleSelected && !targetIsDir && (
+                <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'checksums', path: targetPath }))}>
+                  <span className="ctx-item-icon">
+                    <Icon d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+                  </span>
+                  Checksums…
+                </div>
+              )}
+            </>
+          )}
 
           {singleSelected && (
             <div className="ctx-item" onClick={action(() => singleSelected && setRenaming(targetPath))}>
@@ -122,6 +275,15 @@ export function ContextMenu() {
             Move to Trash
             <span className="ctx-shortcut">⌘⌫</span>
           </div>
+
+          {!insideArchive && files.length > 0 && files.length === selEntries.length && (
+            <div className="ctx-item danger" onClick={action(() => openToolModal({ kind: 'secureDelete', paths: files.map(e => e.path) }))}>
+              <span className="ctx-item-icon">
+                <Icon d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 15h2v-2h-2v2zm0-4h2V7h-2v6z" />
+              </span>
+              Secure Delete…
+            </div>
+          )}
 
           <div className="ctx-separator" />
 
@@ -189,6 +351,28 @@ export function ContextMenu() {
             Open in Terminal
           </div>
 
+          {!insideArchive &&
+            agentProfiles.map(p => (
+              <div
+                key={p.id}
+                className="ctx-item"
+                onClick={action(() => void launchAgent(p.id))}
+                title={p.command}
+              >
+                <span className={`agent-dot${profileInstalled(p) ? ' on' : ''}`} />
+                Open {p.name} Here
+              </div>
+            ))}
+
+          {!insideArchive && (
+            <div className="ctx-item" onClick={action(() => void openDupes(currentPath))}>
+              <span className="ctx-item-icon">
+                <Icon d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z" />
+              </span>
+              Find Duplicates Here
+            </div>
+          )}
+
           <div className="ctx-separator" />
 
           <div className="ctx-label">Sort by</div>
@@ -206,6 +390,18 @@ export function ContextMenu() {
             <span className="ctx-item-icon">{foldersFirst && <Check />}</span>
             Keep folders on top
           </div>
+
+          {viewMode === 'details' && (
+            <>
+              <div className="ctx-label">Group by</div>
+              {GROUP_OPTIONS.map(opt => (
+                <div key={opt.key} className="ctx-item" onClick={action(() => setGroupBy(opt.key))}>
+                  <span className="ctx-item-icon">{groupBy === opt.key && <Check />}</span>
+                  {opt.label}
+                </div>
+              ))}
+            </>
+          )}
 
           {viewMode === 'details' && (
             <>

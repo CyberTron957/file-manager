@@ -1,4 +1,4 @@
-import type { SortCol, ViewMode, ColumnWidths } from '../../types';
+import type { GroupBy, SortCol, ViewMode, ColumnWidths } from '../../types';
 import type { SliceCreator } from '../types';
 import {
   loadSettings, persistSettings,
@@ -15,6 +15,7 @@ export interface ViewSlice {
   sortDir: 'asc' | 'desc';
   showHidden: boolean;
   foldersFirst: boolean;
+  groupBy: GroupBy;
   columnWidths: ColumnWidths;
   searchQuery: string;
   previewOpen: boolean;
@@ -25,6 +26,7 @@ export interface ViewSlice {
   setSearchQuery: (q: string) => void;
   toggleHidden: () => Promise<void>;
   toggleFoldersFirst: () => void;
+  setGroupBy: (groupBy: GroupBy) => void;
   setColumnWidth: (col: keyof ColumnWidths, width: number) => void;
   resetColumnWidths: () => void;
   togglePreview: () => void;
@@ -42,6 +44,7 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
     sortDir: initial.sortDir,
     showHidden: initial.showHidden,
     foldersFirst: initial.foldersFirst,
+    groupBy: initial.groupBy,
     columnWidths: initial.columnWidths,
     searchQuery: '',
     previewOpen: initial.previewOpen,
@@ -73,6 +76,11 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
 
     toggleFoldersFirst: () => {
       set({ foldersFirst: !get().foldersFirst });
+      persistSettings(get());
+    },
+
+    setGroupBy: (groupBy) => {
+      set({ groupBy });
       persistSettings(get());
     },
 

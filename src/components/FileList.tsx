@@ -1,8 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from '../store';
-import { formatSize, formatDate, sortEntries, getFileType } from '../utils';
+import { formatSize, formatDate, sortEntries, getFileType, groupEntries, gitBadge } from '../utils';
 import { FileIcon } from './FileIcon';
+import { armRowDrag, currentModifiers, pinDroppedPaths, samePaths } from '../dnd';
+import type { DropTarget } from '../store/slices/dnd';
 import type { FileEntry, SortCol } from '../types';
 
 // Geometry constants. These must stay in sync with index.css — the
@@ -134,10 +137,7 @@ interface RowHandlers {
   onClick: (e: React.MouseEvent, entry: FileEntry) => void;
   onDoubleClick: (e: React.MouseEvent, entry: FileEntry) => void;
   onContextMenu: (e: React.MouseEvent, entry: FileEntry) => void;
-  onDragStart: (e: React.DragEvent, entry: FileEntry) => void;
-  onDragOver: (e: React.DragEvent, entry: FileEntry) => void;
-  onDrop: (e: React.DragEvent, entry: FileEntry) => void;
-  onDragEnd: () => void;
+  onMouseDown: (e: React.MouseEvent, entry: FileEntry) => void;
   onRenameCommit: (entry: FileEntry, name: string) => void;
   onRenameCancel: () => void;
 }
@@ -158,7 +158,26 @@ function useCellState(path: string) {
   const isCut = useAppStore(s => s.clipboard?.op === 'cut' && s.clipboard.paths.includes(path));
   const renaming = useAppStore(s => s.renamingPath === path);
   const isCursor = useAppStore(s => s.cursorPath === path);
-  return { selected, isCut, renaming, isCursor };
+  // Git badge: the path's own porcelain code, or a dirty-dot when a folder
+  // contains changes deeper down.
+  const gitXy = useAppStore(s => s.gitStatus[path]);
+  const gitDirty = useAppStore(s => s.gitDirtyDirs.has(path));
+  const dirSize = useAppStore(s => s.folderSizes[path]);
+  return { selected, isCut, renaming, isCursor, gitXy, gitDirty, dirSize };
+}
+
+function sizeText(entry: FileEntry, dirSize: number | undefined): string {
+  if (!entry.is_dir) return formatSize(entry.size, false);
+  return dirSize != null ? formatSize(dirSize, false) : '—';
+}
+
+function GitMark({ entry, gitXy, gitDirty }: { entry: FileEntry; gitXy?: string; gitDirty: boolean }) {
+  const badge = gitBadge(gitXy);
+  if (badge) return <span className={`git-badge ${badge.cls}`} title={`git: ${gitXy}`}>{badge.ch}</span>;
+  if (entry.is_dir && gitDirty) {
+    return <span className="git-badge git-dirty" title="contains changes">●</span>;
+  }
+  return null;
 }
 
 function cellClass(
@@ -184,11 +203,7 @@ const DetailsRow = memo(function DetailsRow({ entry, isDropTarget, h }: CellProp
     <div
       className={cellClass('file-row', entry, st, isDropTarget)}
       data-path={entry.path}
-      draggable={!st.renaming}
-      onDragStart={e => h.onDragStart(e, entry)}
-      onDragOver={e => h.onDragOver(e, entry)}
-      onDrop={e => h.onDrop(e, entry)}
-      onDragEnd={h.onDragEnd}
+      onMouseDown={e => h.onMouseDown(e, entry)}
       onClick={e => h.onClick(e, entry)}
       onDoubleClick={e => h.onDoubleClick(e, entry)}
       onContextMenu={e => h.onContextMenu(e, entry)}
@@ -199,11 +214,12 @@ const DetailsRow = memo(function DetailsRow({ entry, isDropTarget, h }: CellProp
         {st.renaming ? (
           <RenameInput entry={entry} onCommit={n => h.onRenameCommit(entry, n)} onCancel={h.onRenameCancel} />
         ) : (
-          <span className="file-name-text">{entry.name}</span>
+          <span className={`file-name-text${st.gitXy ? ' ' + (gitBadge(st.gitXy)?.cls ?? '') : ''}`}>{entry.name}</span>
         )}
         {entry.is_symlink && <span className="file-symlink-badge">→</span>}
+        <GitMark entry={entry} gitXy={st.gitXy} gitDirty={st.gitDirty} />
       </div>
-      <div className="file-meta-cell">{formatSize(entry.size, entry.is_dir)}</div>
+      <div className="file-meta-cell">{sizeText(entry, st.dirSize)}</div>
       <div className="file-meta-cell">{formatDate(entry.modified)}</div>
     </div>
   );
@@ -215,11 +231,7 @@ const ListRow = memo(function ListRow({ entry, isDropTarget, h }: CellProps) {
     <div
       className={cellClass('list-item', entry, st, isDropTarget)}
       data-path={entry.path}
-      draggable={!st.renaming}
-      onDragStart={e => h.onDragStart(e, entry)}
-      onDragOver={e => h.onDragOver(e, entry)}
-      onDrop={e => h.onDrop(e, entry)}
-      onDragEnd={h.onDragEnd}
+      onMouseDown={e => h.onMouseDown(e, entry)}
       onClick={e => h.onClick(e, entry)}
       onDoubleClick={e => h.onDoubleClick(e, entry)}
       onContextMenu={e => h.onContextMenu(e, entry)}
@@ -231,9 +243,33 @@ const ListRow = memo(function ListRow({ entry, isDropTarget, h }: CellProps) {
       ) : (
         <span className="list-item-name">{entry.name}</span>
       )}
+      <GitMark entry={entry} gitXy={st.gitXy} gitDirty={st.gitDirty} />
     </div>
   );
 });
+
+/**
+ * Explorer-style group separator in details view. Headers occupy the same
+ * ROW_H as file rows so the virtualizer's fixed-height arithmetic stays
+ * exact — no measured heights anywhere in the list.
+ */
+const GroupHeader = memo(function GroupHeader({ label, count }: { label: string; count: number }) {
+  return (
+    <div
+      className="group-header"
+      // Headers are inert: they must not start a rubber-band or take clicks.
+      onMouseDown={e => e.stopPropagation()}
+      onClick={e => e.stopPropagation()}
+    >
+      <span className="group-header-label">{label}</span>
+      <span className="group-header-count">{count}</span>
+      <span className="group-header-rule" />
+    </div>
+  );
+});
+
+/** A unit of the details view's virtual space — a row or a group header. */
+type VisualRow = { kind: 'header'; label: string; count: number } | { kind: 'row'; entry: FileEntry };
 
 const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
   const st = useCellState(entry.path);
@@ -241,11 +277,7 @@ const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
     <div
       className={cellClass('icon-item', entry, st, isDropTarget)}
       data-path={entry.path}
-      draggable={!st.renaming}
-      onDragStart={e => h.onDragStart(e, entry)}
-      onDragOver={e => h.onDragOver(e, entry)}
-      onDrop={e => h.onDrop(e, entry)}
-      onDragEnd={h.onDragEnd}
+      onMouseDown={e => h.onMouseDown(e, entry)}
       onClick={e => h.onClick(e, entry)}
       onDoubleClick={e => h.onDoubleClick(e, entry)}
       onContextMenu={e => h.onContextMenu(e, entry)}
@@ -257,6 +289,7 @@ const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
       ) : (
         <div className="icon-item-label">{entry.name}</div>
       )}
+      <GitMark entry={entry} gitXy={st.gitXy} gitDirty={st.gitDirty} />
     </div>
   );
 });
@@ -319,13 +352,13 @@ export function FileList() {
   const columnWidths = useAppStore(s => s.columnWidths);
   const currentPath = useAppStore(s => s.currentPath);
   const setSortCol = useAppStore(s => s.setSortCol);
+  const groupBy = useAppStore(s => s.groupBy);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const vp = useViewport(scrollRef);
 
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [bgDropActive, setBgDropActive] = useState(false);
-  const [dragActive, setDragActive] = useState(false);
+  const dropTarget = useAppStore(s => s.dropTarget);
+  const dragActive = useAppStore(s => s.dragPaths.length > 0);
   const [rbRect, setRbRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
 
   // ── Sorted + filtered view of the directory ────────────
@@ -341,6 +374,32 @@ export function FileList() {
   const displayRef = useRef(displayEntries);
   displayRef.current = displayEntries;
 
+  // ── Grouping (details view only) ───────────────────────
+  // In grouped mode the virtual list is a stream of headers + rows, all at
+  // ROW_H, so the arithmetic virtualizer is untouched.
+  const grouped = viewMode === 'details' && groupBy !== 'none';
+  const visualRows = useMemo<VisualRow[]>(() => {
+    if (!grouped) return [];
+    const rows: VisualRow[] = [];
+    for (const g of groupEntries(displayEntries, groupBy)) {
+      rows.push({ kind: 'header', label: g.label, count: g.entries.length });
+      for (const e of g.entries) rows.push({ kind: 'row', entry: e });
+    }
+    return rows;
+  }, [grouped, displayEntries, groupBy]);
+  const visualRowsRef = useRef(visualRows);
+  visualRowsRef.current = visualRows;
+
+  // path → virtual index for scroll-into-view under grouping.
+  const visualIndex = useMemo(() => {
+    if (!grouped) return null;
+    const m = new Map<string, number>();
+    visualRows.forEach((r, i) => { if (r.kind === 'row') m.set(r.entry.path, i); });
+    return m;
+  }, [grouped, visualRows]);
+  const visualIndexRef = useRef(visualIndex);
+  visualIndexRef.current = visualIndex;
+
   // ── Virtualization geometry ────────────────────────────
   const isIcons = viewMode === 'icons';
   const cellH = isIcons ? ICON_CELL_H : viewMode === 'list' ? LIST_ROW_H : ROW_H;
@@ -349,15 +408,20 @@ export function FileList() {
     ? Math.max(1, Math.floor((vp.width - ICON_PAD * 2 + ICON_GAP) / (ICON_CELL_MIN_W + ICON_GAP)))
     : 1;
 
-  const rowCount = Math.ceil(displayEntries.length / perRow);
+  const rowCount = grouped ? visualRows.length : Math.ceil(displayEntries.length / perRow);
   const totalHeight = rowCount * cellH + topPad * 2;
 
   const viewportH = vp.height || 700; // sane default before first measure
   const firstRow = Math.max(0, Math.floor((vp.scrollTop - topPad) / cellH) - OVERSCAN);
   const lastRow = Math.min(rowCount - 1, Math.ceil((vp.scrollTop - topPad + viewportH) / cellH) + OVERSCAN);
   const startIndex = firstRow * perRow;
-  const endIndex = Math.min(displayEntries.length, (lastRow + 1) * perRow);
-  const visible = endIndex > startIndex ? displayEntries.slice(startIndex, endIndex) : [];
+  const virtualCount = grouped ? visualRows.length : displayEntries.length;
+  const endIndex = Math.min(virtualCount, (lastRow + 1) * perRow);
+  const visible: (FileEntry | VisualRow)[] = endIndex > startIndex
+    ? grouped
+      ? visualRows.slice(startIndex, endIndex)
+      : displayEntries.slice(startIndex, endIndex)
+    : [];
   const offsetY = topPad + firstRow * cellH;
 
   const geomRef = useRef({ perRow, cellH, topPad, count: 0, viewportH });
@@ -383,7 +447,10 @@ export function FileList() {
   const scrollPathIntoView = useCallback((path: string) => {
     const el = scrollRef.current;
     if (!el) return;
-    const idx = displayRef.current.findIndex(e => e.path === path);
+    // Grouped mode: the virtual index includes header rows, so look the path
+    // up in the precomputed map rather than the flat entry list.
+    const idx = visualIndexRef.current?.get(path)
+      ?? displayRef.current.findIndex(e => e.path === path);
     if (idx < 0) return;
     const { perRow: pr, cellH: ch, topPad: tp } = geomRef.current;
     const top = tp + Math.floor(idx / pr) * ch;
@@ -533,6 +600,15 @@ export function FileList() {
     const out: string[] = [];
 
     if (pr === 1) {
+      // Grouped details rows are a header/entry stream — skip the headers.
+      const vrows = visualRowsRef.current;
+      if (vrows.length) {
+        for (let i = rowFrom; i <= rowTo && i < vrows.length; i++) {
+          const r = vrows[i];
+          if (r.kind === 'row') out.push(r.entry.path);
+        }
+        return out;
+      }
       for (let i = rowFrom; i <= rowTo && i < list.length; i++) out.push(list[i].path);
       return out;
     }
@@ -585,7 +661,7 @@ export function FileList() {
   const handleContainerMouseDown = useCallback((e: React.MouseEvent) => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
-    if (target.closest('.file-row, .icon-item, .list-item, .rename-input')) return;
+    if (target.closest('.file-row, .icon-item, .list-item, .rename-input, .group-header')) return;
 
     const el = scrollRef.current;
     if (!el) return;
@@ -639,15 +715,15 @@ export function FileList() {
   }, [updateRubberBand]);
 
   // ── Drag & drop ────────────────────────────────────────
-  const dragPaths = useRef<string[]>([]);
-  const dropTargetRef = useRef<string | null>(null);
+  // File drags run as real OS sessions (start_file_drag) so they can leave
+  // the window carrying genuine file URLs. Drops coming back — ours or
+  // foreign — arrive through the webview drag-drop events below, which only
+  // report a cursor position, so targets are resolved by DOM hit-testing.
   const spring = useRef<{ path: string; timer: ReturnType<typeof setTimeout> } | null>(null);
-
-  const setDrop = useCallback((path: string | null) => {
-    if (dropTargetRef.current === path) return;
-    dropTargetRef.current = path;
-    setDropTarget(path);
-  }, []);
+  const dragScroll = useRef<{ timer: ReturnType<typeof setInterval> | null; pos: { x: number; y: number } }>({
+    timer: null,
+    pos: { x: 0, y: 0 },
+  });
 
   const cancelSpring = useCallback(() => {
     if (spring.current) {
@@ -669,13 +745,12 @@ export function FileList() {
     };
   }, [cancelSpring]);
 
-  const endDrag = useCallback(() => {
-    dragPaths.current = [];
-    setDrop(null);
-    setBgDropActive(false);
-    setDragActive(false);
-    cancelSpring();
-  }, [setDrop, cancelSpring]);
+  const stopDragScroll = useCallback(() => {
+    if (dragScroll.current.timer) {
+      clearInterval(dragScroll.current.timer);
+      dragScroll.current.timer = null;
+    }
+  }, []);
 
   const handlers = useMemo<RowHandlers>(() => ({
     onClick: (e, entry) => {
@@ -710,125 +785,152 @@ export function FileList() {
       s.setContextMenu({ x: e.clientX, y: e.clientY, targetPath: entry.path });
     },
 
-    onDragStart: (e, entry) => {
-      const s = useAppStore.getState();
-      // Dragging an unselected row selects it first, like Finder.
-      if (!s.selected.has(entry.path)) s.select(entry.path);
-      const paths = useAppStore.getState().selected.has(entry.path)
-        ? [...useAppStore.getState().selected]
-        : [entry.path];
-
-      dragPaths.current = paths;
-      setDragActive(true);
-      e.dataTransfer.effectAllowed = 'copyMove';
-      e.dataTransfer.setData('text/plain', paths.join('\n'));
-    },
-
-    onDragOver: (e, entry) => {
-      // Only folders accept drops; leaving preventDefault off makes the
-      // cursor show "not allowed" over files.
-      if (!entry.is_dir || !dragPaths.current.length) return;
-      if (dragPaths.current.includes(entry.path)) return;
-
-      e.preventDefault();
-      e.stopPropagation();
-      e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
-      setDrop(entry.path);
-      setBgDropActive(false);
-      scheduleSpring(entry.path);
-    },
-
-    onDrop: (e, entry) => {
-      if (!entry.is_dir) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const sources = dragPaths.current.filter(p => p !== entry.path);
-      const copy = e.altKey;
-      endDrag();
-      if (sources.length) useAppStore.getState().transfer(sources, entry.path, copy);
-    },
-
-    onDragEnd: endDrag,
+    // Pressing a row arms a drag; crossing the threshold starts a native
+    // OS session so the files can leave the window.
+    onMouseDown: (e, entry) => armRowDrag(e, entry.path),
 
     onRenameCommit: (entry, name) => useAppStore.getState().renameItem(entry.path, name),
     onRenameCancel: () => useAppStore.getState().setRenaming(null),
-  }), [setDrop, scheduleSpring, endDrag]);
+  }), []);
 
-  // Drops on empty space land in the current directory.
-  const handleContainerDragOver = useCallback((e: React.DragEvent) => {
-    if (!dragPaths.current.length) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = e.altKey ? 'copy' : 'move';
-    setDrop(null);
-    setBgDropActive(true);
-    cancelSpring();
-  }, [setDrop, cancelSpring]);
-
-  const handleContainerDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    const sources = dragPaths.current;
-    const copy = e.altKey;
-    const dest = useAppStore.getState().currentPath;
-    endDrag();
-    // Same-directory moves are filtered out on the Rust side.
-    if (sources.length) useAppStore.getState().transfer(sources, dest, copy);
-  }, [endDrag]);
-
-  const handleContainerDragLeave = useCallback((e: React.DragEvent) => {
-    const related = e.relatedTarget as Node | null;
-    if (related && scrollRef.current?.contains(related)) return;
-    setDrop(null);
-    setBgDropActive(false);
-    cancelSpring();
-  }, [setDrop, cancelSpring]);
-
-  // ── External file drops (from Finder and other apps) ───
-  // HTML5 drop events inside a Tauri webview cannot expose real filesystem
-  // paths, so these arrive through the native drag-drop event instead.
+  // ── Native drag & drop events ──────────────────────────
+  // One pipeline serves drags we started and drags arriving from other apps.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let unlistenEnd: (() => void) | undefined;
     let cancelled = false;
+
+    const hitTarget = (pos: { x: number; y: number }): DropTarget => {
+      const ratio = window.devicePixelRatio || 1;
+      const el = document.elementFromPoint(pos.x / ratio, pos.y / ratio) as HTMLElement | null;
+      if (!el) return null;
+
+      const st = useAppStore.getState();
+      // A folder can't be dropped on itself or one of its descendants —
+      // copying a directory into its own subtree would recurse.
+      const selfOrChild = (p: string) =>
+        st.dragPaths.some(dp => p === dp || p.startsWith(dp + '/'));
+
+      // Explicit drop zones first: sidebar locations and breadcrumb parts.
+      const zone = el.closest('[data-drop-path]') as HTMLElement | null;
+      if (zone?.dataset.dropPath) {
+        const p = zone.dataset.dropPath;
+        return selfOrChild(p) ? null : { kind: 'dir', path: p };
+      }
+
+      const row = el.closest('[data-path]') as HTMLElement | null;
+      if (row?.dataset.path) {
+        const entry = st.entries.find(en => en.path === row.dataset.path);
+        // Hovering a file row counts as hovering the list background.
+        if (entry?.is_dir && !selfOrChild(entry.path)) {
+          return { kind: 'dir', path: entry.path };
+        }
+        return { kind: 'cwd' };
+      }
+
+      if (el.closest('.sidebar')) return { kind: 'pin' };
+      if (el.closest('.file-list, .file-list-header')) return { kind: 'cwd' };
+      return null;
+    };
+
+    const hover = (pos: { x: number; y: number }) => {
+      const target = hitTarget(pos);
+      useAppStore.getState().setDropTarget(target);
+      if (target?.kind === 'dir') scheduleSpring(target.path);
+      else cancelSpring();
+    };
+
+    // Keeps the list scrolling while the pointer is parked in an edge zone —
+    // native 'over' events stop firing when the cursor doesn't move.
+    const tickDragScroll = () => {
+      const el = scrollRef.current;
+      if (!el) return;
+      const pos = dragScroll.current.pos;
+      const ratio = window.devicePixelRatio || 1;
+      const y = pos.y / ratio;
+      const box = el.getBoundingClientRect();
+      let scrolled = false;
+      if (y < box.top + EDGE_SCROLL_ZONE) { el.scrollTop -= EDGE_SCROLL_STEP; scrolled = true; }
+      else if (y > box.bottom - EDGE_SCROLL_ZONE) { el.scrollTop += EDGE_SCROLL_STEP; scrolled = true; }
+      // Rows moved under a stationary cursor, so re-resolve the hover target.
+      if (scrolled) hover(pos);
+    };
+
+    const trackDragScroll = (pos: { x: number; y: number }) => {
+      dragScroll.current.pos = pos;
+      const el = scrollRef.current;
+      const ratio = window.devicePixelRatio || 1;
+      const y = pos.y / ratio;
+      const overList = Boolean(
+        document.elementFromPoint(pos.x / ratio, y)?.closest('.file-list')
+      );
+      const box = el?.getBoundingClientRect();
+      const inZone = Boolean(overList && box &&
+        (y < box.top + EDGE_SCROLL_ZONE || y > box.bottom - EDGE_SCROLL_ZONE));
+      if (inZone && !dragScroll.current.timer) {
+        dragScroll.current.timer = setInterval(tickDragScroll, 40);
+      } else if (!inZone && dragScroll.current.timer) {
+        stopDragScroll();
+      }
+    };
+
+    const handleDrop = async (paths: string[]) => {
+      const s = useAppStore.getState();
+      const target = s.dropTarget;
+      // Trust the internal marker only when the dropped paths are the ones
+      // we sent out — anything else is a foreign drag and stays a copy.
+      const internal = s.internalDrag && samePaths(s.dragPaths, paths);
+      s.endDrag();
+      if (!paths.length || !target) return;
+
+      if (target.kind === 'pin') {
+        void pinDroppedPaths(paths);
+        return;
+      }
+
+      const dest = target.kind === 'dir' ? target.path : s.currentPath;
+      // Exclude the destination itself and any dragged ancestor of it.
+      const sources = paths.filter(p => p !== dest && !dest.startsWith(p + '/'));
+      if (!dest || !sources.length) return;
+
+      // Foreign drops always copy: pulling files out of another app's folder
+      // without asking would be destructive. Internal drops move by default;
+      // Option copies — queried live because drop events carry no modifiers.
+      const copy = internal ? (await currentModifiers()).alt : true;
+      s.transfer(sources, dest, copy);
+    };
 
     getCurrentWebview()
       .onDragDropEvent(event => {
         const payload: any = event.payload;
+        const s = useAppStore.getState();
 
-        if (payload.type === 'over' || payload.type === 'enter') {
+        if (payload.type === 'enter' && !s.internalDrag) {
+          // A foreign drag arriving: record its paths so hit-testing can
+          // exclude the dragged folders themselves as targets.
+          s.beginDrag(payload.paths ?? [], false);
+        }
+
+        if (payload.type === 'enter' || payload.type === 'over') {
           const pos = payload.position;
           if (!pos) return;
-          const ratio = window.devicePixelRatio || 1;
-          const el = document.elementFromPoint(pos.x / ratio, pos.y / ratio) as HTMLElement | null;
-          const row = el?.closest('[data-path]') as HTMLElement | null;
-          const path = row?.dataset.path;
-          const entry = path ? useAppStore.getState().entries.find(en => en.path === path) : null;
-          if (entry?.is_dir) {
-            setDrop(entry.path);
-            setBgDropActive(false);
-          } else {
-            setDrop(null);
-            setBgDropActive(Boolean(el?.closest('.file-list')));
-          }
+          hover(pos);
+          trackDragScroll(pos);
           return;
         }
+
+        stopDragScroll();
+        cancelSpring();
 
         if (payload.type === 'drop') {
-          const paths: string[] = payload.paths ?? [];
-          const target = dropTargetRef.current;
-          setDrop(null);
-          setBgDropActive(false);
-          if (!paths.length) return;
-
-          const s = useAppStore.getState();
-          const dest = target ?? s.currentPath;
-          if (!dest) return;
-          // Copy, not move: pulling files out of another app's folder without
-          // asking would be destructive and is not undoable here.
-          s.transfer(paths, dest, true);
+          void handleDrop(payload.paths ?? []);
           return;
         }
 
-        setDrop(null);
-        setBgDropActive(false);
+        // 'leave' or a cancelled drag: a foreign session ends here; ours may
+        // still re-enter, so it stays live until native-drag-ended fires.
+        if (!s.internalDrag) s.endDrag();
+        else s.clearDropTarget();
       })
       .then(fn => {
         if (cancelled) fn();
@@ -838,11 +940,23 @@ export function FileList() {
         // Native drag-drop unavailable (e.g. running in a plain browser).
       });
 
+    // The backend reports when an OS drag we started finishes, wherever it
+    // landed — this is what finally retires the session state.
+    listen('native-drag-ended', () => useAppStore.getState().endDrag())
+      .then(fn => {
+        if (cancelled) fn();
+        else unlistenEnd = fn;
+      })
+      .catch(() => {});
+
     return () => {
       cancelled = true;
       unlisten?.();
+      unlistenEnd?.();
+      stopDragScroll();
+      cancelSpring();
     };
-  }, [setDrop]);
+  }, [scheduleSpring, cancelSpring, stopDragScroll]);
 
   // ── Column resizing ───────────────────────────────────
   const resizeCol = useCallback((col: 'size' | 'modified', e: React.MouseEvent) => {
@@ -870,9 +984,10 @@ export function FileList() {
   const autoFit = useCallback((col: 'size' | 'modified') => {
     const list = displayRef.current;
     const font = '11.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const sizes = useAppStore.getState().folderSizes;
     let widest = 0;
     for (const e of list) {
-      const text = col === 'size' ? formatSize(e.size, e.is_dir) : formatDate(e.modified);
+      const text = col === 'size' ? sizeText(e, sizes[e.path]) : formatDate(e.modified);
       const w = measureText(text, font);
       if (w > widest) widest = w;
     }
@@ -893,7 +1008,7 @@ export function FileList() {
     isIcons && 'icons-view',
     viewMode === 'list' && 'list-view',
     dragActive && 'dragging',
-    bgDropActive && 'bg-drop-target',
+    dropTarget?.kind === 'cwd' && 'bg-drop-target',
   ].filter(Boolean).join(' ');
 
   return (
@@ -933,9 +1048,6 @@ export function FileList() {
           e.preventDefault();
           useAppStore.getState().setContextMenu({ x: e.clientX, y: e.clientY, targetPath: null });
         }}
-        onDragOver={handleContainerDragOver}
-        onDrop={handleContainerDrop}
-        onDragLeave={handleContainerDragLeave}
       >
         {loading && (
           <div className="loading-wrap"><div className="spinner" /></div>
@@ -968,15 +1080,29 @@ export function FileList() {
                 ['--icon-cols' as any]: perRow,
               }}
             >
-              {visible.map(entry => (
-                isIcons ? (
-                  <IconCell key={entry.path} entry={entry} isDropTarget={dropTarget === entry.path} h={handlers} />
+              {visible.map(item => {
+                if (grouped) {
+                  const r = item as VisualRow;
+                  return r.kind === 'header' ? (
+                    <GroupHeader key={`g:${r.label}`} label={r.label} count={r.count} />
+                  ) : (
+                    <DetailsRow
+                      key={r.entry.path}
+                      entry={r.entry}
+                      isDropTarget={dropTarget?.kind === 'dir' && dropTarget.path === r.entry.path}
+                      h={handlers}
+                    />
+                  );
+                }
+                const entry = item as FileEntry;
+                return isIcons ? (
+                  <IconCell key={entry.path} entry={entry} isDropTarget={dropTarget?.kind === 'dir' && dropTarget.path === entry.path} h={handlers} />
                 ) : viewMode === 'list' ? (
-                  <ListRow key={entry.path} entry={entry} isDropTarget={dropTarget === entry.path} h={handlers} />
+                  <ListRow key={entry.path} entry={entry} isDropTarget={dropTarget?.kind === 'dir' && dropTarget.path === entry.path} h={handlers} />
                 ) : (
-                  <DetailsRow key={entry.path} entry={entry} isDropTarget={dropTarget === entry.path} h={handlers} />
-                )
-              ))}
+                  <DetailsRow key={entry.path} entry={entry} isDropTarget={dropTarget?.kind === 'dir' && dropTarget.path === entry.path} h={handlers} />
+                );
+              })}
             </div>
 
             {rbRect && (

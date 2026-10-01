@@ -102,15 +102,18 @@ pub fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// Sums the sizes of every file beneath `path`. Unreadable subtrees contribute
-/// zero rather than failing the whole computation.
+/// zero rather than failing the whole computation. Symlinked directories are
+/// counted at zero — following them would recurse into cycles and count
+/// remote volumes the link merely points at.
 pub fn compute_dir_size(path: &Path) -> u64 {
     let mut total = 0u64;
     if let Ok(rd) = fs::read_dir(path) {
         for entry in rd.flatten() {
-            let ep = entry.path();
-            if ep.is_dir() {
-                total += compute_dir_size(&ep);
-            } else if let Ok(m) = ep.metadata() {
+            // file_type() doesn't follow symlinks, unlike Path::is_dir().
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                total += compute_dir_size(&entry.path());
+            } else if let Ok(m) = entry.metadata() {
                 total += m.len();
             }
         }

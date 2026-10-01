@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { useAppStore } from '../store';
 import { pathParts } from '../utils';
+import { AgentMenu } from './AgentMenu';
+import type { GroupBy } from '../types';
 
 export function Toolbar() {
   const {
@@ -10,6 +12,11 @@ export function Toolbar() {
     viewMode, setViewMode,
     searchQuery, setSearchQuery,
     previewOpen, togglePreview,
+    dropTarget,
+    canUndo, canRedo, undoLabel, redoLabel, undo, redo,
+    groupBy, setGroupBy,
+    gitRoot, gitBranch, gitAhead, gitBehind, gitDetached, gitPanelOpen,
+    toggleGitPanel, agentMenuOpen, setAgentMenuOpen,
   } = useAppStore();
 
   const [editingPath, setEditingPath] = useState(false);
@@ -66,6 +73,22 @@ export function Toolbar() {
         <button className="nav-btn" onClick={refresh} title="Refresh (F5)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M17.65 6.35A7.96 7.96 0 0012 4C7.58 4 4 7.58 4 12s3.58 8 8 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
         </button>
+        <button
+          className="nav-btn"
+          onClick={() => void undo()}
+          disabled={!canUndo}
+          title={undoLabel ? `Undo ${undoLabel} (⌘Z)` : 'Nothing to undo'}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></svg>
+        </button>
+        <button
+          className="nav-btn"
+          onClick={() => void redo()}
+          disabled={!canRedo}
+          title={redoLabel ? `Redo ${redoLabel} (⌘⇧Z)` : 'Nothing to redo'}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z"/></svg>
+        </button>
       </div>
 
       <div className="toolbar-separator" />
@@ -85,17 +108,25 @@ export function Toolbar() {
         ) : (
           <div className="breadcrumbs">
             <span
-              className="breadcrumb-item"
+              className={`breadcrumb-item${dropTarget?.kind === 'dir' && dropTarget.path === '/' ? ' drop-target' : ''}`}
+              data-drop-path="/"
               onClick={e => { e.stopPropagation(); useAppStore.getState().navigate('/'); }}
             >/</span>
-            {parts.map((part, i) => (
-              <span key={i} style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                <span className="breadcrumb-sep">›</span>
-                <span className="breadcrumb-item" onClick={e => { e.stopPropagation(); navigateToPart(i); }}>
-                  {part}
+            {parts.map((part, i) => {
+              const partPath = '/' + parts.slice(0, i + 1).join('/');
+              return (
+                <span key={i} style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                  <span className="breadcrumb-sep">›</span>
+                  <span
+                    className={`breadcrumb-item${dropTarget?.kind === 'dir' && dropTarget.path === partPath ? ' drop-target' : ''}`}
+                    data-drop-path={partPath}
+                    onClick={e => { e.stopPropagation(); navigateToPart(i); }}
+                  >
+                    {part}
+                  </span>
                 </span>
-              </span>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -146,6 +177,60 @@ export function Toolbar() {
             <path d="M3 9h2V7H3v2zm0 4h2v-2H3v2zm0 4h2v-2H3v2zm4-8h11V7H7v2zm0 4h11v-2H7v2zm0 4h11v-2H7v2z"/>
           </svg>
         </button>
+      </div>
+
+      {/* Group By — details view only, like Explorer's arrange menu */}
+      <select
+        className="group-by-select"
+        title="Group items by (details view)"
+        value={groupBy}
+        onChange={e => setGroupBy(e.target.value as GroupBy)}
+      >
+        <option value="none">No grouping</option>
+        <option value="kind">Group: Kind</option>
+        <option value="date">Group: Date</option>
+        <option value="size">Group: Size</option>
+        <option value="name">Group: Name</option>
+      </select>
+
+      {/* Git panel — branch chip inside the button when in a repo */}
+      <button
+        className={`nav-btn git-panel-btn${gitPanelOpen ? ' active' : ''}`}
+        onClick={() => toggleGitPanel()}
+        title={gitRoot ? 'Git panel (⌘⇧G)' : 'Git panel — not a repository'}
+        aria-pressed={gitPanelOpen}
+        style={{ color: gitPanelOpen ? 'var(--accent)' : undefined }}
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="6" cy="5" r="2.2" />
+          <circle cx="6" cy="19" r="2.2" />
+          <circle cx="18" cy="8" r="2.2" />
+          <path d="M6 7.4v9.2M18 10.2c0 3.5-2.8 4.8-6.2 4.8" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        </svg>
+        {gitRoot && (
+          <span className="git-branch-label">
+            {gitDetached ? 'detached' : gitBranch}
+            {gitAhead > 0 && `↑${gitAhead}`}
+            {gitBehind > 0 && `↓${gitBehind}`}
+          </span>
+        )}
+      </button>
+
+      {/* Agent / terminal launcher */}
+      <div className="agent-anchor">
+        <button
+          className={`nav-btn${agentMenuOpen ? ' active' : ''}`}
+          onClick={() => setAgentMenuOpen(!agentMenuOpen)}
+          title="Run agent or open terminal here"
+          aria-pressed={agentMenuOpen}
+          style={{ color: agentMenuOpen ? 'var(--accent)' : undefined }}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 17l6-6-6-6" />
+            <path d="M12 19h8" />
+          </svg>
+        </button>
+        <AgentMenu />
       </div>
 
       {/* Preview panel toggle */}

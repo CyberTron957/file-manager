@@ -12,6 +12,12 @@ use std::time::UNIX_EPOCH;
 // ── Read commands ──────────────────────────────────────────
 
 pub(crate) fn list_directory_sync(path: String, show_hidden: bool) -> Result<DirListing, String> {
+    // Paths inside an archive (`/x/a.zip/dir`) resolve to virtual listings —
+    // checked before the filesystem, since the path isn't a real directory.
+    if crate::archive::split_archive_path(&path).is_some() {
+        return crate::archive::list_archive_listing(&path, show_hidden);
+    }
+
     let dir_path = PathBuf::from(&path);
     if !dir_path.exists() {
         return Err(format!("Path does not exist: {}", path));
@@ -132,13 +138,116 @@ pub fn rename_item(from: String, to: String) -> Result<(), String> {
     fs::rename(&from, &to).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub async fn trash_items(paths: Vec<String>) -> Result<(), String> {
-    blocking(move || {
-        for p in &paths {
-            trash::delete(p).map_err(|e| e.to_string())?;
+/// Moves one item to the Trash, returning where it landed. NSFileManager's
+/// `trashItemAtURL` reports the real trashed URL (which renames on collision)
+/// and records the origin so Finder's Put Back also works. That pair —
+/// original and trashed path — is what makes Trash undoable.
+#[cfg(target_os = "macos")]
+fn trash_one(path: &Path) -> Result<String, String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let fm = NSFileManager::defaultManager();
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let mut trashed: Option<objc2::rc::Retained<NSURL>> = None;
+    fm.trashItemAtURL_resultingItemURL_error(&url, Some(&mut trashed))
+        .map_err(|e| e.localizedDescription().to_string())?;
+    trashed
+        .and_then(|u| u.path().map(|p| p.to_string()))
+        .ok_or_else(|| format!("Trashed {path:?} but got no resulting path"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn trash_one(path: &Path) -> Result<String, String> {
+    trash::delete(path).map_err(|e| e.to_string())?;
+    // Without a resulting-URL API the trashed location is unknown; empty
+    // string tells the journal this item can't be restored.
+    Ok(String::new())
+}
+
+/// Trashes each path; returns (original, trashed) pairs for the undo
+/// journal. Items that fail are skipped, matching the old all-or-nothing
+/// call as closely as undo allows — a partial trash is still a real trash.
+pub(crate) fn trash_paths(paths: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for p in paths {
+        if let Ok(trashed) = trash_one(Path::new(p)) {
+            out.push((p.clone(), trashed));
         }
-        Ok(())
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn trash_items(paths: Vec<String>) -> Result<Vec<(String, String)>, String> {
+    blocking(move || {
+        let mut done = Vec::new();
+        let mut errs = Vec::new();
+        for p in &paths {
+            match trash_one(Path::new(p)) {
+                Ok(trashed) => done.push((p.clone(), trashed)),
+                Err(e) => errs.push(format!("{p}: {e}")),
+            }
+        }
+        if done.is_empty() && !errs.is_empty() {
+            return Err(errs.join("; "));
+        }
+        Ok(done)
+    })
+    .await
+}
+
+/// Free/total bytes for the volume hosting `path`, for the status bar.
+#[tauri::command]
+pub fn volume_space(path: String) -> Result<(u64, u64), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // Walk up until a real directory is found — the current path can be
+        // inside an archive or freshly deleted.
+        let mut probe = PathBuf::from(&path);
+        let stat = loop {
+            if probe.is_dir() {
+                let c = std::ffi::CString::new(probe.as_os_str().as_bytes())
+                    .map_err(|_| "bad path".to_string())?;
+                let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+                if unsafe { libc::statvfs(c.as_ptr(), &mut stat) } == 0 {
+                    break stat;
+                }
+            }
+            match probe.parent() {
+                Some(p) => probe = p.to_path_buf(),
+                None => return Err("No filesystem for path".into()),
+            }
+        };
+        let free = stat.f_bavail as u64 * stat.f_frsize as u64;
+        let total = stat.f_blocks as u64 * stat.f_frsize as u64;
+        return Ok((free, total));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err("volume_space is unix-only".into())
+    }
+}
+
+/// Recursive sizes for each direct-child directory of `path`, so the listing
+/// can show real folder sizes. Runs on the blocking pool — it walks trees —
+/// and returns (child path, bytes) pairs; files are omitted.
+#[tauri::command]
+pub async fn folder_sizes(path: String) -> Result<Vec<(String, u64)>, String> {
+    blocking(move || {
+        let dir = Path::new(&path);
+        let rd = fs::read_dir(dir).map_err(|e| e.to_string())?;
+        let mut sizes = Vec::new();
+        for entry in rd.flatten() {
+            // Skip symlinks: file_type doesn't follow them, and a linked dir
+            // could point anywhere.
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                let p = entry.path();
+                sizes.push((p.to_string_lossy().to_string(), compute_dir_size(&p)));
+            }
+        }
+        Ok(sizes)
     })
     .await
 }
