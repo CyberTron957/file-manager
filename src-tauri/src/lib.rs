@@ -12,6 +12,7 @@ mod security;
 mod terminal;
 mod transfer;
 mod util;
+mod vision;
 mod watch;
 
 use commands::{edit, fs as fs_cmd, locations, preview, system};
@@ -99,6 +100,10 @@ pub fn run() {
             docs::document_text,
             docs::convert_to_pdf,
             docs::doc_compare,
+            // Vision OCR & background removal
+            vision::ocr_extract,
+            vision::ocr_searchable_pdf,
+            vision::image_remove_background,
             // Preview panel
             preview::read_text_preview,
             // Editing

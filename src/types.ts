@@ -291,4 +291,5 @@ export type ToolModal =
   | { kind: 'pdfOrganize'; path: string }
   | { kind: 'pdfRedact'; path: string }
   | { kind: 'compare'; paths: [string, string] }
-  | { kind: 'toPdf'; paths: string[] };
+  | { kind: 'toPdf'; paths: string[] }
+  | { kind: 'ocrText'; path: string; text: string };

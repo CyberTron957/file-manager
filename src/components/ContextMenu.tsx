@@ -14,6 +14,7 @@ export function ContextMenu() {
     extractArchive, newTab, groupBy, setGroupBy,
     agentProfiles, launchAgent, profileInstalled,
     openToolModal, pdfMerge, pdfRotate, pdfToImages, imagesToPdf, openDupes,
+    ocrExtract, ocrSearchable, removeBackground,
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -240,7 +241,31 @@ export function ContextMenu() {
                     </span>
                     Redact…
                   </div>
+                  <div className="ctx-item" onClick={action(() => void ocrSearchable(pdfs[0].path))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 10-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1114 9.5 4.5 4.5 0 019.5 14z" />
+                    </span>
+                    Make Searchable (OCR)
+                  </div>
                 </>
+              )}
+
+              {files.length === 1 && (IMG_EXTS.has(files[0].ext) || files[0].ext === 'pdf') && (
+                <div className="ctx-item" onClick={action(() => void ocrExtract(files[0].path))}>
+                  <span className="ctx-item-icon">
+                    <Icon d="M4 5h16v2H4V5zm0 4h16v2H4V9zm0 4h10v2H4v-2zm0 4h10v2H4v-2z" />
+                  </span>
+                  Extract Text (OCR)
+                </div>
+              )}
+
+              {files.length === 1 && IMG_EXTS.has(files[0].ext) && (
+                <div className="ctx-item" onClick={action(() => void removeBackground(files[0].path))}>
+                  <span className="ctx-item-icon">
+                    <Icon d="M12 2a10 10 0 100 20 10 10 0 000-20zm0 18a8 8 0 110-16 8 8 0 010 16zm0-13l-5 7h3v4h4v-4h3l-5-7z" />
+                  </span>
+                  Remove Background
+                </div>
               )}
 
               {convertible.length > 0 && convertible.length === files.length && !allPdfs && (

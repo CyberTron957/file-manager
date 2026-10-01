@@ -422,7 +422,7 @@ mod imp {
                 let tiff = rep
                     .TIFFRepresentation()
                     .ok_or("could not encode redacted page")?;
-                let img = unsafe { NSImage::initWithData(NSImage::alloc(), &tiff) }
+                let img = NSImage::initWithData(NSImage::alloc(), &tiff)
                     .ok_or("redacted page image failed")?;
                 let rpage = unsafe { PDFPage::initWithImage(PDFPage::alloc(), &img) }
                     .ok_or("could not rebuild redacted page")?;

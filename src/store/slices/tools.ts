@@ -36,6 +36,9 @@ export interface ToolsSlice {
   pdfOrganize: (path: string, order: number[], rotations: [number, number][], insert?: { path: string; at: number; ranges: string }) => Promise<boolean>;
   pdfRedact: (path: string, terms: string[], auto: boolean) => Promise<boolean>;
   convertToPdf: (paths: string[]) => Promise<void>;
+  ocrExtract: (path: string) => Promise<void>;
+  ocrSearchable: (path: string) => Promise<boolean>;
+  removeBackground: (path: string) => Promise<boolean>;
   pdfToImages: (path: string, format: string) => Promise<void>;
   imagesToPdf: (paths: string[]) => Promise<void>;
   imageConvert: (paths: string[], format: string, quality?: number, maxDim?: number) => Promise<void>;
@@ -210,6 +213,41 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
         }
       } catch (e) {
         get().addToast(`Convert to PDF failed: ${String(e)}`, 'error');
+      }
+    },
+
+    ocrExtract: async (path) => {
+      try {
+        const text: string = await invoke('ocr_extract', { path });
+        if (!text.trim()) {
+          get().addToast('No text found', 'info');
+          return;
+        }
+        set({ toolModal: { kind: 'ocrText', path, text } });
+      } catch (e) {
+        get().addToast(`OCR failed: ${String(e)}`, 'error');
+      }
+    },
+
+    ocrSearchable: async (path) => {
+      try {
+        const out: string = await invoke('ocr_searchable_pdf', { path });
+        await journalCreated([out], `Made "${path.split('/').pop()}" searchable`);
+        return true;
+      } catch (e) {
+        get().addToast(`Searchable PDF failed: ${String(e)}`, 'error');
+        return false;
+      }
+    },
+
+    removeBackground: async (path) => {
+      try {
+        const out: string = await invoke('image_remove_background', { path });
+        await journalCreated([out], `Removed background from "${path.split('/').pop()}"`);
+        return true;
+      } catch (e) {
+        get().addToast(`Background removal failed: ${String(e)}`, 'error');
+        return false;
       }
     },
 

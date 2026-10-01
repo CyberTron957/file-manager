@@ -577,6 +577,39 @@ function CompareModal({ paths, onClose }: { paths: [string, string]; onClose: ()
   );
 }
 
+// ── OCR text result ─────────────────────────────────────────
+
+function OcrTextModal({ path, text, onClose }: { path: string; text: string; onClose: () => void }) {
+  const { addToast, refresh } = useAppStore();
+
+  const saveTxt = async () => {
+    const out = path.replace(/\.[^.]+$/, '') + ' ocr.txt';
+    try {
+      await invoke('write_text_file', { path: out, content: text, expectedModified: null });
+      void invoke('journal_record', { op: { kind: 'create', items: [[out, false]] } }).catch(() => {});
+      await refresh();
+      addToast(`Saved "${basename(out)}"`, 'success');
+      onClose();
+    } catch (e) {
+      addToast(`Save failed: ${String(e)}`, 'error');
+    }
+  };
+
+  return (
+    <Modal title={`OCR — ${basename(path)}`} onClose={onClose} wide>
+      <div className="ocr-text">{text}</div>
+      <div className="modal-actions">
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+        <button className="btn btn-ghost"
+          onClick={() => { void navigator.clipboard.writeText(text); addToast('Copied', 'success'); }}>
+          Copy
+        </button>
+        <button className="btn btn-primary" onClick={() => void saveTxt()}>Save .txt</button>
+      </div>
+    </Modal>
+  );
+}
+
 // ── Convert to PDF confirm ──────────────────────────────────
 
 function ToPdfModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
@@ -916,5 +949,6 @@ export function ToolModals() {
     case 'pdfRedact': return <PdfRedactModal path={toolModal.path} onClose={closeToolModal} />;
     case 'compare': return <CompareModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'toPdf': return <ToPdfModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'ocrText': return <OcrTextModal path={toolModal.path} text={toolModal.text} onClose={closeToolModal} />;
   }
 }
