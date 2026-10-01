@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { formatSize } from '../utils';
-import type { HashEntry, RenamePreviewItem, RenameRule } from '../types';
+import type { ArchiveAnalysis, HashEntry, RenamePreviewItem, RenameRule } from '../types';
 
 const basename = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
 const dirname = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
@@ -421,6 +421,121 @@ function SecureDeleteModal({ paths, onClose }: { paths: string[]; onClose: () =>
   );
 }
 
+// ── Compress options ────────────────────────────────────────
+
+function CompressModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const { compressItems, currentPath, entries } = useAppStore();
+  const [level, setLevel] = useState('balanced');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  // Estimate compressed size — deflate typically lands ~65% of source on
+  // mixed content; already-compressed formats won't shrink. Honest ballpark.
+  const srcTotal = paths.reduce((acc, p) => {
+    const e = entries.find(en => en.path === p);
+    return acc + (e?.size ?? 0);
+  }, 0);
+
+  const run = async () => {
+    setBusy(true);
+    const lvl = level === 'fast' ? 1 : level === 'max' ? 9 : null;
+    await compressItems(paths, currentPath, lvl ?? undefined, password || undefined);
+    setBusy(false);
+    onClose();
+  };
+
+  return (
+    <Modal title={`Compress ${paths.length} item${paths.length !== 1 ? 's' : ''}`} onClose={onClose}>
+      <div className="tool-fields">
+        <select className="profile-terminal" value={level} onChange={e => setLevel(e.target.value)}>
+          <option value="fast">Fast — bigger file</option>
+          <option value="balanced">Balanced</option>
+          <option value="max">Maximum — slowest</option>
+        </select>
+        <input
+          className="modal-input" type="password" placeholder="Password (optional — AES-256)"
+          value={password} onChange={e => setPassword(e.target.value)} spellCheck={false}
+        />
+      </div>
+      {srcTotal > 0 && (
+        <div className="modal-text">
+          {formatSize(srcTotal, false)} uncompressed{password ? ' · encrypted' : ''}
+        </div>
+      )}
+      <div className="modal-actions">
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={busy} onClick={() => void run()}>
+          {busy ? 'Compressing…' : 'Create .zip'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Archive analysis ────────────────────────────────────────
+
+function ArchiveInfoModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const addToast = useAppStore(s => s.addToast);
+  const [info, setInfo] = useState<ArchiveAnalysis | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let dead = false;
+    invoke<ArchiveAnalysis>('analyze_archive', { path })
+      .then(a => { if (!dead) setInfo(a); })
+      .catch(e => { if (!dead) setErr(String(e)); });
+    return () => { dead = true; };
+  }, [path]);
+
+  const ratio = info && info.uncompressed_size > 0
+    ? Math.round((1 - info.archive_size / info.uncompressed_size) * 100)
+    : 0;
+
+  return (
+    <Modal title={`Archive contents — ${basename(path)}`} onClose={onClose} wide>
+      {err ? (
+        <div className="modal-text hash-miss">{err}</div>
+      ) : !info ? (
+        <div className="modal-text">Reading archive…</div>
+      ) : (
+        <>
+          <div className="modal-text">
+            {info.file_count} file{info.file_count !== 1 ? 's' : ''}
+            {info.dir_count ? `, ${info.dir_count} folder${info.dir_count !== 1 ? 's' : ''}` : ''}
+            {' · '}{formatSize(info.uncompressed_size, false)} unpacked
+            {' · '}{formatSize(info.archive_size, false)} on disk
+            {ratio > 0 ? ` (${ratio}% smaller)` : ''}
+          </div>
+          {info.top_types.length > 0 && (
+            <div className="modal-text">
+              Types: {info.top_types.map(([t, n]) => `${t} ×${n}`).join(', ')}
+            </div>
+          )}
+          {info.flags.length > 0 && (
+            <div className="archive-flags">
+              <div className="tool-hint" style={{ marginBottom: 4 }}>
+                ⚠ {info.flags.length} member{info.flags.length !== 1 ? 's' : ''} worth reviewing before sharing/extracting
+              </div>
+              {info.flags.map(f => (
+                <div key={f.path + f.reason} className="archive-flag-row">
+                  <span className="dupe-name" title={f.path}>{f.path}</span>
+                  <span className="dupe-dir">{f.reason}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {info.flags.length === 0 && (
+            <div className="modal-text">No suspicious members detected.</div>
+          )}
+        </>
+      )}
+      <div className="modal-actions">
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+      </div>
+    </Modal>
+  );
+}
+
 // ── Duplicates ──────────────────────────────────────────────
 
 export function DuplicatesModal() {
@@ -498,5 +613,7 @@ export function ToolModals() {
     case 'pdfCompress': return <PdfCompressModal path={toolModal.path} onClose={closeToolModal} />;
     case 'checksums': return <ChecksumsModal path={toolModal.path} onClose={closeToolModal} />;
     case 'secureDelete': return <SecureDeleteModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'compress': return <CompressModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'archiveInfo': return <ArchiveInfoModal path={toolModal.path} onClose={closeToolModal} />;
   }
 }

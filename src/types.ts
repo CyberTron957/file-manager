@@ -237,6 +237,20 @@ export interface HashEntry {
   hex: string;
 }
 
+export interface ArchiveFlag {
+  path: string;
+  reason: string;
+}
+
+export interface ArchiveAnalysis {
+  file_count: number;
+  dir_count: number;
+  uncompressed_size: number;
+  archive_size: number;
+  top_types: [string, number][];
+  flags: ArchiveFlag[];
+}
+
 /** Which tool dialog is open; `null` when none. */
 export type ToolModal =
   | { kind: 'rename'; paths: string[] }
@@ -244,4 +258,6 @@ export type ToolModal =
   | { kind: 'pdfExtract'; path: string }
   | { kind: 'pdfCompress'; path: string }
   | { kind: 'checksums'; path: string }
-  | { kind: 'secureDelete'; paths: string[] };
+  | { kind: 'secureDelete'; paths: string[] }
+  | { kind: 'compress'; paths: string[] }
+  | { kind: 'archiveInfo'; path: string };

@@ -2443,3 +2443,14 @@ input {
 .hash-copy { flex-shrink: 0; font-size: 11px; padding: 2px 8px; }
 .hash-match { color: #34c759; }
 .hash-miss { color: var(--danger, #f87171); }
+
+/* ── Archive inspection ─────────────────────────────────── */
+.archive-flags {
+  max-height: 180px; overflow-y: auto; margin: 6px 0;
+  border: 1px solid var(--danger, #dc4446); border-radius: 6px; padding: 4px 0;
+}
+.archive-flag-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 3px 10px; font-size: 12px;
+}
+.archive-flag-row .dupe-dir { flex-shrink: 0; direction: ltr; }

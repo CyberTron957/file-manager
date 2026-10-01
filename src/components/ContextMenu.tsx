@@ -11,7 +11,7 @@ export function ContextMenu() {
     trashSelected, setRenaming, openProperties, pinToSidebar, currentPath,
     sortCol, sortDir, setSortCol, foldersFirst, toggleFoldersFirst,
     viewMode, resetColumnWidths,
-    compressItems, extractArchive, newTab, groupBy, setGroupBy,
+    extractArchive, newTab, groupBy, setGroupBy,
     agentProfiles, launchAgent, profileInstalled,
     openToolModal, pdfMerge, pdfRotate, pdfToImages, imagesToPdf, openDupes,
   } = useAppStore();
@@ -142,12 +142,20 @@ export function ContextMenu() {
           )}
 
           {singleSelected && targetIsArchive && (
-            <div className="ctx-item" onClick={action(() => void extractArchive(targetPath))}>
-              <span className="ctx-item-icon">
-                <Icon d="M20.55 5.22l-1.39-1.68A1.51 1.51 0 0018 3H6a1.5 1.5 0 00-1.16.54L3.45 5.22A1.68 1.68 0 003 6.35V19a2 2 0 002 2h14a2 2 0 002-2V6.35a1.68 1.68 0 00-.45-1.13zM6 5h12l1 1H5l1-1zM5 19V8h14v11H5z" />
-              </span>
-              Extract Here
-            </div>
+            <>
+              <div className="ctx-item" onClick={action(() => void extractArchive(targetPath))}>
+                <span className="ctx-item-icon">
+                  <Icon d="M20.55 5.22l-1.39-1.68A1.51 1.51 0 0018 3H6a1.5 1.5 0 00-1.16.54L3.45 5.22A1.68 1.68 0 003 6.35V19a2 2 0 002 2h14a2 2 0 002-2V6.35a1.68 1.68 0 00-.45-1.13zM6 5h12l1 1H5l1-1zM5 19V8h14v11H5z" />
+                </span>
+                Extract Here
+              </div>
+              <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'archiveInfo', path: targetPath }))}>
+                <span className="ctx-item-icon">
+                  <Icon d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
+                </span>
+                Inspect Contents…
+              </div>
+            </>
           )}
 
           <div className="ctx-separator" />
@@ -169,11 +177,11 @@ export function ContextMenu() {
           </div>
 
           {!insideArchive && (
-            <div className="ctx-item" onClick={action(() => void compressItems([...selected], currentPath))}>
+            <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'compress', paths: selPaths }))}>
               <span className="ctx-item-icon">
                 <Icon d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 6h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z" />
               </span>
-              Compress {selected.size > 1 ? `${selected.size} Items` : `“${basename(selected)}”`}
+              Compress {selected.size > 1 ? `${selected.size} Items` : `“${basename(selected)}”`}…
             </div>
           )}
 

@@ -66,7 +66,7 @@ export interface FsSlice {
   renameItem: (from: string, newName: string) => Promise<void>;
   trashSelected: () => Promise<void>;
   /** Compresses the selection (or `paths`) into a .zip in `destDir`. */
-  compressItems: (paths: string[], destDir: string) => Promise<void>;
+  compressItems: (paths: string[], destDir: string, level?: number, password?: string) => Promise<void>;
   /** Extracts an archive into a sibling folder. */
   extractArchive: (path: string) => Promise<void>;
 }
@@ -325,11 +325,11 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     }
   },
 
-  compressItems: async (paths, destDir) => {
+  compressItems: async (paths, destDir, level, password) => {
     const { refresh, addToast } = get();
     if (!paths.length) return;
     try {
-      const out: string = await invoke('compress_items', { paths, destDir });
+      const out: string = await invoke('compress_items', { paths, destDir, level: level ?? null, password: password ?? null });
       fire('journal_record', { op: { kind: 'create', items: [[out, false]] } });
       void get().refreshJournal();
       await refresh();

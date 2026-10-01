@@ -60,6 +60,7 @@ pub fn run() {
             archive::compress_items,
             archive::extract_archive,
             archive::extract_archive_member,
+            archive::analyze_archive,
             // Git
             git::git_status,
             git::git_log,

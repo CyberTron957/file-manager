@@ -141,7 +141,8 @@ fn collect_level(
     }
 }
 
-fn list_zip(archive: &Path, inner: &str, display_path: &str) -> Result<DirListing, String> {
+/// (name, is_dir, uncompressed size, mtime) for every member of a zip.
+fn zip_members(archive: &Path) -> Result<Vec<(String, bool, u64, u64)>, String> {
     let f = fs::File::open(archive).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(BufReader::new(f)).map_err(|e| e.to_string())?;
 
@@ -170,10 +171,14 @@ fn list_zip(archive: &Path, inner: &str, display_path: &str) -> Result<DirListin
             .unwrap_or(0);
         members.push((name, zf.is_dir(), zf.size(), mtime));
     }
-    Ok(collect_level(members, inner, display_path))
+    Ok(members)
 }
 
-fn list_tar(archive: &Path, inner: &str, display_path: &str) -> Result<DirListing, String> {
+fn list_zip(archive: &Path, inner: &str, display_path: &str) -> Result<DirListing, String> {
+    Ok(collect_level(zip_members(archive)?, inner, display_path))
+}
+
+fn tar_members(archive: &Path) -> Result<Vec<(String, bool, u64, u64)>, String> {
     let f = fs::File::open(archive).map_err(|e| e.to_string())?;
     let lower = archive.to_string_lossy().to_lowercase();
     let mut members = Vec::new();
@@ -205,7 +210,11 @@ fn list_tar(archive: &Path, inner: &str, display_path: &str) -> Result<DirListin
         let mut ar = tar::Archive::new(Box::new(f) as Box<dyn std::io::Read>);
         read_entries(&mut ar)?;
     }
-    Ok(collect_level(members, inner, display_path))
+    Ok(members)
+}
+
+fn list_tar(archive: &Path, inner: &str, display_path: &str) -> Result<DirListing, String> {
+    Ok(collect_level(tar_members(archive)?, inner, display_path))
 }
 
 /// Lists an archive path (`/x/a.zip` or `/x/a.zip/sub/dir`) as a directory.
@@ -232,12 +241,20 @@ pub fn list_archive_listing(display_path: &str, show_hidden: bool) -> Result<Dir
 
 // ── Compression ────────────────────────────────────────────
 
-/// Builds per-entry zip options: deflate, unix mode bits, mtime, and the
-/// >4 GB flag the zip format needs for very large files.
-fn zip_options(meta: &fs::Metadata) -> zip::write::SimpleFileOptions {
-    let mut opts = zip::write::SimpleFileOptions::default()
+/// Builds per-entry zip options: deflate at `level` (None = default),
+/// unix mode bits, mtime, the >4 GB flag, and optional AES-256 encryption.
+fn zip_options<'k>(
+    meta: &fs::Metadata,
+    level: Option<i64>,
+    password: Option<&'k str>,
+) -> zip::write::FileOptions<'k, ()> {
+    let mut opts = zip::write::FileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(level)
         .large_file(meta.len() > u32::MAX as u64);
+    if let Some(pw) = password.filter(|p| !p.is_empty()) {
+        opts = opts.with_aes_encryption(zip::AesMode::Aes256, pw);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -256,13 +273,15 @@ fn zip_options(meta: &fs::Metadata) -> zip::write::SimpleFileOptions {
 /// Adds `src` under `arc_name` in the zip, recursing into directories.
 /// Symlinks are stored as links — following them would let a symlink cycle
 /// explode the archive.
-fn zip_add(
+fn zip_add<'k>(
     zw: &mut zip::ZipWriter<fs::File>,
     src: &Path,
     arc_name: &str,
+    level: Option<i64>,
+    password: Option<&'k str>,
 ) -> Result<(), String> {
     let meta = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    let opts = zip_options(&meta);
+    let opts = zip_options(&meta, level, password);
 
     if meta.file_type().is_symlink() {
         let target = fs::read_link(src).map_err(|e| e.to_string())?;
@@ -286,7 +305,7 @@ fn zip_add(
                 arc_name,
                 child.file_name().unwrap_or_default().to_string_lossy()
             );
-            zip_add(zw, &child, &child_name)?;
+            zip_add(zw, &child, &child_name, level, password)?;
         }
         Ok(())
     } else {
@@ -299,7 +318,12 @@ fn zip_add(
 
 /// Compresses items into a .zip in `dest_dir`. Each item lands at the zip
 /// root under its own name — the same layout Finder's Compress produces.
-fn compress_items_sync(paths: &[String], dest_dir: &str) -> Result<String, String> {
+fn compress_items_sync(
+    paths: &[String],
+    dest_dir: &str,
+    level: Option<i64>,
+    password: Option<String>,
+) -> Result<String, String> {
     if paths.is_empty() {
         return Err("Nothing to compress".into());
     }
@@ -333,7 +357,7 @@ fn compress_items_sync(paths: &[String], dest_dir: &str) -> Result<String, Strin
                 continue;
             }
         };
-        match zip_add(&mut zw, src, &name) {
+        match zip_add(&mut zw, src, &name, level, password.as_deref()) {
             Ok(()) => wrote = true,
             Err(e) => errs.push(e),
         }
@@ -349,8 +373,114 @@ fn compress_items_sync(paths: &[String], dest_dir: &str) -> Result<String, Strin
 }
 
 #[tauri::command]
-pub async fn compress_items(paths: Vec<String>, dest_dir: String) -> Result<String, String> {
-    crate::util::blocking(move || compress_items_sync(&paths, &dest_dir)).await
+pub async fn compress_items(
+    paths: Vec<String>,
+    dest_dir: String,
+    level: Option<i64>,
+    password: Option<String>,
+) -> Result<String, String> {
+    crate::util::blocking(move || compress_items_sync(&paths, &dest_dir, level, password)).await
+}
+
+// ── Archive analysis ────────────────────────────────────────
+
+#[derive(serde::Serialize, Clone)]
+pub struct ArchiveFlag {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct ArchiveAnalysis {
+    pub file_count: usize,
+    pub dir_count: usize,
+    pub uncompressed_size: u64,
+    pub archive_size: u64,
+    /// (extension, count) sorted by count desc — top 8.
+    pub top_types: Vec<(String, usize)>,
+    pub flags: Vec<ArchiveFlag>,
+}
+
+/// Filename/path patterns worth warning about before an archive is shared
+/// or extracted. Returns the human reason; None = unremarkable.
+fn flag_reason(name: &str) -> Option<&'static str> {
+    // Traversal attempts — a malicious archive's classic zip-slip shape.
+    let p = Path::new(name);
+    if name.starts_with('/') || p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Some("path escapes the extraction folder");
+    }
+    let lower = name.to_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    if lower.contains(".ssh/") || lower.contains(".aws/") || lower.contains(".gnupg/") {
+        return Some("credential/config directory");
+    }
+    if base == ".env" || base.starts_with(".env.") {
+        return Some("environment file — may contain secrets");
+    }
+    for pat in ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"] {
+        if base == pat || base == format!("{pat}.pub") {
+            return Some("SSH key");
+        }
+    }
+    for ext in [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx", ".asc"] {
+        if base.ends_with(ext) {
+            return Some("key/certificate material");
+        }
+    }
+    for word in ["credential", "secret", "password", "token"] {
+        if base.contains(word) {
+            return Some("name suggests credentials/secrets");
+        }
+    }
+    None
+}
+
+/// Summarize an archive's contents and flag risky members — the "should I
+/// extract / share this?" check people currently paste into online scanners.
+#[tauri::command]
+pub async fn analyze_archive(path: String) -> Result<ArchiveAnalysis, String> {
+    crate::util::blocking(move || {
+        let archive = PathBuf::from(&path);
+        let lower = path.to_lowercase();
+        let members = if lower.ends_with(".zip") {
+            zip_members(&archive)?
+        } else if lower.ends_with(".tar") || lower.ends_with(".tar.gz")
+            || lower.ends_with(".tgz")
+        {
+            tar_members(&archive)?
+        } else {
+            return Err(format!("can't analyze \"{path}\" — only .zip/.tar/.tar.gz are indexed"));
+        };
+
+        let mut analysis = ArchiveAnalysis {
+            file_count: members.iter().filter(|m| !m.1).count(),
+            dir_count: members.iter().filter(|m| m.1).count(),
+            uncompressed_size: members.iter().filter(|m| !m.1).map(|m| m.2).sum(),
+            archive_size: fs::metadata(&archive).map(|m| m.len()).unwrap_or(0),
+            top_types: Vec::new(),
+            flags: Vec::new(),
+        };
+
+        let mut types: std::collections::HashMap<String, usize> = Default::default();
+        for (name, is_dir, _, _) in &members {
+            if let Some(reason) = flag_reason(name) {
+                analysis.flags.push(ArchiveFlag { path: name.clone(), reason: reason.into() });
+            }
+            if !is_dir {
+                let ext = Path::new(name)
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_else(|| "(none)".into());
+                *types.entry(ext).or_default() += 1;
+            }
+        }
+        let mut types: Vec<_> = types.into_iter().collect();
+        types.sort_by(|a, b| b.1.cmp(&a.1));
+        analysis.top_types = types.into_iter().take(8).collect();
+        analysis.flags.truncate(50);
+        Ok(analysis)
+    })
+    .await
 }
 
 /// Extracts an archive into a sibling folder named after it (unique-named).
@@ -498,7 +628,7 @@ mod tests {
             s(&dir.path().join("b.txt")),
             s(&dir.path().join("sub")),
         ];
-        let out = compress_items_sync(&paths, &s(dir.path())).unwrap();
+        let out = compress_items_sync(&paths, &s(dir.path()), None, None).unwrap();
         assert!(out.ends_with("Archive.zip"));
 
         // The produced zip must be browsable by our own listing code.
@@ -515,11 +645,11 @@ mod tests {
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("report.txt"), b"data").unwrap();
 
-        let out = compress_items_sync(&[s(&dir.path().join("report.txt"))], &s(dir.path())).unwrap();
+        let out = compress_items_sync(&[s(&dir.path().join("report.txt"))], &s(dir.path()), None, None).unwrap();
         assert!(out.ends_with("report.zip"));
 
         // A second run must not clobber the first.
-        let out2 = compress_items_sync(&[s(&dir.path().join("report.txt"))], &s(dir.path())).unwrap();
+        let out2 = compress_items_sync(&[s(&dir.path().join("report.txt"))], &s(dir.path()), None, None).unwrap();
         assert_ne!(out, out2);
         assert!(Path::new(&out).exists() && Path::new(&out2).exists());
     }
@@ -527,7 +657,7 @@ mod tests {
     #[test]
     fn compress_items_sync_errors_instead_of_writing_an_empty_zip() {
         let dir = tempdir().unwrap();
-        let err = compress_items_sync(&[s(&dir.path().join("ghost.txt"))], &s(dir.path()));
+        let err = compress_items_sync(&[s(&dir.path().join("ghost.txt"))], &s(dir.path()), None, None);
         assert!(err.is_err());
         // Nothing should be left behind on total failure.
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -540,11 +670,46 @@ mod tests {
         fs::write(dir.path().join("real.txt"), b"x").unwrap();
         std::os::unix::fs::symlink("real.txt", dir.path().join("link.txt")).unwrap();
 
-        let out = compress_items_sync(&[s(&dir.path().join("link.txt"))], &s(dir.path())).unwrap();
+        let out = compress_items_sync(&[s(&dir.path().join("link.txt"))], &s(dir.path()), None, None).unwrap();
         let f = fs::File::open(&out).unwrap();
         let mut zip = zip::ZipArchive::new(f).unwrap();
         let entry = zip.by_name("link.txt").unwrap();
         // Unix symlink flag in the mode bits — not a followed copy.
         assert_eq!(entry.unix_mode().unwrap() & 0o170000, 0o120000);
+    }
+
+    #[test]
+    fn flag_reason_catches_traversal_and_secrets() {
+        assert!(flag_reason("../escape.txt").is_some());
+        assert!(flag_reason("/abs/path.txt").is_some());
+        assert!(flag_reason("deploy/.env").is_some());
+        assert!(flag_reason("keys/id_rsa").is_some());
+        assert!(flag_reason("certs/server.pem").is_some());
+        assert!(flag_reason("app/client_secret.json").is_some());
+        assert!(flag_reason(".ssh/config").is_some());
+        assert!(flag_reason("docs/readme.md").is_none());
+        assert!(flag_reason("photos/cat.jpg").is_none());
+    }
+
+    #[test]
+    fn compress_items_sync_password_protects_entries() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("secret.txt"), b"hunter2").unwrap();
+        let out = compress_items_sync(
+            &[s(&dir.path().join("secret.txt"))],
+            &s(dir.path()),
+            None,
+            Some("pw1234".into()),
+        )
+        .unwrap();
+
+        let f = fs::File::open(&out).unwrap();
+        let mut zip = zip::ZipArchive::new(f).unwrap();
+        // Unencrypted access refuses the entry; the right password opens it.
+        assert!(zip.by_name("secret.txt").is_err());
+        let mut e = zip.by_name_decrypt("secret.txt", b"pw1234").unwrap();
+        let mut buf = String::new();
+        std::io::Read::read_to_string(&mut e, &mut buf).unwrap();
+        assert_eq!(buf, "hunter2");
     }
 }
