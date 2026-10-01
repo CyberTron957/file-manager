@@ -57,9 +57,12 @@ mod imp {
     use objc2::runtime::AnyObject;
     use objc2::AllocAnyThread;
     use objc2_app_kit::{
-        NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSImageCompressionFactor,
+        NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSGraphicsContext, NSImage,
+        NSImageCompressionFactor, NSRectFill,
     };
-    use objc2_foundation::{NSDictionary, NSNumber, NSSize, NSString, NSURL};
+    use objc2_foundation::{
+        NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSStringCompareOptions, NSURL,
+    };
     use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
     use std::path::{Path, PathBuf};
 
@@ -225,6 +228,212 @@ mod imp {
         })
     }
 
+    /// Rebuild a document from an explicit page order (1-based, duplicates
+    /// allowed = duplicate pages, omitted = deleted) plus per-page rotations
+    /// keyed by the page's position in the NEW document and optional pages
+    /// spliced in from another PDF at `insert.1` (0-based position).
+    pub fn organize(
+        path: &Path,
+        order: &[usize],
+        rotations: &[(usize, i64)],
+        insert: Option<(&Path, usize, &[usize])>,
+        dest: &Path,
+    ) -> Result<PathBuf, String> {
+        autoreleasepool(|_| {
+            let doc = open_doc(path)?;
+            let count = unsafe { doc.pageCount() };
+            for &p in order {
+                if p == 0 || p > count {
+                    return Err(format!(
+                        "page {p} doesn't exist — the document has {count} pages"
+                    ));
+                }
+            }
+            let out = unsafe { PDFDocument::new() };
+            // Materialize the source pages once so repeated order entries
+            // share them — PDFKit copies on insert anyway.
+            for (slot, &p) in order.iter().enumerate() {
+                if let Some((other_path, at, other_pages)) = insert {
+                    if slot == at {
+                        let other = open_doc(other_path)?;
+                        let oc = unsafe { other.pageCount() };
+                        for &op in other_pages {
+                            if op >= oc {
+                                return Err(format!(
+                                    "inserted PDF has {oc} pages, page {} is out of range",
+                                    op + 1
+                                ));
+                            }
+                            let pg = unsafe { other.pageAtIndex(op) }
+                                .ok_or("missing inserted page")?;
+                            let idx = unsafe { out.pageCount() };
+                            unsafe { out.insertPage_atIndex(&pg, idx) };
+                        }
+                    }
+                }
+                let page = unsafe { doc.pageAtIndex(p - 1) }
+                    .ok_or_else(|| format!("missing page {p}"))?;
+                let idx = unsafe { out.pageCount() };
+                unsafe { out.insertPage_atIndex(&page, idx) };
+            }
+            // Insertion at the very end (at == order.len()).
+            if let Some((other_path, at, other_pages)) = insert {
+                if at >= order.len() {
+                    let other = open_doc(other_path)?;
+                    for &op in other_pages {
+                        let pg = unsafe { other.pageAtIndex(op) }
+                            .ok_or_else(|| format!("missing inserted page {}", op + 1))?;
+                        let idx = unsafe { out.pageCount() };
+                        unsafe { out.insertPage_atIndex(&pg, idx) };
+                    }
+                }
+            }
+            if unsafe { out.pageCount() } == 0 {
+                return Err("organization would produce an empty PDF".into());
+            }
+            for &(pos, deg) in rotations {
+                if let Some(page) = unsafe { out.pageAtIndex(pos) } {
+                    let cur = unsafe { page.rotation() };
+                    unsafe { page.setRotation((cur + deg as isize).rem_euclid(360)) };
+                }
+            }
+            write_doc(&out, dest)
+        })
+    }
+
+    /// Extract the document's text (PDFKit string) for compare/copy/ocr-free
+    /// searchable PDFs.
+    pub fn text_of(path: &Path) -> Result<String, String> {
+        autoreleasepool(|_| {
+            let doc = open_doc(path)?;
+            Ok(unsafe { doc.string() }
+                .map(|s| s.to_string())
+                .unwrap_or_default())
+        })
+    }
+
+    /// Permanently redact: every page that contains a match is rasterized
+    /// and the match rectangles are painted solid black *into the pixels* —
+    /// the underlying text is gone for real, not hidden under an annotation.
+    /// Returns the output path and how many rectangles were burned in.
+    pub fn redact(path: &Path, terms: &[String], dest: &Path) -> Result<(PathBuf, usize), String> {
+        autoreleasepool(|_| {
+            let doc = open_doc(path)?;
+            let n = unsafe { doc.pageCount() };
+
+            // Page index → rects in PDF points (origin bottom-left).
+            let mut hits: std::collections::HashMap<usize, Vec<NSRect>> = Default::default();
+            for term in terms.iter().filter(|t| !t.trim().is_empty()) {
+                let t = NSString::from_str(term.trim());
+                let sels = unsafe {
+                    doc.findString_withOptions(
+                        &t,
+                        NSStringCompareOptions::CaseInsensitiveSearch,
+                    )
+                };
+                for sel in sels.iter() {
+                    // Per-line selections give tighter boxes than the whole
+                    // multi-line match.
+                    for line in unsafe { sel.selectionsByLine() }.iter() {
+                        for page in unsafe { line.pages() }.iter() {
+                            let idx = unsafe { doc.indexForPage(&page) } as usize;
+                            let r = unsafe { line.boundsForPage(&page) };
+                            if r.size.width > 0.0 && r.size.height > 0.0 {
+                                hits.entry(idx).or_default().push(r);
+                            }
+                        }
+                    }
+                }
+            }
+            if hits.is_empty() {
+                return Err("no matches found — nothing to redact".into());
+            }
+
+            let out = unsafe { PDFDocument::new() };
+            let scale = 150.0f64 / 72.0; // render at 150dpi-equivalent
+            for i in 0..n {
+                let page = unsafe { doc.pageAtIndex(i) }
+                    .ok_or_else(|| format!("missing page {}", i + 1))?;
+                let rects = match hits.get(&(i as usize)) {
+                    Some(r) => r.clone(),
+                    None => {
+                        let idx = unsafe { out.pageCount() };
+                        unsafe { out.insertPage_atIndex(&page, idx) };
+                        continue;
+                    }
+                };
+
+                // Rasterize the page, then burn black rectangles over hits.
+                let bounds = unsafe { page.boundsForBox(PDFDisplayBox::MediaBox) };
+                let w = (bounds.size.width * scale).ceil().max(1.0) as usize;
+                let h = (bounds.size.height * scale).ceil().max(1.0) as usize;
+                let rep = unsafe {
+                    NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                        NSBitmapImageRep::alloc(),
+                        std::ptr::null_mut(),
+                        w as isize,
+                        h as isize,
+                        8,
+                        4,
+                        true,
+                        false,
+                        &NSString::from_str("NSCalibratedRGBColorSpace"),
+                        0,
+                        0,
+                    )
+                }
+                .ok_or("could not allocate redaction bitmap")?;
+
+                let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)
+                    .ok_or("no graphics context")?;
+                NSGraphicsContext::setCurrentContext(Some(&ctx));
+                unsafe {
+                    ctx.saveGraphicsState();
+                    NSColor::whiteColor().setFill();
+                    NSRectFill(NSRect::new(
+                        NSPoint::new(0.0, 0.0),
+                        NSSize::new(w as f64, h as f64),
+                    ));
+                    // Draw the rendered page — thumbnailOfSize gives pixels.
+                    let img = page.thumbnailOfSize_forBox(
+                        NSSize::new(w as f64, h as f64),
+                        PDFDisplayBox::MediaBox,
+                    );
+                    img.drawInRect(NSRect::new(
+                        NSPoint::new(0.0, 0.0),
+                        NSSize::new(w as f64, h as f64),
+                    ));
+                    NSColor::blackColor().setFill();
+                    for r in &rects {
+                        // PDF origin is bottom-left; bitmap is top-left.
+                        let x = r.origin.x * scale;
+                        let y = (bounds.size.height - r.origin.y - r.size.height) * scale;
+                        let rw = r.size.width * scale;
+                        let rh = r.size.height * scale;
+                        // Pad slightly — glyph edges shouldn't peek out.
+                        NSRectFill(NSRect::new(
+                            NSPoint::new(x - 1.0, y - 1.0),
+                            NSSize::new(rw + 2.0, rh + 2.0),
+                        ));
+                    }
+                    ctx.restoreGraphicsState();
+                }
+
+                let tiff = rep
+                    .TIFFRepresentation()
+                    .ok_or("could not encode redacted page")?;
+                let img = unsafe { NSImage::initWithData(NSImage::alloc(), &tiff) }
+                    .ok_or("redacted page image failed")?;
+                let rpage = unsafe { PDFPage::initWithImage(PDFPage::alloc(), &img) }
+                    .ok_or("could not rebuild redacted page")?;
+                let idx = unsafe { out.pageCount() };
+                unsafe { out.insertPage_atIndex(&rpage, idx) };
+            }
+            let count = hits.values().map(|v| v.len()).sum();
+            write_doc(&out, dest).map(|p| (p, count))
+        })
+    }
+
     /// One page per image — the "select photos → make a PDF" flow.
     pub fn images_to_pdf(paths: &[String], dest: &Path) -> Result<PathBuf, String> {
         autoreleasepool(|_| {
@@ -258,6 +467,48 @@ mod imp {
     pub fn compress(_p: &Path, _dpi: u32, _q: f32, _d: &Path) -> Result<PathBuf, String> { unsupported() }
     pub fn pages_to_images(_p: &Path, _f: &str, _d: &Path) -> Result<Vec<PathBuf>, String> { unsupported() }
     pub fn images_to_pdf(_p: &[String], _d: &Path) -> Result<PathBuf, String> { unsupported() }
+    pub fn organize(_p: &Path, _o: &[usize], _r: &[(usize, i64)], _i: Option<(&Path, usize, &[usize])>, _d: &Path) -> Result<PathBuf, String> { unsupported() }
+    pub fn text_of(_p: &Path) -> Result<String, String> { unsupported() }
+    pub fn redact(_p: &Path, _t: &[String], _d: &Path) -> Result<(PathBuf, usize), String> { unsupported() }
+}
+
+/// Regexes for auto-detect mode — things users actually want to redact.
+/// Kept conservative to avoid false-positive-heavy hits.
+fn auto_terms(text: &str) -> Vec<String> {
+    let patterns = [
+        // emails
+        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+        // SSN-ish 123-45-6789
+        r"\b\d{3}-\d{2}-\d{4}\b",
+        // credit-card-ish 4×4 groups
+        r"\b(?:\d{4}[- ]?){3}\d{4}\b",
+        // US phone shapes
+        r"\b(?:\+1[-. ]?)?\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b",
+        // AWS-style access key
+        r"\bAKIA[0-9A-Z]{16}\b",
+    ];
+    let mut found = Vec::new();
+    for pat in patterns {
+        if let Ok(re) = regex::Regex::new(pat) {
+            for m in re.find_iter(text) {
+                let s = m.as_str().to_string();
+                if !found.contains(&s) {
+                    found.push(s);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Plain-text extraction for `docs.rs` (PDF text layer).
+pub fn doc_text(path: &Path) -> Result<String, String> {
+    imp::text_of(path)
+}
+
+/// Single image → one-page PDF, for `docs.rs` conversion routing.
+pub fn images_to_pdf_sync(path: &Path, dest: &Path) -> Result<PathBuf, String> {
+    imp::images_to_pdf(&[path.to_string_lossy().to_string()], dest)
 }
 
 // ── Commands ────────────────────────────────────────────────
@@ -298,12 +549,174 @@ pub async fn pdf_rotate(path: String, degrees: i64) -> Result<String, String> {
     .await
 }
 
+#[derive(serde::Serialize)]
+pub struct CompressResult {
+    pub path: String,
+    pub before: u64,
+    pub after: u64,
+    pub settings: String,
+}
+
+/// Preset ladder for target-size mode — coarse to fine. We rasterize at a
+/// few (dpi, quality) points and keep the first that fits; otherwise the
+/// smallest attempt wins.
+const TARGET_LADDER: &[(u32, f32)] = &[
+    (150, 0.6),
+    (120, 0.55),
+    (100, 0.5),
+    (90, 0.4),
+    (72, 0.35),
+    (60, 0.3),
+];
+
 #[tauri::command]
-pub async fn pdf_compress(path: String, dpi: u32, quality: f32) -> Result<String, String> {
+pub async fn pdf_compress(
+    path: String,
+    dpi: u32,
+    quality: f32,
+    target_kb: Option<u32>,
+) -> Result<CompressResult, String> {
     blocking(move || {
         let src = Path::new(&path);
-        let dest = dest_for(src, "compressed", "pdf");
-        imp::compress(src, dpi, quality, &dest).map(|p| p.to_string_lossy().to_string())
+        let before = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+        let target = target_kb.map(|k| k as u64 * 1024);
+
+        let candidates: Vec<(u32, f32)> = match target {
+            Some(_) => TARGET_LADDER.to_vec(),
+            None => vec![(dpi, quality)],
+        };
+
+        let mut smallest: Option<(PathBuf, u64, String)> = None;
+        let mut last_err = String::new();
+        for (d, q) in candidates {
+            let dest = dest_for(src, "compressed", "pdf");
+            match imp::compress(src, d, q, &dest) {
+                Ok(p) => {
+                    let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                    let label = format!("{d} dpi · {:.0}% jpeg", q * 100.0);
+                    let fits = target.map(|t| size <= t).unwrap_or(false);
+                    let keep = match &smallest {
+                        Some((_, s, _)) => size < *s,
+                        None => true,
+                    };
+                    if !fits && !keep {
+                        // Can't beat the current best — drop this attempt.
+                        let _ = std::fs::remove_file(&p);
+                        continue;
+                    }
+                    if fits {
+                        if let Some((old, _, _)) = &smallest {
+                            let _ = std::fs::remove_file(old);
+                        }
+                        return Ok(CompressResult {
+                            path: p.to_string_lossy().to_string(),
+                            before,
+                            after: size,
+                            settings: label,
+                        });
+                    }
+                    if let Some((old, _, _)) = smallest.replace((p, size, label)) {
+                        let _ = std::fs::remove_file(old);
+                    }
+                }
+                Err(e) => last_err = e,
+            }
+        }
+
+        match smallest {
+            Some((p, size, label)) => Ok(CompressResult {
+                path: p.to_string_lossy().to_string(),
+                before,
+                after: size,
+                settings: format!("{label} — target not reachable"),
+            }),
+            None => Err(if last_err.is_empty() {
+                "compression produced no output".into()
+            } else {
+                last_err
+            }),
+        }
+    })
+    .await
+}
+
+/// Reorder/delete/duplicate/rotate pages and splice in pages from another
+/// PDF. `order` lists 1-based pages of the source in their new sequence —
+/// omissions delete, repeats duplicate. `rotations` are (new_index0, deg).
+#[tauri::command]
+pub async fn pdf_organize(
+    path: String,
+    order: Vec<usize>,
+    rotations: Vec<(usize, i64)>,
+    insert_path: Option<String>,
+    insert_at: Option<usize>,
+    insert_ranges: Option<String>,
+) -> Result<String, String> {
+    blocking(move || {
+        let src = Path::new(&path);
+        let dest = dest_for(src, "organized", "pdf");
+        let insert = match (insert_path, insert_at, insert_ranges) {
+            (Some(p), at, ranges) => {
+                let other = PathBuf::from(&p);
+                let oc = imp::page_count(&other)?;
+                let idxs = match ranges {
+                    Some(r) if !r.trim().is_empty() => parse_ranges(&r, oc)?,
+                    _ => (0..oc).collect(),
+                };
+                Some((other, at.unwrap_or(order.len()), idxs))
+            }
+            _ => None,
+        };
+        let insert_ref = insert
+            .as_ref()
+            .map(|(p, at, idxs)| (p.as_path(), *at, idxs.as_slice()));
+        imp::organize(src, &order, &rotations, insert_ref, &dest)
+            .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pdf_text(path: String) -> Result<String, String> {
+    blocking(move || imp::text_of(Path::new(&path))).await
+}
+
+#[tauri::command]
+pub async fn pdf_page_count(path: String) -> Result<usize, String> {
+    blocking(move || imp::page_count(Path::new(&path))).await
+}
+
+/// Detect sensitive-looking strings the user may want to redact.
+#[tauri::command]
+pub async fn pdf_detect_sensitive(path: String) -> Result<Vec<String>, String> {
+    blocking(move || {
+        let text = imp::text_of(Path::new(&path))?;
+        Ok(auto_terms(&text))
+    })
+    .await
+}
+
+/// Permanently redact terms (plus auto-detected PII when `auto` is set).
+/// Returns (output path, burned rect count).
+#[tauri::command]
+pub async fn pdf_redact(
+    path: String,
+    terms: Vec<String>,
+    auto: bool,
+) -> Result<(String, usize), String> {
+    blocking(move || {
+        let src = Path::new(&path);
+        let mut all = terms;
+        if auto {
+            let text = imp::text_of(src)?;
+            all.extend(auto_terms(&text));
+        }
+        if all.is_empty() {
+            return Err("nothing to redact — enter terms or enable auto-detect".into());
+        }
+        let dest = dest_for(src, "redacted", "pdf");
+        imp::redact(src, &all, &dest)
+            .map(|(p, n)| (p.to_string_lossy().to_string(), n))
     })
     .await
 }

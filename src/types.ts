@@ -237,6 +237,33 @@ export interface HashEntry {
   hex: string;
 }
 
+export interface CompressResult {
+  path: string;
+  before: number;
+  after: number;
+  settings: string;
+}
+
+export interface DiffLine {
+  tag: 'same' | 'added' | 'removed';
+  text: string;
+}
+
+export interface DocDiff {
+  lines: DiffLine[];
+  added: number;
+  removed: number;
+  identical: boolean;
+  a_label: string;
+  b_label: string;
+}
+
+export interface DetectedTool {
+  id: string;
+  name: string;
+  path: string;
+}
+
 export interface ArchiveFlag {
   path: string;
   reason: string;
@@ -260,4 +287,8 @@ export type ToolModal =
   | { kind: 'checksums'; path: string }
   | { kind: 'secureDelete'; paths: string[] }
   | { kind: 'compress'; paths: string[] }
-  | { kind: 'archiveInfo'; path: string };
+  | { kind: 'archiveInfo'; path: string }
+  | { kind: 'pdfOrganize'; path: string }
+  | { kind: 'pdfRedact'; path: string }
+  | { kind: 'compare'; paths: [string, string] }
+  | { kind: 'toPdf'; paths: string[] };

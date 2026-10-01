@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { DuplicateGroup, RenameResult, ToolModal } from '../../types';
+import type { CompressResult, DuplicateGroup, RenameResult, ToolModal } from '../../types';
 import type { SliceCreator } from '../types';
 import { archiveSplit } from '../../utils';
 
@@ -32,7 +32,10 @@ export interface ToolsSlice {
   pdfMerge: (paths: string[]) => Promise<void>;
   pdfExtract: (path: string, ranges: string) => Promise<boolean>;
   pdfRotate: (path: string, degrees: number) => Promise<void>;
-  pdfCompress: (path: string, dpi: number, quality: number) => Promise<boolean>;
+  pdfCompress: (path: string, dpi: number, quality: number, targetKb?: number) => Promise<boolean>;
+  pdfOrganize: (path: string, order: number[], rotations: [number, number][], insert?: { path: string; at: number; ranges: string }) => Promise<boolean>;
+  pdfRedact: (path: string, terms: string[], auto: boolean) => Promise<boolean>;
+  convertToPdf: (paths: string[]) => Promise<void>;
   pdfToImages: (path: string, format: string) => Promise<void>;
   imagesToPdf: (paths: string[]) => Promise<void>;
   imageConvert: (paths: string[], format: string, quality?: number, maxDim?: number) => Promise<void>;
@@ -147,14 +150,66 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
       }
     },
 
-    pdfCompress: async (path, dpi, quality) => {
+    pdfCompress: async (path, dpi, quality, targetKb) => {
       try {
-        const out: string = await invoke('pdf_compress', { path, dpi, quality });
-        await journalCreated([out], `Compressed "${path.split('/').pop()}"`);
+        const r: CompressResult = await invoke('pdf_compress', {
+          path, dpi, quality, targetKb: targetKb ?? null,
+        });
+        const pct = r.before > 0 ? Math.round((1 - r.after / r.before) * 100) : 0;
+        await journalCreated(
+          [r.path],
+          `Compressed ${Math.round(r.before / 1024)}KB → ${Math.round(r.after / 1024)}KB (${pct}% smaller)`,
+        );
         return true;
       } catch (e) {
         get().addToast(`Compress failed: ${String(e)}`, 'error');
         return false;
+      }
+    },
+
+    pdfOrganize: async (path, order, rotations, insert) => {
+      try {
+        const out: string = await invoke('pdf_organize', {
+          path,
+          order,
+          rotations,
+          insertPath: insert?.path ?? null,
+          insertAt: insert?.at ?? null,
+          insertRanges: insert?.ranges ?? null,
+        });
+        await journalCreated([out], `Organized "${path.split('/').pop()}"`);
+        return true;
+      } catch (e) {
+        get().addToast(`Organize failed: ${String(e)}`, 'error');
+        return false;
+      }
+    },
+
+    pdfRedact: async (path, terms, auto) => {
+      try {
+        const [out, n]: [string, number] = await invoke('pdf_redact', { path, terms, auto });
+        await journalCreated([out], `Redacted ${n} area${n !== 1 ? 's' : ''} in "${path.split('/').pop()}"`);
+        return true;
+      } catch (e) {
+        get().addToast(`Redact failed: ${String(e)}`, 'error');
+        return false;
+      }
+    },
+
+    convertToPdf: async (paths) => {
+      try {
+        const results: { source: string; output: string | null; warning: string | null; error: string | null }[] =
+          await invoke('convert_to_pdf', { paths });
+        const outPaths = results.map(r => r.output).filter((p): p is string => !!p);
+        if (outPaths.length) {
+          await journalCreated(outPaths, `Converted ${outPaths.length} file${outPaths.length !== 1 ? 's' : ''} to PDF`);
+        }
+        for (const r of results) {
+          if (r.error) get().addToast(`${r.source.split('/').pop()}: ${r.error}`, 'error');
+          else if (r.warning) get().addToast(`${r.source.split('/').pop()}: ${r.warning}`, 'info');
+        }
+      } catch (e) {
+        get().addToast(`Convert to PDF failed: ${String(e)}`, 'error');
       }
     },
 

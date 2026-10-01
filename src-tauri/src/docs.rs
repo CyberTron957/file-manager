@@ -1,0 +1,324 @@
+//! Document conversion and comparison — all local.
+//!
+//! - `doc_to_text`: textutil (docx/rtf/html/odt → plain text) or a direct
+//!   read for txt/md; PDFs go through PDFKit text extraction.
+//! - `doc_to_pdf`: images via PDFKit; txt/md/html via cupsfilter (CUPS,
+//!   still shipped on macOS); office formats via soffice when installed,
+//!   else a textutil→cupsfilter fallback with an honest quality warning.
+//! - `doc_compare`: extract text from both docs and diff with `similar`.
+
+use crate::util::{blocking, unique_dest};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn stem_of(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "document".into())
+}
+
+fn tool_on_path(name: &str) -> Option<PathBuf> {
+    Command::new("which")
+        .arg(name)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+#[derive(serde::Serialize, Clone)]
+pub struct DetectedTool {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+/// External document/media tools we can drive when present.
+#[tauri::command]
+pub async fn detect_tools() -> Result<Vec<DetectedTool>, String> {
+    blocking(|| {
+        let mut out = Vec::new();
+        for (id, name, bin) in [
+            ("ffmpeg", "ffmpeg", "ffmpeg"),
+            ("ffprobe", "ffprobe", "ffprobe"),
+            ("soffice", "LibreOffice", "soffice"),
+            ("afconvert", "afconvert", "afconvert"),
+        ] {
+            // soffice also lives inside the LibreOffice .app bundle.
+            let found = tool_on_path(bin).or_else(|| {
+                let p = PathBuf::from(format!(
+                    "/Applications/LibreOffice.app/Contents/MacOS/{bin}"
+                ));
+                p.exists().then_some(p)
+            });
+            if let Some(path) = found {
+                out.push(DetectedTool {
+                    id: id.into(),
+                    name: name.into(),
+                    path: path.to_string_lossy().to_string(),
+                });
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
+/// Plain text for any document we can read. PDF → PDFKit text; office and
+/// rich formats → `textutil -convert txt -stdout`; anything else → raw read.
+pub fn doc_to_text(path: &Path) -> Result<String, String> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if ext == "pdf" {
+        return crate::pdf::doc_text(path);
+    }
+    if matches!(ext.as_str(), "txt" | "md" | "markdown" | "csv" | "log") {
+        return std::fs::read_to_string(path)
+            .or_else(|_| {
+                std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned())
+            })
+            .map_err(|e| format!("read \"{}\": {e}", path.display()));
+    }
+    // textutil speaks doc/docx/rtf/rtfd/html/odt/wordml/webarchive.
+    let out = Command::new("textutil")
+        .arg("-convert")
+        .arg("txt")
+        .arg("-stdout")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("textutil: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "can't read \"{}\" as text",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[tauri::command]
+pub async fn document_text(path: String) -> Result<String, String> {
+    blocking(move || doc_to_text(Path::new(&path))).await
+}
+
+/// Convert documents/images to PDF next to the source. Returns the output
+/// path plus a warning when fidelity was degraded (text-only fallback).
+fn doc_to_pdf(path: &Path) -> Result<(PathBuf, Option<String>), String> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    let dest = unique_dest(dir, &format!("{}.pdf", stem_of(path)));
+
+    // Images: PDFKit (best quality, native).
+    if matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tiff" | "tif" | "heic" | "heif" | "webp"
+    ) {
+        return crate::pdf::images_to_pdf_sync(path, &dest)
+            .map(|p| (p, None));
+    }
+    if ext == "pdf" {
+        return Err("already a PDF".into());
+    }
+
+    // Office formats: LibreOffice when available — real layout fidelity.
+    if matches!(
+        ext.as_str(),
+        "doc" | "docx" | "ppt" | "pptx" | "xls" | "xlsx" | "odt" | "ods" | "odp"
+    ) {
+        if let Some(soffice) = tool_on_path("soffice").or_else(|| {
+            let p = PathBuf::from("/Applications/LibreOffice.app/Contents/MacOS/soffice");
+            p.exists().then_some(p)
+        }) {
+            let status = Command::new(&soffice)
+                .args(["--headless", "--convert-to", "pdf", "--outdir"])
+                .arg(dir)
+                .arg(path)
+                .status()
+                .map_err(|e| format!("soffice: {e}"))?;
+            // soffice writes <stem>.pdf into outdir; rename into our slot.
+            let produced = dir.join(format!("{}.pdf", stem_of(path)));
+            if !status.success() || !produced.exists() {
+                return Err("LibreOffice conversion failed".into());
+            }
+            if produced != dest {
+                let _ = std::fs::remove_file(&dest);
+                std::fs::rename(&produced, &dest).map_err(|e| e.to_string())?;
+            }
+            return Ok((dest, None));
+        }
+        // Fallback: flatten to text, then pdf via cupsfilter.
+        let text = doc_to_text(path)?;
+        let tmp = std::env::temp_dir().join(format!("fm-{}.txt", std::process::id()));
+        std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
+        let r = text_to_pdf_via_cups(&tmp, &dest);
+        let _ = std::fs::remove_file(&tmp);
+        return r.map(|p| {
+            (
+                p,
+                Some("converted as plain text — install LibreOffice for full fidelity".into()),
+            )
+        });
+    }
+
+    // Text-ish formats → cupsfilter → PDF.
+    let r = text_to_pdf_via_cups(path, &dest);
+    if r.is_err() {
+        // Last resort: normalize through textutil first (html, webarchive).
+        let text = doc_to_text(path)?;
+        let tmp = std::env::temp_dir().join(format!("fm-{}.txt", std::process::id()));
+        std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
+        let r2 = text_to_pdf_via_cups(&tmp, &dest);
+        let _ = std::fs::remove_file(&tmp);
+        return r2.map(|p| (p, None));
+    }
+    r.map(|p| (p, None))
+}
+
+fn text_to_pdf_via_cups(src: &Path, dest: &Path) -> Result<PathBuf, String> {
+    let out = Command::new("cupsfilter")
+        .arg(src)
+        .output()
+        .map_err(|e| format!("cupsfilter: {e}"))?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err(format!(
+            "can't convert \"{}\" to PDF",
+            src.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    // cupsfilter emits the PDF on stdout.
+    if !out.stdout.starts_with(b"%PDF") {
+        return Err("converter produced no PDF output".into());
+    }
+    std::fs::write(dest, &out.stdout).map_err(|e| e.to_string())?;
+    Ok(dest.to_path_buf())
+}
+
+#[derive(serde::Serialize)]
+pub struct ConvertOutcome {
+    pub source: String,
+    pub output: Option<String>,
+    /// Non-fatal notice (e.g. "plain text only — install LibreOffice").
+    pub warning: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Convert each file to PDF; per-file outcomes so one bad input can't sink
+/// the batch.
+#[tauri::command]
+pub async fn convert_to_pdf(paths: Vec<String>) -> Result<Vec<ConvertOutcome>, String> {
+    blocking(move || {
+        Ok(paths
+            .iter()
+            .map(|p| match doc_to_pdf(Path::new(p)) {
+                Ok((out, warning)) => ConvertOutcome {
+                    source: p.clone(),
+                    output: Some(out.to_string_lossy().to_string()),
+                    warning,
+                    error: None,
+                },
+                Err(e) => ConvertOutcome {
+                    source: p.clone(),
+                    output: None,
+                    warning: None,
+                    error: Some(e),
+                },
+            })
+            .collect())
+    })
+    .await
+}
+
+// ── Document comparison ─────────────────────────────────────
+
+#[derive(serde::Serialize)]
+pub struct DiffLine {
+    /// "same" | "added" | "removed"
+    pub tag: String,
+    pub text: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct DocDiff {
+    pub lines: Vec<DiffLine>,
+    pub added: usize,
+    pub removed: usize,
+    pub identical: bool,
+    pub a_label: String,
+    pub b_label: String,
+}
+
+#[tauri::command]
+pub async fn doc_compare(a: String, b: String) -> Result<DocDiff, String> {
+    blocking(move || {
+        let ta = doc_to_text(Path::new(&a))?;
+        let tb = doc_to_text(Path::new(&b))?;
+        let diff = similar::TextDiff::from_lines(&ta, &tb);
+        let mut lines = Vec::new();
+        let (mut added, mut removed) = (0usize, 0usize);
+        for change in diff.iter_all_changes() {
+            let (tag, text) = match change.tag() {
+                similar::ChangeTag::Equal => ("same", change.value().to_string()),
+                similar::ChangeTag::Insert => {
+                    added += 1;
+                    ("added", change.value().to_string())
+                }
+                similar::ChangeTag::Delete => {
+                    removed += 1;
+                    ("removed", change.value().to_string())
+                }
+            };
+            lines.push(DiffLine {
+                tag: tag.into(),
+                text: text.trim_end_matches('\n').to_string(),
+            });
+        }
+        Ok(DocDiff {
+            identical: added == 0 && removed == 0,
+            added,
+            removed,
+            lines,
+            a_label: Path::new(&a)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+            b_label: Path::new(&b)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+        })
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doc_to_text_reads_plain_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("notes.txt");
+        std::fs::write(&f, "hello world").unwrap();
+        assert_eq!(doc_to_text(&f).unwrap(), "hello world");
+        let md = dir.path().join("readme.md");
+        std::fs::write(&md, "# Title\nbody").unwrap();
+        assert!(doc_to_text(&md).unwrap().contains("Title"));
+    }
+
+    #[test]
+    fn flag_no_panics_on_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("e");
+        std::fs::write(&f, b"").unwrap();
+        assert_eq!(doc_to_text(&f).unwrap(), "");
+    }
+}

@@ -48,6 +48,7 @@ export function ContextMenu() {
   // Tool actions operate on the effective selection — the right-clicked item
   // if it isn't part of the current selection.
   const IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff', 'tif', 'heic', 'heif', 'webp', 'avif']);
+  const DOC_EXTS = new Set(['txt', 'md', 'markdown', 'html', 'htm', 'rtf', 'rtfd', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'odt', 'ods', 'odp', 'csv']);
   const selPaths = targetPath
     ? (selected.has(targetPath) ? [...selected] : [targetPath])
     : [...selected];
@@ -58,6 +59,7 @@ export function ContextMenu() {
   const allImages = files.length > 0 && files.every(e => IMG_EXTS.has(e.ext));
   const pdfs = files.filter(e => e.ext === 'pdf');
   const allPdfs = files.length > 0 && pdfs.length === files.length;
+  const convertible = files.filter(e => DOC_EXTS.has(e.ext) || IMG_EXTS.has(e.ext));
 
   // Clamp to viewport
   const style: React.CSSProperties = {
@@ -226,7 +228,37 @@ export function ContextMenu() {
                     </span>
                     Pages → PNG Images
                   </div>
+                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'pdfOrganize', path: pdfs[0].path }))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M4 11h5V5H4v6zm0 7h5v-6H4v6zm6 0h5v-6h-5v6zm6 0h5v-6h-5v6zm-6-7h5V5h-5v6zm6-6v6h5V5h-5z" />
+                    </span>
+                    Organize Pages…
+                  </div>
+                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'pdfRedact', path: pdfs[0].path }))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM5 12l7-7 7 7-7 7-7-7z" />
+                    </span>
+                    Redact…
+                  </div>
                 </>
+              )}
+
+              {convertible.length > 0 && convertible.length === files.length && !allPdfs && (
+                <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'toPdf', paths: convertible.map(e => e.path) }))}>
+                  <span className="ctx-item-icon">
+                    <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zM8 12h8v2H8v-2zm0 4h8v2H8v-2zm5-9v5.5L18.5 8H13z" />
+                  </span>
+                  Convert to PDF
+                </div>
+              )}
+
+              {files.length === 2 && selEntries.length === 2 && (
+                <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'compare', paths: [files[0].path, files[1].path] }))}>
+                  <span className="ctx-item-icon">
+                    <Icon d="M10 3H5a2 2 0 00-2 2v14a2 2 0 002 2h5v-2H5V5h5V3zm9 0h-5v2h5v14h-5v2h5a2 2 0 002-2V5a2 2 0 00-2-2z" />
+                  </span>
+                  Compare Documents…
+                </div>
               )}
 
               {allImages && (

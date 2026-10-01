@@ -2454,3 +2454,28 @@ input {
   padding: 3px 10px; font-size: 12px;
 }
 .archive-flag-row .dupe-dir { flex-shrink: 0; direction: ltr; }
+
+/* ── Diff view ──────────────────────────────────────────── */
+.diff-list {
+  max-height: 50vh; overflow-y: auto; margin: 8px 0;
+  border: 1px solid var(--border); border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+}
+.diff-line { display: flex; padding: 1px 8px; white-space: pre-wrap; word-break: break-all; }
+.diff-line.added { background: rgba(52, 199, 89, 0.12); color: #7ddf9a; }
+.diff-line.removed { background: rgba(220, 68, 70, 0.12); color: #f1998e; }
+.diff-line.same { color: var(--text-muted); }
+.diff-sign { width: 14px; flex-shrink: 0; user-select: none; }
+
+/* ── Term chips (redact) ────────────────────────────────── */
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  background: var(--bg-raised); border: 1px solid var(--border);
+  border-radius: 10px; padding: 2px 4px 2px 10px; font-size: 12px;
+}
+.chip-x {
+  border: none; background: none; color: var(--text-muted);
+  cursor: pointer; font-size: 14px; padding: 0 4px; line-height: 1;
+}
+.chip-x:hover { color: var(--danger, #f87171); }

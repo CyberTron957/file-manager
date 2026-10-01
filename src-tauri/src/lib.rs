@@ -1,5 +1,6 @@
 mod archive;
 mod commands;
+mod docs;
 mod dupes;
 mod git;
 mod images;
@@ -76,6 +77,11 @@ pub fn run() {
             pdf::pdf_extract,
             pdf::pdf_rotate,
             pdf::pdf_compress,
+            pdf::pdf_organize,
+            pdf::pdf_text,
+            pdf::pdf_page_count,
+            pdf::pdf_detect_sensitive,
+            pdf::pdf_redact,
             pdf::pdf_to_images,
             pdf::images_to_pdf,
             images::image_convert,
@@ -88,6 +94,11 @@ pub fn run() {
             security::hash_file,
             security::verify_hash,
             security::secure_delete,
+            // Document conversion & comparison
+            docs::detect_tools,
+            docs::document_text,
+            docs::convert_to_pdf,
+            docs::doc_compare,
             // Preview panel
             preview::read_text_preview,
             // Editing
