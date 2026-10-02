@@ -80,18 +80,14 @@ mod imp {
             let (tx, rx) = mpsc::channel::<Transcript>();
             let handler = RcBlock::new(
                 move |result: *mut SFSpeechRecognitionResult, err: *mut NSError| {
-                    if let Some(r) = unsafe { result.as_ref() } {
-                        if unsafe { r.isFinal() } {
-                            let text = unsafe {
-                                r.bestTranscription().formattedString().to_string()
-                            };
+                    if let Some(r) = result.as_ref() {
+                        if r.isFinal() {
+                            let text = r.bestTranscription().formattedString().to_string();
                             let _ = tx.send(Ok(text));
                         }
                     }
-                    if let Some(e) = unsafe { err.as_ref() } {
-                        let _ = tx.send(Err(unsafe {
-                            e.localizedDescription().to_string()
-                        }));
+                    if let Some(e) = err.as_ref() {
+                        let _ = tx.send(Err(e.localizedDescription().to_string()));
                     }
                 },
             );
@@ -103,18 +99,18 @@ mod imp {
             loop {
                 match rx.try_recv() {
                     Ok(r) => {
-                        unsafe { task.cancel() };
+                        task.cancel();
                         return r;
                     }
                     Err(mpsc::TryRecvError::Empty) => {
                         if start.elapsed() > Duration::from_secs(180) {
-                            unsafe { task.cancel() };
+                            task.cancel();
                             return Err("transcription timed out".into());
                         }
                         std::thread::sleep(Duration::from_millis(100));
                     }
                     Err(e) => {
-                        unsafe { task.cancel() };
+                        task.cancel();
                         return Err(e.to_string());
                     }
                 }
