@@ -2487,3 +2487,11 @@ input {
   background: var(--bg-raised); border: 1px solid var(--border); border-radius: 6px;
   user-select: text;
 }
+
+/* ── Media info strip ───────────────────────────────────── */
+.media-info {
+  display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  padding: 6px 10px; margin-bottom: 8px; font-size: 12px;
+  background: var(--bg-raised); border: 1px solid var(--border); border-radius: 6px;
+  color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}

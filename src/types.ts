@@ -249,6 +249,17 @@ export interface DiffLine {
   text: string;
 }
 
+export interface MediaInfo {
+  duration_secs: number;
+  size: number;
+  bitrate: number;
+  width: number;
+  height: number;
+  video_codec: string;
+  audio_codec: string;
+  format_name: string;
+}
+
 export interface DocDiff {
   lines: DiffLine[];
   added: number;
@@ -292,4 +303,5 @@ export type ToolModal =
   | { kind: 'pdfRedact'; path: string }
   | { kind: 'compare'; paths: [string, string] }
   | { kind: 'toPdf'; paths: string[] }
-  | { kind: 'ocrText'; path: string; text: string };
+  | { kind: 'ocrText'; path: string; text: string }
+  | { kind: 'media'; path: string };

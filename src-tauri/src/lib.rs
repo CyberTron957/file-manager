@@ -5,6 +5,7 @@ mod dupes;
 mod git;
 mod images;
 mod journal;
+mod media;
 mod models;
 mod pdf;
 mod rename;
@@ -104,6 +105,15 @@ pub fn run() {
             vision::ocr_extract,
             vision::ocr_searchable_pdf,
             vision::image_remove_background,
+            // Media tools (ffmpeg)
+            media::media_probe,
+            media::media_tools_available,
+            media::media_convert,
+            media::media_compress,
+            media::media_trim,
+            media::media_extract_audio,
+            media::video_to_gif,
+            media::video_extract_frames,
             // Preview panel
             preview::read_text_preview,
             // Editing

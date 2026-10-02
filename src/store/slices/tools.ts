@@ -39,6 +39,16 @@ export interface ToolsSlice {
   ocrExtract: (path: string) => Promise<void>;
   ocrSearchable: (path: string) => Promise<boolean>;
   removeBackground: (path: string) => Promise<boolean>;
+
+  /** null = not yet probed. */
+  mediaTools: boolean | null;
+  ensureMediaTools: () => Promise<void>;
+  mediaConvert: (path: string, format: string) => Promise<boolean>;
+  mediaCompress: (path: string, crf: number) => Promise<boolean>;
+  mediaTrim: (path: string, start: number, end: number) => Promise<boolean>;
+  mediaExtractAudio: (path: string, format: string) => Promise<boolean>;
+  videoToGif: (path: string, fps: number, width: number) => Promise<boolean>;
+  videoExtractFrames: (path: string, at: number, every: number) => Promise<boolean>;
   pdfToImages: (path: string, format: string) => Promise<void>;
   imagesToPdf: (paths: string[]) => Promise<void>;
   imageConvert: (paths: string[], format: string, quality?: number, maxDim?: number) => Promise<void>;
@@ -57,6 +67,24 @@ export interface ToolsSlice {
 }
 
 export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
+  const mediaTools: boolean | null = null;
+
+  const runMedia = async (
+    cmd: string, args: Record<string, unknown>, verb: string,
+  ): Promise<boolean> => {
+    try {
+      const out: string | string[] = await invoke(cmd, args);
+      const outs = (Array.isArray(out) ? out : [out]).filter(
+        p => get().entries.some(e => e.path === p) || true,
+      );
+      await journalCreated(outs, `${verb} "${String(args.path).split('/').pop()}"`);
+      return true;
+    } catch (e) {
+      get().addToast(`${verb} failed: ${String(e)}`, 'error');
+      return false;
+    }
+  };
+
   /** Journal the output files as a Create so Cmd+Z trashes them. */
   const journalCreated = async (paths: string[], toast: string) => {
     if (paths.length) {
@@ -250,6 +278,30 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
         return false;
       }
     },
+
+    mediaTools,
+    ensureMediaTools: async () => {
+      if (get().mediaTools !== null) return;
+      try {
+        const ok: boolean = await invoke('media_tools_available');
+        set({ mediaTools: ok });
+      } catch {
+        set({ mediaTools: false });
+      }
+    },
+
+    mediaConvert: (path, format) =>
+      runMedia('media_convert', { path, format }, `Converted to ${format}`),
+    mediaCompress: (path, crf) =>
+      runMedia('media_compress', { path, crf }, 'Compressed'),
+    mediaTrim: (path, start, end) =>
+      runMedia('media_trim', { path, start, end }, 'Trimmed'),
+    mediaExtractAudio: (path, format) =>
+      runMedia('media_extract_audio', { path, format }, `Extracted ${format.toUpperCase()}`),
+    videoToGif: (path, fps, width) =>
+      runMedia('video_to_gif', { path, fps, width }, 'Created GIF'),
+    videoExtractFrames: (path, at, every) =>
+      runMedia('video_extract_frames', { path, atSecs: at, everySecs: every }, 'Extracted frame'),
 
     pdfToImages: async (path, format) => {
       try {

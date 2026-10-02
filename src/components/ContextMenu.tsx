@@ -14,7 +14,7 @@ export function ContextMenu() {
     extractArchive, newTab, groupBy, setGroupBy,
     agentProfiles, launchAgent, profileInstalled,
     openToolModal, pdfMerge, pdfRotate, pdfToImages, imagesToPdf, openDupes,
-    ocrExtract, ocrSearchable, removeBackground,
+    ocrExtract, ocrSearchable, removeBackground, ensureMediaTools,
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -50,6 +50,7 @@ export function ContextMenu() {
   // if it isn't part of the current selection.
   const IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff', 'tif', 'heic', 'heif', 'webp', 'avif']);
   const DOC_EXTS = new Set(['txt', 'md', 'markdown', 'html', 'htm', 'rtf', 'rtfd', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'odt', 'ods', 'odp', 'csv']);
+  const MEDIA_EXTS = new Set(['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'mp3', 'm4a', 'wav', 'flac', 'ogg', 'aac', 'wma', 'aiff', 'mts', 'm2ts', '3gp', 'mpg', 'mpeg', 'wmv', 'flv']);
   const selPaths = targetPath
     ? (selected.has(targetPath) ? [...selected] : [targetPath])
     : [...selected];
@@ -265,6 +266,18 @@ export function ContextMenu() {
                     <Icon d="M12 2a10 10 0 100 20 10 10 0 000-20zm0 18a8 8 0 110-16 8 8 0 010 16zm0-13l-5 7h3v4h4v-4h3l-5-7z" />
                   </span>
                   Remove Background
+                </div>
+              )}
+
+              {files.length === 1 && MEDIA_EXTS.has(files[0].ext) && (
+                <div className="ctx-item" onClick={action(() => {
+                  void ensureMediaTools();
+                  openToolModal({ kind: 'media', path: files[0].path });
+                })}>
+                  <span className="ctx-item-icon">
+                    <Icon d="M8 5v14l11-7L8 5zM19 5h2v14h-2V5z" />
+                  </span>
+                  Media Tools…
                 </div>
               )}
 
