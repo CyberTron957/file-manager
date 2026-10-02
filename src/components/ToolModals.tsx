@@ -827,6 +827,166 @@ function MetaModal({ path, onClose }: { path: string; onClose: () => void }) {
   );
 }
 
+// ── AI assistant (agent CLI) ────────────────────────────────
+
+function AiModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const { aiAgents, ensureAiAgents, askAi } = useAppStore();
+  const [agent, setAgent] = useState('claude');
+  const [prompt, setPrompt] = useState('');
+  const [answer, setAnswer] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { void ensureAiAgents(); }, []); // eslint-disable-line
+
+  const installed = (aiAgents ?? []).filter(a => a.installed);
+
+  const ask = async (p?: string) => {
+    const q = (p ?? prompt).trim();
+    if (!q) return;
+    setBusy(true);
+    setAnswer(null);
+    const text = await askAi(paths, q, agent);
+    setBusy(false);
+    setAnswer(text);
+  };
+
+  const QUICK = [
+    'Summarize this file briefly',
+    'What are the key points?',
+    'Extract any action items or todos',
+    'What kind of file is this and what is it for?',
+  ];
+
+  return (
+    <Modal title="Ask AI" onClose={onClose} wide>
+      <div className="chip-row">
+        {paths.slice(0, 6).map(p => <span key={p} className="chip">{basename(p)}</span>)}
+        {paths.length > 6 && <span className="chip">+{paths.length - 6}</span>}
+      </div>
+      {aiAgents !== null && installed.length === 0 ? (
+        <div className="modal-text">
+          No supported agent CLI found (claude / codex / gemini). Install one —
+          e.g. <code>npm i -g @anthropic-ai/claude-code</code> — then reopen.
+        </div>
+      ) : (
+        <>
+          <div className="tool-fields">
+            <select className="profile-terminal" value={agent} onChange={e => setAgent(e.target.value)}>
+              {(aiAgents ?? []).map(a => (
+                <option key={a.id} value={a.id} disabled={!a.installed}>
+                  {a.name}{a.installed ? '' : ' — not installed'}
+                </option>
+              ))}
+            </select>
+          </div>
+          <textarea
+            className="modal-input ai-prompt"
+            placeholder="Ask about the selected file(s)…"
+            value={prompt}
+            onChange={e => setPrompt(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void ask(); }}
+          />
+          <div className="tool-modes">
+            {QUICK.map(q => (
+              <button key={q} className="btn btn-ghost tool-mode" disabled={busy}
+                onClick={() => void ask(q)}>{q}</button>
+            ))}
+          </div>
+          {busy && <div className="modal-text">Asking {installed.find(a => a.id === agent)?.name ?? agent}… (can take a minute)</div>}
+          {answer && <div className="ocr-text">{answer}</div>}
+        </>
+      )}
+      <div className="modal-actions">
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+        {answer && (
+          <button className="btn btn-ghost"
+            onClick={() => void navigator.clipboard.writeText(answer)}>Copy</button>
+        )}
+        <button className="btn btn-primary" disabled={busy || !prompt.trim() || installed.length === 0}
+          onClick={() => void ask()}>
+          {busy ? 'Asking…' : 'Ask ⌘↵'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Chained workflow ────────────────────────────────────────
+
+interface WfStep { id: string; label: string; forExts: 'pdf' | 'img' | 'any' }
+
+const WF_STEPS: WfStep[] = [
+  { id: 'ocr', label: 'Make searchable PDF (OCR)', forExts: 'pdf' },
+  { id: 'pdfCompress', label: 'Compress PDF (balanced)', forExts: 'pdf' },
+  { id: 'toPdf', label: 'Convert to PDF', forExts: 'any' },
+  { id: 'toJpg', label: 'Convert to JPG', forExts: 'img' },
+  { id: 'toPng', label: 'Convert to PNG', forExts: 'img' },
+  { id: 'stripMeta', label: 'Strip image metadata', forExts: 'img' },
+  { id: 'sanitize', label: 'Sanitize copy (strip all metadata)', forExts: 'any' },
+  { id: 'zip', label: 'Add to ZIP', forExts: 'any' },
+];
+
+function WorkflowModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const { runWorkflow, entries } = useAppStore();
+  const exts = paths.map(p => entries.find(e => e.path === p)?.ext ?? p.split('.').pop() ?? '');
+  const allPdf = exts.length > 0 && exts.every(e => e === 'pdf');
+  const IMG = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff', 'tif', 'heic', 'heif', 'webp', 'avif']);
+  const allImg = exts.length > 0 && exts.every(e => IMG.has(e));
+
+  const applicable = WF_STEPS.filter(s =>
+    s.forExts === 'any' || (s.forExts === 'pdf' && allPdf) || (s.forExts === 'img' && allImg));
+
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [status, setStatus] = useState<Record<string, 'run' | 'ok' | 'err'>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [running, setRunning] = useState(false);
+  const [done, setDone] = useState(false);
+
+  const run = async () => {
+    setRunning(true);
+    setDone(false);
+    await runWorkflow(paths, [...picked], (step, st, detail) => {
+      setStatus(s => ({ ...s, [step]: st }));
+      if (st === 'err' && detail) setErrors(e => ({ ...e, [step]: detail }));
+    });
+    setRunning(false);
+    setDone(true);
+  };
+
+  return (
+    <Modal title={`Workflow — ${paths.length} file${paths.length !== 1 ? 's' : ''}`} onClose={onClose}>
+      <div className="modal-text">
+        Each step runs on the selected files and writes a new output next to
+        them — originals untouched.
+      </div>
+      <div className="wf-steps">
+        {applicable.map(s => (
+          <label key={s.id} className="dupe-row">
+            <input type="checkbox" disabled={running}
+              checked={picked.has(s.id)}
+              onChange={() => {
+                const n = new Set(picked);
+                n.has(s.id) ? n.delete(s.id) : n.add(s.id);
+                setPicked(n);
+              }} />
+            <span className="meta-val">{s.label}</span>
+            {status[s.id] === 'run' && <span className="tool-hint">running…</span>}
+            {status[s.id] === 'ok' && <span className="wf-ok">done</span>}
+            {status[s.id] === 'err' && <span className="wf-err" title={errors[s.id]}>failed</span>}
+          </label>
+        ))}
+      </div>
+      <div className="modal-actions">
+        <button className="btn btn-ghost" onClick={onClose}>{done ? 'Close' : 'Cancel'}</button>
+        <button className="btn btn-primary" disabled={running || picked.size === 0}
+          onClick={() => void run()}>
+          {running ? 'Running…' : `Run ${picked.size || ''} step${picked.size === 1 ? '' : 's'}`.trim()}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 // ── Convert to PDF confirm ──────────────────────────────────
 
 function ToPdfModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
@@ -1169,5 +1329,7 @@ export function ToolModals() {
     case 'ocrText': return <OcrTextModal path={toolModal.path} text={toolModal.text} onClose={closeToolModal} />;
     case 'media': return <MediaModal path={toolModal.path} onClose={closeToolModal} />;
     case 'meta': return <MetaModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'ai': return <AiModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'workflow': return <WorkflowModal paths={toolModal.paths} onClose={closeToolModal} />;
   }
 }

@@ -2508,3 +2508,9 @@ input {
   flex: 1; word-break: break-all; user-select: text;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
 }
+
+/* ── AI + workflow ──────────────────────────────────────── */
+.ai-prompt { width: 100%; min-height: 72px; resize: vertical; font-family: inherit; }
+.wf-steps { margin: 8px 0; }
+.wf-ok { color: #4ade80; font-size: 11px; margin-left: auto; }
+.wf-err { color: var(--danger, #f87171); font-size: 11px; margin-left: auto; }

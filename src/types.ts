@@ -249,6 +249,12 @@ export interface DiffLine {
   text: string;
 }
 
+export interface AiAgent {
+  id: string;
+  name: string;
+  installed: boolean;
+}
+
 export interface MetaGroup {
   group: string;
   items: [string, string][];
@@ -310,4 +316,6 @@ export type ToolModal =
   | { kind: 'toPdf'; paths: string[] }
   | { kind: 'ocrText'; path: string; text: string }
   | { kind: 'media'; path: string }
-  | { kind: 'meta'; path: string };
+  | { kind: 'meta'; path: string }
+  | { kind: 'ai'; paths: string[] }
+  | { kind: 'workflow'; paths: string[] };

@@ -3,6 +3,8 @@ import type { CompressResult, DuplicateGroup, RenameResult, ToolModal } from '..
 import type { SliceCreator } from '../types';
 import { archiveSplit } from '../../utils';
 
+const dirname = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
+
 /** Guards against a stale folder-sizes result landing on a newer directory. */
 let sizesSeq = 0;
 
@@ -52,6 +54,12 @@ export interface ToolsSlice {
 
   sanitizeFile: (path: string) => Promise<boolean>;
   shareFiles: (paths: string[], service: string) => Promise<void>;
+
+  aiAgents: { id: string; name: string; installed: boolean }[] | null;
+  ensureAiAgents: () => Promise<void>;
+  askAi: (paths: string[], prompt: string, agent: string) => Promise<string | null>;
+  runWorkflow: (paths: string[], steps: string[],
+    onStep?: (step: string, status: 'run' | 'ok' | 'err', detail?: string) => void) => Promise<boolean>;
   pdfToImages: (path: string, format: string) => Promise<void>;
   imagesToPdf: (paths: string[]) => Promise<void>;
   imageConvert: (paths: string[], format: string, quality?: number, maxDim?: number) => Promise<void>;
@@ -323,6 +331,79 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
       } catch (e) {
         get().addToast(`Share failed: ${String(e)}`, 'error');
       }
+    },
+
+    aiAgents: null,
+    ensureAiAgents: async () => {
+      if (get().aiAgents !== null) return;
+      try {
+        set({ aiAgents: await invoke('ai_agents') });
+      } catch {
+        set({ aiAgents: [] });
+      }
+    },
+
+    askAi: async (paths, prompt, agent) => {
+      try {
+        const text: string = await invoke('ai_ask', { paths, prompt, agent });
+        return text;
+      } catch (e) {
+        get().addToast(String(e), 'error');
+        return null;
+      }
+    },
+
+    /** Run a chain of tool steps; each step consumes the file set and
+     *  produces new outputs (later steps see the *original* selection —
+     *  chains are fans, not pipes, since e.g. sanitize+to-pdf on the same
+     *  source is the common case). */
+    runWorkflow: async (paths, steps, onStep) => {
+      let ok = true;
+      for (const step of steps) {
+        onStep?.(step, 'run');
+        try {
+          switch (step) {
+            case 'ocr':
+              for (const p of paths) await invoke('ocr_searchable_pdf', { path: p });
+              break;
+            case 'toPdf': {
+              const rs: { output: string | null; error: string | null }[] =
+                await invoke('convert_to_pdf', { paths });
+              if (rs.every(r => r.error)) throw new Error(rs[0]?.error ?? 'conversion failed');
+              break;
+            }
+            case 'sanitize':
+              for (const p of paths) await invoke('sanitize_file', { path: p });
+              break;
+            case 'pdfCompress':
+              for (const p of paths) await invoke('pdf_compress', { path: p, dpi: 120, quality: 0.6, targetKb: null });
+              break;
+            case 'stripMeta':
+              for (const p of paths) await invoke('image_strip_metadata', { path: p });
+              break;
+            case 'toJpg':
+              for (const p of paths) await invoke('image_convert', { path: p, format: 'jpg', quality: 85, maxDim: null });
+              break;
+            case 'toPng':
+              for (const p of paths) await invoke('image_convert', { path: p, format: 'png', quality: null, maxDim: null });
+              break;
+            case 'zip': {
+              const dir = dirname(paths[0]);
+              await invoke('compress_items', { paths, destDir: dir, level: 6, password: null });
+              break;
+            }
+            default:
+              throw new Error(`unknown step "${step}"`);
+          }
+          onStep?.(step, 'ok');
+        } catch (e) {
+          onStep?.(step, 'err', String(e));
+          ok = false;
+        }
+      }
+      await get().refresh();
+      get().addToast(ok ? 'Workflow complete' : 'Workflow finished with errors', ok ? 'success' : 'error');
+      return ok;
     },
 
     pdfToImages: async (path, format) => {

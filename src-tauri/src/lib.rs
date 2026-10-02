@@ -1,3 +1,4 @@
+mod ai;
 mod archive;
 mod commands;
 mod docs;
@@ -119,6 +120,9 @@ pub fn run() {
             meta::file_metadata,
             meta::sanitize_file,
             meta::share_files,
+            // AI assistant (agent CLIs)
+            ai::ai_agents,
+            ai::ai_ask,
             // Preview panel
             preview::read_text_preview,
             // Editing

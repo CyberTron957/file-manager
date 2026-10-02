@@ -15,7 +15,7 @@ export function ContextMenu() {
     agentProfiles, launchAgent, profileInstalled,
     openToolModal, pdfMerge, pdfRotate, pdfToImages, imagesToPdf, openDupes,
     ocrExtract, ocrSearchable, removeBackground, ensureMediaTools,
-    sanitizeFile, shareFiles,
+    sanitizeFile, shareFiles, ensureAiAgents,
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -413,6 +413,27 @@ export function ContextMenu() {
               </span>
               Share via AirDrop
             </div>
+          )}
+
+          {files.length > 0 && (
+            <>
+              <div className="ctx-separator" />
+              <div className="ctx-item" onClick={action(() => {
+                void ensureAiAgents();
+                openToolModal({ kind: 'ai', paths: files.map(e => e.path) });
+              })}>
+                <span className="ctx-item-icon">
+                  <Icon d="M12 2l1.5 4.5L18 8l-4.5 1.5L12 14l-1.5-4.5L6 8l4.5-1.5L12 2zm6 10l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6zM6 14l.7 2.1 2.1.7-2.1.7L6 19.6l-.7-2.1-2.1-.7 2.1-.7L6 14z" />
+                </span>
+                Ask AI…
+              </div>
+              <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'workflow', paths: files.map(e => e.path) }))}>
+                <span className="ctx-item-icon">
+                  <Icon d="M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm13 0v3h3v2h-3v3h-2v-3h-3v-2h3v-3h2z" />
+                </span>
+                Workflow…
+              </div>
+            </>
           )}
         </>
       ) : (
