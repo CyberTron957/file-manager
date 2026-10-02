@@ -271,15 +271,23 @@ export function ContextMenu() {
               )}
 
               {files.length === 1 && MEDIA_EXTS.has(files[0].ext) && (
-                <div className="ctx-item" onClick={action(() => {
-                  void ensureMediaTools();
-                  openToolModal({ kind: 'media', path: files[0].path });
-                })}>
-                  <span className="ctx-item-icon">
-                    <Icon d="M8 5v14l11-7L8 5zM19 5h2v14h-2V5z" />
-                  </span>
-                  Media Tools…
-                </div>
+                <>
+                  <div className="ctx-item" onClick={action(() => {
+                    void ensureMediaTools();
+                    openToolModal({ kind: 'media', path: files[0].path });
+                  })}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M8 5v14l11-7L8 5zM19 5h2v14h-2V5z" />
+                    </span>
+                    Media Tools…
+                  </div>
+                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'transcribe', path: files[0].path }))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M12 14a3 3 0 003-3V5a3 3 0 00-6 0v6a3 3 0 003 3zm5-3a5 5 0 01-10 0H5a7 7 0 006 6.92V21h2v-3.08A7 7 0 0019 11h-2z" />
+                    </span>
+                    Transcribe Speech…
+                  </div>
+                </>
               )}
 
               {convertible.length > 0 && convertible.length === files.length && !allPdfs && (

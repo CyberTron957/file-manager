@@ -610,6 +610,60 @@ function OcrTextModal({ path, text, onClose }: { path: string; text: string; onC
   );
 }
 
+// ── Speech transcription ────────────────────────────────────
+
+function TranscribeModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const { addToast, refresh } = useAppStore();
+  const [busy, setBusy] = useState(true);
+  const [text, setText] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    invoke<string>('transcribe_file', { path, save: false })
+      .then(t => { if (live) setText(t); })
+      .catch(e => { if (live) setErr(String(e)); })
+      .finally(() => { if (live) setBusy(false); });
+    return () => { live = false; };
+  }, [path]);
+
+  const saveTxt = async () => {
+    if (!text) return;
+    const out = path.replace(/\.[^.]+$/, '') + ' transcript.txt';
+    try {
+      await invoke('write_text_file', { path: out, content: text, expectedModified: null });
+      void invoke('journal_record', { op: { kind: 'create', items: [[out, false]] } }).catch(() => {});
+      await refresh();
+      addToast(`Saved "${basename(out)}"`, 'success');
+      onClose();
+    } catch (e) {
+      addToast(`Save failed: ${String(e)}`, 'error');
+    }
+  };
+
+  return (
+    <Modal title={`Transcribe — ${basename(path)}`} onClose={onClose} wide>
+      {busy && <div className="modal-text">Transcribing on-device… (first run may need Speech permission)</div>}
+      {err && <div className="modal-text hash-miss">{err}</div>}
+      {text !== null && !busy && (
+        <div className="ocr-text">{text.trim() || '— no speech detected —'}</div>
+      )}
+      <div className="modal-actions">
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+        {text !== null && (
+          <>
+            <button className="btn btn-ghost"
+              onClick={() => { void navigator.clipboard.writeText(text); addToast('Copied', 'success'); }}>
+              Copy
+            </button>
+            <button className="btn btn-primary" onClick={() => void saveTxt()}>Save .txt</button>
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 // ── Media tools (ffmpeg) ────────────────────────────────────
 
 type MediaTab = 'info' | 'convert' | 'compress' | 'trim' | 'audio' | 'gif' | 'frame';
@@ -1396,5 +1450,6 @@ export function ToolModals() {
     case 'ai': return <AiModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'workflow': return <WorkflowModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'find': return <FindModal dir={toolModal.dir} onClose={closeToolModal} />;
+    case 'transcribe': return <TranscribeModal path={toolModal.path} onClose={closeToolModal} />;
   }
 }

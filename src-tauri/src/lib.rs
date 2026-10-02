@@ -12,6 +12,7 @@ mod models;
 mod pdf;
 mod rename;
 mod security;
+mod speech;
 mod terminal;
 mod thumbs;
 mod transfer;
@@ -127,6 +128,8 @@ pub fn run() {
             // QuickLook + Spotlight
             thumbs::ql_thumbnail,
             thumbs::content_search,
+            // Speech transcription
+            speech::transcribe_file,
             // Preview panel
             preview::read_text_preview,
             // Editing
