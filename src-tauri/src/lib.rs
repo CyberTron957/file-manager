@@ -6,6 +6,7 @@ mod git;
 mod images;
 mod journal;
 mod media;
+mod meta;
 mod models;
 mod pdf;
 mod rename;
@@ -114,6 +115,10 @@ pub fn run() {
             media::media_extract_audio,
             media::video_to_gif,
             media::video_extract_frames,
+            // Metadata & sharing
+            meta::file_metadata,
+            meta::sanitize_file,
+            meta::share_files,
             // Preview panel
             preview::read_text_preview,
             // Editing

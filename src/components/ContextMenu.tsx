@@ -15,6 +15,7 @@ export function ContextMenu() {
     agentProfiles, launchAgent, profileInstalled,
     openToolModal, pdfMerge, pdfRotate, pdfToImages, imagesToPdf, openDupes,
     ocrExtract, ocrSearchable, removeBackground, ensureMediaTools,
+    sanitizeFile, shareFiles,
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -384,6 +385,35 @@ export function ContextMenu() {
             Properties
             <span className="ctx-shortcut">⌘I</span>
           </div>
+
+          <div className="ctx-separator" />
+
+          {files.length === 1 && (
+            <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'meta', path: files[0].path }))}>
+              <span className="ctx-item-icon">
+                <Icon d="M4 4h16v4H4V4zm0 6h16v2H4v-2zm0 4h16v2H4v-2zm0 4h10v2H4v-2z" />
+              </span>
+              Inspect Metadata…
+            </div>
+          )}
+
+          {files.length === 1 && (
+            <div className="ctx-item" onClick={action(() => void sanitizeFile(files[0].path))}>
+              <span className="ctx-item-icon">
+                <Icon d="M12 2l8 4v6c0 5-3.5 9.4-8 10-4.5-.6-8-5-8-10V6l8-4zm-1 13.6l5-5-1.4-1.4-3.6 3.6-1.6-1.6-1.4 1.4 3 3z" />
+              </span>
+              Sanitized Copy
+            </div>
+          )}
+
+          {files.length > 0 && (
+            <div className="ctx-item" onClick={action(() => void shareFiles(files.map(e => e.path), 'airdrop'))}>
+              <span className="ctx-item-icon">
+                <Icon d="M12 2a10 10 0 100 20 10 10 0 000-20zm4.6 14.4L12 12l4.6-4.4a8 8 0 010 8.8zM7.4 7.6L12 12l-4.6 4.4a8 8 0 010-8.8z" />
+              </span>
+              Share via AirDrop
+            </div>
+          )}
         </>
       ) : (
         /* ── Background context menu ── */

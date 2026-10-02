@@ -249,6 +249,11 @@ export interface DiffLine {
   text: string;
 }
 
+export interface MetaGroup {
+  group: string;
+  items: [string, string][];
+}
+
 export interface MediaInfo {
   duration_secs: number;
   size: number;
@@ -304,4 +309,5 @@ export type ToolModal =
   | { kind: 'compare'; paths: [string, string] }
   | { kind: 'toPdf'; paths: string[] }
   | { kind: 'ocrText'; path: string; text: string }
-  | { kind: 'media'; path: string };
+  | { kind: 'media'; path: string }
+  | { kind: 'meta'; path: string };

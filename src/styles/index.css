@@ -2495,3 +2495,16 @@ input {
   background: var(--bg-raised); border: 1px solid var(--border); border-radius: 6px;
   color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+
+/* ── Metadata inspector ─────────────────────────────────── */
+.meta-group { margin-bottom: 10px; }
+.meta-group-title {
+  font-size: 11px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.4px; color: var(--text-muted); margin-bottom: 4px;
+}
+.meta-row { display: flex; gap: 10px; padding: 2px 0; font-size: 12px; }
+.meta-key { width: 130px; flex-shrink: 0; color: var(--text-muted); }
+.meta-val {
+  flex: 1; word-break: break-all; user-select: text;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+}

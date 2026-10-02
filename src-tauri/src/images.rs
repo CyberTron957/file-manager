@@ -65,7 +65,7 @@ fn convert_one(
 // ── Metadata stripping via ImageIO (macOS) ─────────────────
 
 #[cfg(target_os = "macos")]
-fn strip_in_place(src: &Path, dest: &Path) -> Result<(), String> {
+pub(crate) fn strip_in_place(src: &Path, dest: &Path) -> Result<(), String> {
     use objc2::rc::autoreleasepool;
     use objc2_core_foundation::CFURL;
     use objc2_foundation::{NSString, NSURL};

@@ -49,6 +49,9 @@ export interface ToolsSlice {
   mediaExtractAudio: (path: string, format: string) => Promise<boolean>;
   videoToGif: (path: string, fps: number, width: number) => Promise<boolean>;
   videoExtractFrames: (path: string, at: number, every: number) => Promise<boolean>;
+
+  sanitizeFile: (path: string) => Promise<boolean>;
+  shareFiles: (paths: string[], service: string) => Promise<void>;
   pdfToImages: (path: string, format: string) => Promise<void>;
   imagesToPdf: (paths: string[]) => Promise<void>;
   imageConvert: (paths: string[], format: string, quality?: number, maxDim?: number) => Promise<void>;
@@ -74,9 +77,7 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
   ): Promise<boolean> => {
     try {
       const out: string | string[] = await invoke(cmd, args);
-      const outs = (Array.isArray(out) ? out : [out]).filter(
-        p => get().entries.some(e => e.path === p) || true,
-      );
+      const outs = Array.isArray(out) ? out : [out];
       await journalCreated(outs, `${verb} "${String(args.path).split('/').pop()}"`);
       return true;
     } catch (e) {
@@ -302,6 +303,27 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
       runMedia('video_to_gif', { path, fps, width }, 'Created GIF'),
     videoExtractFrames: (path, at, every) =>
       runMedia('video_extract_frames', { path, atSecs: at, everySecs: every }, 'Extracted frame'),
+
+    sanitizeFile: async (path) => {
+      try {
+        const out: string = await invoke('sanitize_file', { path });
+        await journalCreated([out], `Sanitized "${path.split('/').pop()}"`);
+        return true;
+      } catch (e) {
+        get().addToast(`Sanitize failed: ${String(e)}`, 'error');
+        return false;
+      }
+    },
+
+    shareFiles: async (paths, service) => {
+      try {
+        await invoke('share_files', { paths, service });
+        const label = { airdrop: 'AirDrop', mail: 'Mail', messages: 'Messages', readinglist: 'Reading List' }[service] ?? service;
+        get().addToast(`Shared via ${label}`, 'success');
+      } catch (e) {
+        get().addToast(`Share failed: ${String(e)}`, 'error');
+      }
+    },
 
     pdfToImages: async (path, format) => {
       try {

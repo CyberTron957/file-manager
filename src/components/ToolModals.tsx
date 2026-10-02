@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { formatSize } from '../utils';
-import type { ArchiveAnalysis, DocDiff, HashEntry, MediaInfo, RenamePreviewItem, RenameRule } from '../types';
+import type { ArchiveAnalysis, DocDiff, HashEntry, MediaInfo, MetaGroup, RenamePreviewItem, RenameRule } from '../types';
 
 const basename = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
 const dirname = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
@@ -785,6 +785,48 @@ function MediaModal({ path, onClose }: { path: string; onClose: () => void }) {
   );
 }
 
+// ── Metadata inspector ──────────────────────────────────────
+
+function MetaModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const { sanitizeFile } = useAppStore();
+  const [groups, setGroups] = useState<MetaGroup[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let dead = false;
+    invoke<MetaGroup[]>('file_metadata', { path })
+      .then(g => { if (!dead) setGroups(g); })
+      .catch(e => { if (!dead) setErr(String(e)); });
+    return () => { dead = true; };
+  }, [path]);
+
+  return (
+    <Modal title={`Metadata — ${basename(path)}`} onClose={onClose} wide>
+      {err && <div className="modal-text hash-miss">{err}</div>}
+      {!groups && !err && <div className="modal-text">Reading metadata…</div>}
+      {groups?.map(g => (
+        <div key={g.group} className="meta-group">
+          <div className="meta-group-title">{g.group}</div>
+          {g.items.length === 0 && <div className="tool-hint">—</div>}
+          {g.items.map(([k, v]) => (
+            <div key={k} className="meta-row">
+              <span className="meta-key">{k}</span>
+              <span className="meta-val" title={v}>{v}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+      <div className="modal-actions">
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+        <button className="btn btn-primary"
+          onClick={() => { void sanitizeFile(path).then(ok => { if (ok) onClose(); }); }}>
+          Clean copy (strip metadata)
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 // ── Convert to PDF confirm ──────────────────────────────────
 
 function ToPdfModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
@@ -1126,5 +1168,6 @@ export function ToolModals() {
     case 'toPdf': return <ToPdfModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'ocrText': return <OcrTextModal path={toolModal.path} text={toolModal.text} onClose={closeToolModal} />;
     case 'media': return <MediaModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'meta': return <MetaModal path={toolModal.path} onClose={closeToolModal} />;
   }
 }
