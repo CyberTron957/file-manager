@@ -987,6 +987,70 @@ function WorkflowModal({ paths, onClose }: { paths: string[]; onClose: () => voi
   );
 }
 
+// ── Content search (Spotlight) ──────────────────────────────
+
+function FindModal({ dir, onClose }: { dir: string; onClose: () => void }) {
+  const { navigate } = useAppStore();
+  const [q, setQ] = useState('');
+  const [results, setResults] = useState<string[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const run = async () => {
+    const query = q.trim();
+    if (!query) return;
+    setSearching(true);
+    setErr(null);
+    try {
+      const r: string[] = await invoke('content_search', { dir, query });
+      setResults(r);
+    } catch (e) {
+      setErr(String(e));
+      setResults(null);
+    }
+    setSearching(false);
+  };
+
+  const open = (p: string) => {
+    const parent = dirname(p);
+    void navigate(parent).then(() => {
+      useAppStore.setState({ selected: new Set([p]), cursorPath: p, anchorPath: p });
+    });
+    onClose();
+  };
+
+  return (
+    <Modal title={`Search contents — ${basename(dir) || dir}`} onClose={onClose} wide>
+      <div className="tool-fields">
+        <input className="modal-input" placeholder="Search file contents via Spotlight…"
+          value={q} autoFocus spellCheck={false}
+          onChange={e => setQ(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter') void run(); }}
+          style={{ flex: 1 }} />
+        <button className="btn btn-primary" disabled={searching || !q.trim()} onClick={() => void run()}>
+          {searching ? 'Searching…' : 'Search'}
+        </button>
+      </div>
+      {err && <div className="modal-text hash-miss">{err}</div>}
+      {results && (
+        <div className="find-results">
+          {results.length === 0 && <div className="tool-hint">No matches</div>}
+          {results.map(p => (
+            <div key={p} className="find-row" onClick={() => open(p)}
+              title={p}>
+              <span className="find-name">{basename(p)}</span>
+              <span className="find-dir">{dirname(p).replace(dir, '…')}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="modal-actions">
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+      </div>
+    </Modal>
+  );
+}
+
 // ── Convert to PDF confirm ──────────────────────────────────
 
 function ToPdfModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
@@ -1331,5 +1395,6 @@ export function ToolModals() {
     case 'meta': return <MetaModal path={toolModal.path} onClose={closeToolModal} />;
     case 'ai': return <AiModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'workflow': return <WorkflowModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'find': return <FindModal dir={toolModal.dir} onClose={closeToolModal} />;
   }
 }

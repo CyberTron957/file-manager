@@ -2514,3 +2514,17 @@ input {
 .wf-steps { margin: 8px 0; }
 .wf-ok { color: #4ade80; font-size: 11px; margin-left: auto; }
 .wf-err { color: var(--danger, #f87171); font-size: 11px; margin-left: auto; }
+
+/* ── QL thumbs + find results ───────────────────────────── */
+.ql-thumb { border-radius: 6px; object-fit: contain; background: transparent; }
+.find-results { max-height: 50vh; overflow-y: auto; margin-top: 8px; }
+.find-row {
+  display: flex; gap: 10px; padding: 5px 8px; border-radius: 5px;
+  cursor: default; align-items: baseline;
+}
+.find-row:hover { background: var(--bg-raised); }
+.find-name { font-size: 12px; }
+.find-dir {
+  font-size: 11px; color: var(--text-muted); flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+}

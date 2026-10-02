@@ -13,6 +13,7 @@ mod pdf;
 mod rename;
 mod security;
 mod terminal;
+mod thumbs;
 mod transfer;
 mod util;
 mod vision;
@@ -123,6 +124,9 @@ pub fn run() {
             // AI assistant (agent CLIs)
             ai::ai_agents,
             ai::ai_ask,
+            // QuickLook + Spotlight
+            thumbs::ql_thumbnail,
+            thumbs::content_search,
             // Preview panel
             preview::read_text_preview,
             // Editing
