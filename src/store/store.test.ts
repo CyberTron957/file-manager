@@ -478,7 +478,8 @@ describe('clipboard', () => {
     expect(st().clipboard).toBeNull();
 
     await st().paste();
-    expect(invoke).not.toHaveBeenCalled();
+    // paste() may consult the shared backend clipboard, but must not transfer.
+    expect(invoke).not.toHaveBeenCalledWith('start_transfer', expect.anything());
   });
 });
 

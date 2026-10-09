@@ -11,7 +11,8 @@ export interface TabsSlice {
   tabs: TabInfo[];
   activeTabId: string;
 
-  initTabs: (home: string) => Promise<void>;
+  /** `startDir` (from `?dir=` on a spawned window) skips session restore. */
+  initTabs: (home: string, startDir?: string) => Promise<void>;
   newTab: (path?: string) => Promise<void>;
   duplicateTab: () => Promise<void>;
   closeTab: (id: string) => Promise<void>;
@@ -60,9 +61,9 @@ export const createTabsSlice: SliceCreator<TabsSlice> = (set, get) => ({
   tabs: [],
   activeTabId: '',
 
-  initTabs: async (home) => {
-    const saved = loadTabs();
-    const tabs: TabInfo[] = (saved?.paths ?? [home]).map(path => ({
+  initTabs: async (home, startDir) => {
+    const saved = startDir ? null : loadTabs();
+    const tabs: TabInfo[] = (saved?.paths ?? [startDir ?? home]).map(path => ({
       id: nextId(),
       path,
       history: [path],

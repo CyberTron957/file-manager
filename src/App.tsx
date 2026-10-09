@@ -166,8 +166,10 @@ export default function App() {
     async function boot() {
       await loadQuickLocations();
       const home: string = await invoke('get_home_dir');
+      // Spawned windows carry their start dir in ?dir= and skip restore.
+      const startDir = new URLSearchParams(window.location.search).get('dir') ?? undefined;
       // Restores persisted tabs (or opens one at home) and navigates.
-      await initTabs(home);
+      await initTabs(home, startDir);
     }
     boot();
     initTransfers();
@@ -261,6 +263,12 @@ export default function App() {
       if (e.metaKey && !e.shiftKey && !e.altKey && (e.code === 'KeyT' || e.key === 't')) {
         e.preventDefault();
         void useAppStore.getState().newTab();
+        return;
+      }
+      // ⌘N → new window at the current directory.
+      if (e.metaKey && !e.shiftKey && !e.altKey && (e.code === 'KeyN' || e.key === 'n')) {
+        e.preventDefault();
+        void invoke('open_new_window', { path: useAppStore.getState().currentPath }).catch(() => {});
         return;
       }
       if (e.metaKey && !e.shiftKey && !e.altKey && (e.code === 'KeyW' || e.key === 'w')) {

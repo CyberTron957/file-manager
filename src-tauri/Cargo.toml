@@ -50,6 +50,8 @@ objc2-core-video = "0.3.2"
 base64 = "0.22"
 objc2-speech = "0.3.2"
 block2 = "0.6"
+urlencoding = "2"
+dirs = "6"
 
 [dev-dependencies]
 tempfile = "3"

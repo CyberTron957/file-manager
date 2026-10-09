@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { isArchiveName, archiveSplit } from '../utils';
 import type { GroupBy, SortCol } from '../types';
@@ -143,6 +144,16 @@ export function ContextMenu() {
                 <Icon d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
               </span>
               Open in New Tab
+            </div>
+          )}
+
+          {/* Real dirs only — archive internals can't anchor a window. */}
+          {targetIsDir && !insideArchive && archiveSplit(targetPath) === null && (
+            <div className="ctx-item" onClick={action(() => void invoke('open_new_window', { path: targetPath }))}>
+              <span className="ctx-item-icon">
+                <Icon d="M19 19H5V5h7V3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z" />
+              </span>
+              Open in New Window
             </div>
           )}
 

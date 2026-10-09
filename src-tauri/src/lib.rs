@@ -19,6 +19,7 @@ mod transfer;
 mod util;
 mod vision;
 mod watch;
+mod window;
 
 use commands::{edit, fs as fs_cmd, locations, preview, system};
 use journal::Journal;
@@ -32,6 +33,7 @@ pub fn run() {
         .manage(TransferManager::default())
         .manage(Journal::default())
         .manage(WatchState::default())
+        .manage(window::SharedClipboard::default())
         .invoke_handler(tauri::generate_handler![
             // Listing and metadata
             fs_cmd::list_directory,
@@ -142,10 +144,33 @@ pub fn run() {
             system::open_file,
             system::open_in_terminal,
             system::open_external,
+            // Windows & shared clipboard
+            window::open_new_window,
+            window::clipboard_set,
+            window::clipboard_get,
             // Native drag & drop
             system::start_file_drag,
             system::current_modifiers,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| match event {
+            // Dock click with no windows → open one (Finder behaviour).
+            tauri::RunEvent::Reopen { has_visible_windows, .. } => {
+                if !has_visible_windows {
+                    let _ = window::spawn_window(app, Some(&window::home_dir().to_string_lossy()));
+                }
+            }
+            // "Open With → Files" on a folder (or any file — open its parent).
+            tauri::RunEvent::Opened { urls } => {
+                for url in urls {
+                    let Ok(p) = url.to_file_path() else { continue };
+                    let dir = if p.is_dir() { p } else {
+                        p.parent().map(|x| x.to_path_buf()).unwrap_or(p)
+                    };
+                    let _ = window::spawn_window(app, Some(&dir.to_string_lossy()));
+                }
+            }
+            _ => {}
+        });
 }
