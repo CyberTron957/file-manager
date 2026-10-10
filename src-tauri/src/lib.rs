@@ -1,6 +1,8 @@
 mod ai;
 mod archive;
 mod commands;
+#[cfg(debug_assertions)]
+mod debug;
 mod docs;
 mod dupes;
 mod git;
@@ -34,6 +36,13 @@ pub fn run() {
         .manage(Journal::default())
         .manage(WatchState::default())
         .manage(window::SharedClipboard::default())
+        .setup(|_app| {
+            // Debug builds only: file-driven eval/snapshot loop for UI
+            // automation (see debug.rs). Never compiled into release.
+            #[cfg(debug_assertions)]
+            debug::start_poller(_app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             // Listing and metadata
             fs_cmd::list_directory,
@@ -148,6 +157,11 @@ pub fn run() {
             window::open_new_window,
             window::clipboard_set,
             window::clipboard_get,
+            // Dev tools (debug builds only)
+            #[cfg(debug_assertions)]
+            debug::debug_snapshot,
+            #[cfg(debug_assertions)]
+            debug::debug_eval,
             // Native drag & drop
             system::start_file_drag,
             system::current_modifiers,

@@ -1093,7 +1093,7 @@ function FindModal({ dir, onClose }: { dir: string; onClose: () => void }) {
             <div key={p} className="find-row" onClick={() => open(p)}
               title={p}>
               <span className="find-name">{basename(p)}</span>
-              <span className="find-dir">{dirname(p).replace(dir, '…')}</span>
+              <span className="find-dir">{dirname(p) === dir ? '' : dirname(p).replace(dir, '…')}</span>
             </div>
           ))}
         </div>

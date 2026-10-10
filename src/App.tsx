@@ -163,6 +163,9 @@ export default function App() {
 
   // Boot
   useEffect(() => {
+    // Dev-driver hook — lets external tooling steer the app (navigation,
+    // view mode, modals) without accessibility permissions.
+    if (import.meta.env.DEV) (window as any).__appStore = useAppStore;
     async function boot() {
       await loadQuickLocations();
       const home: string = await invoke('get_home_dir');

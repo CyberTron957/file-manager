@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { isArchiveName, archiveSplit } from '../utils';
@@ -20,6 +20,15 @@ export function ContextMenu() {
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
+  const [menuH, setMenuH] = useState(0);
+
+  // Measure once mounted — item count varies a lot per target, so the
+  // clamp below keys off the real height instead of a guess.
+  useLayoutEffect(() => {
+    if (!contextMenu || !menuRef.current) return;
+    const r = menuRef.current.getBoundingClientRect();
+    if (Math.abs(r.height - menuH) > 1) setMenuH(r.height);
+  });
 
   // Close on click outside or Escape
   useEffect(() => {
@@ -65,10 +74,15 @@ export function ContextMenu() {
   const allPdfs = files.length > 0 && pdfs.length === files.length;
   const convertible = files.filter(e => DOC_EXTS.has(e.ext) || IMG_EXTS.has(e.ext));
 
-  // Clamp to viewport
+  // Clamp to viewport — cap height at the viewport minus margins and let
+  // the CSS scroll the overflow (menus on small files can run 600px+).
+  const maxH = window.innerHeight - 16;
+  const effH = Math.min(menuH || maxH, maxH);
   const style: React.CSSProperties = {
-    left: Math.min(x, window.innerWidth - 220),
-    top:  Math.min(y, window.innerHeight - 300),
+    left: Math.max(8, Math.min(x, window.innerWidth - 228)),
+    top:  Math.max(8, Math.min(y, window.innerHeight - effH - 8)),
+    maxHeight: maxH,
+    overflowY: 'auto',
   };
 
   const close = () => setContextMenu(null);

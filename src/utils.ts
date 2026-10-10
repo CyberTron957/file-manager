@@ -179,11 +179,13 @@ const DAY_MS = 86_400_000;
 function dateGroupLabel(modified: number, now: number): string {
   if (!modified) return 'No Date';
   const age = now - modified * 1000;
-    const days = Math.floor(age / DAY_MS);
-  if (days <= 0) return 'Today';
-  if (days === 1) return 'Yesterday';
-  if (days <= 7) return 'Last 7 Days';
-  if (days <= 30) return 'Last 30 Days';
+  const days = Math.floor(age / DAY_MS);
+  if (age >= 0) {
+    if (days <= 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    if (days <= 7) return 'Last 7 Days';
+    if (days <= 30) return 'Last 30 Days';
+  }
   const d = new Date(modified * 1000);
   return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 }
@@ -232,6 +234,7 @@ export function groupEntries(entries: FileEntry[], groupBy: GroupBy): EntryGroup
 
   const now = Date.now();
   const buckets = new Map<string, FileEntry[]>();
+  const bucketMax = new Map<string, number>();
   const order: string[] = [];
 
   const keyOf = (e: FileEntry): string => {
@@ -253,6 +256,9 @@ export function groupEntries(entries: FileEntry[], groupBy: GroupBy): EntryGroup
       order.push(key);
     }
     bucket.push(e);
+    if (groupBy === 'date') {
+      bucketMax.set(key, Math.max(bucketMax.get(key) ?? 0, e.modified));
+    }
   }
 
   const sortKeys = (keys: string[]): string[] => {
@@ -273,8 +279,9 @@ export function groupEntries(entries: FileEntry[], groupBy: GroupBy): EntryGroup
       return keys.sort((a, b) => {
         const ra = rank(a), rb = rank(b);
         if (ra !== rb) return ra - rb;
-        // Month buckets sort newest first.
-        return new Date(b).getTime() - new Date(a).getTime() || collator.compare(a, b);
+        // Month buckets sort newest first — compare real timestamps, since
+        // JavaScriptCore can't parse "December 2024" back into a date.
+        return (bucketMax.get(b) ?? 0) - (bucketMax.get(a) ?? 0) || collator.compare(a, b);
       });
     }
     return keys.sort(collator.compare);
