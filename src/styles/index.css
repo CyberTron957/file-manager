@@ -2105,6 +2105,19 @@ input {
   margin-left: 12px;
   flex-shrink: 0;
 }
+.status-icon-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 12px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.status-icon-size input[type='range'] {
+  width: 96px;
+  accent-color: var(--accent);
+  margin: 0;
+}
 
 /* ── Git status badges ───────────────────────── */
 .git-badge {

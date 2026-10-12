@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { formatSize } from '../utils';
+import { ICON_SIZE_MIN, ICON_SIZE_MAX } from '../store/settings';
 
 /** Selections larger than this aren't worth a recursive size scan. */
 const SIZE_SCAN_LIMIT = 25;
@@ -19,6 +20,9 @@ export function StatusBar() {
   const gitDetached = useAppStore(s => s.gitDetached);
   const gitAhead = useAppStore(s => s.gitAhead);
   const gitBehind = useAppStore(s => s.gitBehind);
+  const viewMode = useAppStore(s => s.viewMode);
+  const iconSize = useAppStore(s => s.iconSize);
+  const setIconSize = useAppStore(s => s.setIconSize);
 
   const [selSize, setSelSize] = useState<number | null>(null);
   const [sizePending, setSizePending] = useState(false);
@@ -117,6 +121,31 @@ export function StatusBar() {
       )}
 
       <span className="status-spacer" />
+      {viewMode === 'icons' && (
+        <span className="status-icon-size" title="Icon size">
+          <svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1" y="1" width="6" height="6" rx="1" />
+            <rect x="9" y="1" width="6" height="6" rx="1" />
+            <rect x="1" y="9" width="6" height="6" rx="1" />
+            <rect x="9" y="9" width="6" height="6" rx="1" />
+          </svg>
+          <input
+            type="range"
+            min={ICON_SIZE_MIN}
+            max={ICON_SIZE_MAX}
+            step={8}
+            value={iconSize}
+            onChange={e => setIconSize(Number(e.target.value))}
+            aria-label="Icon size"
+          />
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1" y="1" width="6" height="6" rx="1" />
+            <rect x="9" y="1" width="6" height="6" rx="1" />
+            <rect x="1" y="9" width="6" height="6" rx="1" />
+            <rect x="9" y="9" width="6" height="6" rx="1" />
+          </svg>
+        </span>
+      )}
       {gitRoot && (
         <span
           className="status-git"

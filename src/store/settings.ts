@@ -14,6 +14,8 @@ export interface PersistedSettings {
   columnWidths: ColumnWidths;
   previewOpen: boolean;
   previewWidth: number;
+  /** Icon-view icon size in CSS px. */
+  iconSize: number;
   /** Preferred terminal id from `list_terminals`, or 'auto'. */
   preferredTerminal: string;
   /** "Open agent here" launchers — name + shell command + terminal. */
@@ -28,6 +30,17 @@ export const DEFAULT_AGENT_PROFILES: AgentProfile[] = [
 ];
 
 export const DEFAULT_COLUMN_WIDTHS: ColumnWidths = { size: 90, modified: 150 };
+
+/** Icon-view icon size bounds and the ⌘+/⌘- keyboard step. */
+export const ICON_SIZE_MIN = 32;
+export const ICON_SIZE_MAX = 256;
+export const DEFAULT_ICON_SIZE = 64;
+export const ICON_SIZE_STEP = 16;
+
+export function clampIconSize(n: number): number {
+  if (!Number.isFinite(n)) return DEFAULT_ICON_SIZE;
+  return Math.round(Math.min(Math.max(n, ICON_SIZE_MIN), ICON_SIZE_MAX));
+}
 
 /**
  * Preview panel bounds. The minimum keeps roughly 40 monospace columns legible;
@@ -53,6 +66,7 @@ export const DEFAULT_SETTINGS: PersistedSettings = {
   columnWidths: DEFAULT_COLUMN_WIDTHS,
   previewOpen: false,
   previewWidth: DEFAULT_PREVIEW_WIDTH,
+  iconSize: DEFAULT_ICON_SIZE,
   preferredTerminal: 'auto',
   agentProfiles: DEFAULT_AGENT_PROFILES,
 };
@@ -93,6 +107,7 @@ export function loadSettings(): PersistedSettings {
       // and a hand-edited value should never escape the bounds.
       previewOpen: parsed.previewOpen === true,
       previewWidth: clampPreviewWidth(parsed.previewWidth ?? DEFAULT_PREVIEW_WIDTH),
+      iconSize: clampIconSize(parsed.iconSize ?? DEFAULT_ICON_SIZE),
       preferredTerminal:
         typeof parsed.preferredTerminal === 'string' ? parsed.preferredTerminal : 'auto',
       agentProfiles: sanitizeProfiles(parsed.agentProfiles),
@@ -114,6 +129,7 @@ export function persistSettings(s: PersistedSettings): void {
     columnWidths: s.columnWidths,
     previewOpen: s.previewOpen,
     previewWidth: s.previewWidth,
+    iconSize: s.iconSize,
     preferredTerminal: s.preferredTerminal,
     agentProfiles: s.agentProfiles,
   };

@@ -138,6 +138,14 @@ export function getFileType(entry: FileEntry): FileTypeClass {
   return EXT_MAP[entry.ext] || 'file';
 }
 
+/**
+ * Icon-view cell geometry from the icon size: cells are icon + label + padding.
+ * At the minimum size (32) this reproduces the original fixed 90×92 cell.
+ */
+export function iconCellGeometry(iconSize: number): { minW: number; h: number } {
+  return { minW: Math.max(90, iconSize + 36), h: iconSize + 60 };
+}
+
 // ── Archives ────────────────────────────────────────────────
 
 /** Extensions the app can navigate into as virtual folders. */

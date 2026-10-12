@@ -2,7 +2,7 @@ import type { GroupBy, SortCol, ViewMode, ColumnWidths } from '../../types';
 import type { SliceCreator } from '../types';
 import {
   loadSettings, persistSettings,
-  DEFAULT_COLUMN_WIDTHS, clampPreviewWidth,
+  DEFAULT_COLUMN_WIDTHS, clampPreviewWidth, clampIconSize,
 } from '../settings';
 
 /** Keeps a resized column usable — narrow enough to shrink, wide enough to read. */
@@ -20,6 +20,7 @@ export interface ViewSlice {
   searchQuery: string;
   previewOpen: boolean;
   previewWidth: number;
+  iconSize: number;
 
   setSortCol: (col: SortCol) => void;
   setViewMode: (mode: ViewMode) => void;
@@ -33,6 +34,7 @@ export interface ViewSlice {
   setPreviewOpen: (open: boolean) => void;
   setPreviewWidth: (width: number) => void;
   commitPreviewWidth: () => void;
+  setIconSize: (size: number) => void;
 }
 
 export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
@@ -49,6 +51,7 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
     searchQuery: '',
     previewOpen: initial.previewOpen,
     previewWidth: initial.previewWidth,
+    iconSize: initial.iconSize,
 
     // Clicking the active column flips direction; a new column starts ascending.
     setSortCol: (col) => {
@@ -115,5 +118,10 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
     setPreviewWidth: (width) => set({ previewWidth: clampPreviewWidth(width) }),
 
     commitPreviewWidth: () => persistSettings(get()),
+
+    setIconSize: (size) => {
+      set({ iconSize: clampIconSize(size) });
+      persistSettings(get());
+    },
   };
 };

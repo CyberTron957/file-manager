@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from './store';
 import { previewTarget, dirtyPaths } from './store/selectors';
 import { useDragResize } from './hooks/useDragResize';
-import { PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH } from './store/settings';
+import { PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH, ICON_SIZE_STEP } from './store/settings';
 import { Sidebar }          from './components/Sidebar';
 import { Toolbar }          from './components/Toolbar';
 import { TabBar }           from './components/TabBar';
@@ -329,6 +329,16 @@ export default function App() {
       if (e.metaKey && e.key === 'ArrowUp')   { e.preventDefault(); goUp(); return; }
       if (e.metaKey && e.key === 'ArrowDown') { e.preventDefault(); openSelected(); return; }
       if ((e.key === 'F5') || (e.metaKey && e.key === 'r')) { e.preventDefault(); refresh({ force: true }); return; }
+
+      // Finder-style icon sizing — icon view only.
+      if (e.metaKey && (e.key === '=' || e.key === '+' || e.key === '-')) {
+        const s = useAppStore.getState();
+        if (s.viewMode === 'icons') {
+          e.preventDefault();
+          s.setIconSize(s.iconSize + (e.key === '-' ? -ICON_SIZE_STEP : ICON_SIZE_STEP));
+        }
+        return;
+      }
 
       // Clipboard
       if (e.metaKey && e.key === 'c') { e.preventDefault(); copySelected(); return; }

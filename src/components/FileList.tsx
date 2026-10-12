@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from '../store';
-import { formatSize, formatDate, sortEntries, getFileType, groupEntries, gitBadge } from '../utils';
+import { formatSize, formatDate, sortEntries, getFileType, groupEntries, gitBadge, iconCellGeometry } from '../utils';
 import type { FileTypeClass } from '../utils';
 import { FileIcon } from './FileIcon';
 import { thumbable, useThumb } from '../thumbs';
@@ -26,11 +26,11 @@ import type { FileEntry, SortCol } from '../types';
 
 // Geometry constants. These must stay in sync with index.css — the
 // virtualizer computes positions arithmetically rather than measuring, so a
-// mismatch would show up as drift while scrolling.
+// mismatch would show up as drift while scrolling. Icon cells are derived
+// from the user's iconSize via iconCellGeometry() and pushed to CSS as
+// --icon-cell-h, so only the fixed values below live here.
 const ROW_H = 30;        // .file-row height / --row-h
 const LIST_ROW_H = 24;   // .list-item height
-const ICON_CELL_H = 92;  // .icon-item height / --icon-cell-h
-const ICON_CELL_MIN_W = 90;
 const ICON_GAP = 4;
 const ICON_PAD = 12;
 
@@ -289,6 +289,7 @@ type VisualRow = { kind: 'header'; label: string; count: number } | { kind: 'row
 
 const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
   const st = useCellState(entry.path);
+  const iconSize = useAppStore(s => s.iconSize);
   return (
     <div
       className={cellClass('icon-item', entry, st, isDropTarget)}
@@ -300,8 +301,8 @@ const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
       title={entry.path}
     >
       {entry.is_dir
-        ? <FileIcon type={getFileType(entry)} size={32} />
-        : <LazyThumb entry={entry} type={getFileType(entry)} size={32} />}
+        ? <FileIcon type={getFileType(entry)} size={iconSize} />
+        : <LazyThumb entry={entry} type={getFileType(entry)} size={iconSize} />}
       {st.renaming ? (
         <RenameInput entry={entry} onCommit={n => h.onRenameCommit(entry, n)} onCancel={h.onRenameCancel} />
       ) : (
@@ -420,10 +421,14 @@ export function FileList() {
 
   // ── Virtualization geometry ────────────────────────────
   const isIcons = viewMode === 'icons';
-  const cellH = isIcons ? ICON_CELL_H : viewMode === 'list' ? LIST_ROW_H : ROW_H;
+  const iconSize = useAppStore(s => s.iconSize);
+  const icon = iconCellGeometry(iconSize);
+  // Icons pitch includes the grid's row gap — the cells are icon.h tall but
+  // each row occupies icon.h + ICON_GAP of scroll space.
+  const cellH = isIcons ? icon.h + ICON_GAP : viewMode === 'list' ? LIST_ROW_H : ROW_H;
   const topPad = isIcons ? ICON_PAD : 0;
   const perRow = isIcons
-    ? Math.max(1, Math.floor((vp.width - ICON_PAD * 2 + ICON_GAP) / (ICON_CELL_MIN_W + ICON_GAP)))
+    ? Math.max(1, Math.floor((vp.width - ICON_PAD * 2 + ICON_GAP) / (icon.minW + ICON_GAP)))
     : 1;
 
   const rowCount = grouped ? visualRows.length : Math.ceil(displayEntries.length / perRow);
@@ -1074,7 +1079,7 @@ export function FileList() {
       <div
         ref={scrollRef}
         className={containerClass}
-        style={colVars}
+        style={{ ...colVars, ['--icon-cell-h' as any]: `${icon.h}px` }}
         tabIndex={0}
         onKeyDown={handleKeyDown}
         onMouseDown={handleContainerMouseDown}

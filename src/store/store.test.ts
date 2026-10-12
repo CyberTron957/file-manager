@@ -743,6 +743,31 @@ describe('preview panel', () => {
   });
 });
 
+describe('icon size', () => {
+  it('defaults to 64 when the persisted value is absent', () => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ viewMode: 'icons' }));
+    expect(loadSettings().iconSize).toBe(64);
+  });
+
+  it('re-clamps a persisted size outside the bounds, and rejects non-numbers', () => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ iconSize: 10 }));
+    expect(loadSettings().iconSize).toBe(32);
+
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ iconSize: 999 }));
+    expect(loadSettings().iconSize).toBe(256);
+
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ iconSize: 'abc' }));
+    expect(loadSettings().iconSize).toBe(64);
+  });
+
+  it('setIconSize clamps to the max and persists', () => {
+    useAppStore.getState().setIconSize(1000);
+
+    expect(useAppStore.getState().iconSize).toBe(256);
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY)!).iconSize).toBe(256);
+  });
+});
+
 describe('clipboard', () => {
   beforeEach(() => {
     useAppStore.setState({

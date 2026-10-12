@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   formatSize, formatDate, joinPath, pathParts, sortEntries, getFileType, uniqueName,
-  isArchiveName, archiveSplit, groupEntries, gitBadge,
+  isArchiveName, archiveSplit, groupEntries, gitBadge, iconCellGeometry,
 } from './utils';
 import type { FileEntry } from './types';
 
@@ -318,5 +318,13 @@ describe('gitBadge', () => {
     expect(gitBadge(undefined)).toBeNull();
     expect(gitBadge('  ')).toBeNull();
     expect(gitBadge('')).toBeNull();
+  });
+});
+
+describe('iconCellGeometry', () => {
+  it('maps icon size to cell dimensions, reproducing the old 32px cell', () => {
+    expect(iconCellGeometry(32)).toEqual({ minW: 90, h: 92 });
+    expect(iconCellGeometry(64)).toEqual({ minW: 100, h: 124 });
+    expect(iconCellGeometry(256)).toEqual({ minW: 292, h: 316 });
   });
 });
