@@ -375,7 +375,9 @@ export function ContextMenu() {
             </>
           )}
 
-          {singleSelected && (
+          {/* Archive members are read-only — rename and trash can't work
+              on virtual paths. */}
+          {singleSelected && !insideArchive && (
             <div className="ctx-item" onClick={action(() => singleSelected && setRenaming(targetPath))}>
               <span className="ctx-item-icon">
                 <Icon d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z" />
@@ -385,13 +387,15 @@ export function ContextMenu() {
             </div>
           )}
 
-          <div className="ctx-item danger" onClick={action(trashSelected)}>
-            <span className="ctx-item-icon">
-              <Icon d="M6 19a2 2 0 002 2h8a2 2 0 002-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" />
-            </span>
-            Move to Trash
-            <span className="ctx-shortcut">⌘⌫</span>
-          </div>
+          {!insideArchive && (
+            <div className="ctx-item danger" onClick={action(trashSelected)}>
+              <span className="ctx-item-icon">
+                <Icon d="M6 19a2 2 0 002 2h8a2 2 0 002-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" />
+              </span>
+              Move to Trash
+              <span className="ctx-shortcut">⌘⌫</span>
+            </div>
+          )}
 
           {!insideArchive && files.length > 0 && files.length === selEntries.length && (
             <div className="ctx-item danger" onClick={action(() => openToolModal({ kind: 'secureDelete', paths: files.map(e => e.path) }))}>
@@ -416,35 +420,37 @@ export function ContextMenu() {
             </div>
           )}
 
-          <div className="ctx-item" onClick={action(() => openProperties(targetPath))}>
-            <span className="ctx-item-icon">
-              <Icon d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
-            </span>
-            Properties
-            <span className="ctx-shortcut">⌘I</span>
-          </div>
-
-          <div className="ctx-separator" />
-
-          {files.length === 1 && (
-            <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'meta', path: files[0].path }))}>
+          {!insideArchive && (
+            <div className="ctx-item" onClick={action(() => openProperties(targetPath))}>
               <span className="ctx-item-icon">
-                <Icon d="M4 4h16v4H4V4zm0 6h16v2H4v-2zm0 4h16v2H4v-2zm0 4h10v2H4v-2z" />
+                <Icon d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
               </span>
-              Inspect Metadata…
+              Properties
+              <span className="ctx-shortcut">⌘I</span>
             </div>
           )}
 
-          {files.length === 1 && (
-            <div className="ctx-item" onClick={action(() => void sanitizeFile(files[0].path))}>
-              <span className="ctx-item-icon">
-                <Icon d="M12 2l8 4v6c0 5-3.5 9.4-8 10-4.5-.6-8-5-8-10V6l8-4zm-1 13.6l5-5-1.4-1.4-3.6 3.6-1.6-1.6-1.4 1.4 3 3z" />
-              </span>
-              Sanitized Copy
-            </div>
+          {/* Everything below needs a real path — none of it can operate on
+              an archive member. */}
+          {!insideArchive && files.length === 1 && (
+            <>
+              <div className="ctx-separator" />
+              <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'meta', path: files[0].path }))}>
+                <span className="ctx-item-icon">
+                  <Icon d="M4 4h16v4H4V4zm0 6h16v2H4v-2zm0 4h16v2H4v-2zm0 4h10v2H4v-2z" />
+                </span>
+                Inspect Metadata…
+              </div>
+              <div className="ctx-item" onClick={action(() => void sanitizeFile(files[0].path))}>
+                <span className="ctx-item-icon">
+                  <Icon d="M12 2l8 4v6c0 5-3.5 9.4-8 10-4.5-.6-8-5-8-10V6l8-4zm-1 13.6l5-5-1.4-1.4-3.6 3.6-1.6-1.6-1.4 1.4 3 3z" />
+                </span>
+                Sanitized Copy
+              </div>
+            </>
           )}
 
-          {files.length > 0 && (
+          {!insideArchive && files.length > 0 && (
             <div className="ctx-item" onClick={action(() => void shareFiles(files.map(e => e.path), 'airdrop'))}>
               <span className="ctx-item-icon">
                 <Icon d="M12 2a10 10 0 100 20 10 10 0 000-20zm4.6 14.4L12 12l4.6-4.4a8 8 0 010 8.8zM7.4 7.6L12 12l-4.6 4.4a8 8 0 010-8.8z" />
@@ -453,7 +459,7 @@ export function ContextMenu() {
             </div>
           )}
 
-          {files.length > 0 && (
+          {!insideArchive && files.length > 0 && (
             <>
               <div className="ctx-separator" />
               <div className="ctx-item" onClick={action(() => {
@@ -477,6 +483,9 @@ export function ContextMenu() {
       ) : (
         /* ── Background context menu ── */
         <>
+          {/* Archives are read-only — nothing that writes to currentPath
+              (paste, create, terminal cd) or stats it can work inside one. */}
+          {!insideArchive && (
           <div
             className={`ctx-item ${!clipboard ? 'disabled' : ''}`}
             onClick={clipboard ? action(paste) : undefined}
@@ -487,9 +496,11 @@ export function ContextMenu() {
             Paste
             <span className="ctx-shortcut">⌘V</span>
           </div>
+          )}
 
-          <div className="ctx-separator" />
+          {!insideArchive && <div className="ctx-separator" />}
 
+          {!insideArchive && (
           <div className="ctx-item" onClick={action(() => {
             const name = 'New Folder';
             useAppStore.getState().createFolder(name);
@@ -499,7 +510,9 @@ export function ContextMenu() {
             </span>
             New Folder
           </div>
+          )}
 
+          {!insideArchive && (
           <div className="ctx-item" onClick={action(() => {
             useAppStore.getState().createFile('New File.txt');
           })}>
@@ -508,15 +521,18 @@ export function ContextMenu() {
             </span>
             New File
           </div>
+          )}
 
-          <div className="ctx-separator" />
+          {!insideArchive && <div className="ctx-separator" />}
 
+          {!insideArchive && (
           <div className="ctx-item" onClick={action(() => openInTerminal(currentPath))}>
             <span className="ctx-item-icon">
               <Icon d="M20 19v1H4v-1l1-1v-5.2c0-2.4 1.6-4.5 4-5.2V7a2 2 0 014 0v.6c2.4.7 4 2.8 4 5.2V18l1 1zm-7 2a1 1 0 01-2 0h2z" />
             </span>
             Open in Terminal
           </div>
+          )}
 
           {!insideArchive &&
             agentProfiles.map(p => (
@@ -592,7 +608,11 @@ export function ContextMenu() {
           )}
 
           <div className="ctx-separator" />
-          <div className="ctx-item" onClick={action(() => openProperties(currentPath))}>
+          {/* Inside an archive the "folder" is the archive file — show its
+              properties, which is the only real path available. */}
+          <div className="ctx-item" onClick={action(() =>
+            openProperties(archiveSplit(currentPath)?.archive ?? currentPath)
+          )}>
             <span className="ctx-item-icon">
               <Icon d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
             </span>
