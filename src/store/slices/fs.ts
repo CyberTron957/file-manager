@@ -4,11 +4,18 @@ import type { SliceCreator } from '../types';
 import { uniqueName, joinPath, isArchiveName, archiveSplit } from '../../utils';
 
 /**
- * Bumped on every navigation and refresh. Any listing that resolves with a
- * stale sequence number is discarded, which is what stops fast clicking
- * through folders from landing on the wrong directory.
+ * Bumped on every navigation — and only navigation. A listing that resolves
+ * with a stale `listSeq` is discarded, which is what stops fast clicking
+ * through folders from landing on the wrong directory. Refreshes use their
+ * own `refreshSeq` plus the `navPending` flag: a refresh may never supersede
+ * a navigation (it refreshes the folder being left, and its late resolution
+ * would silently swallow the navigation), so it is skipped outright while a
+ * navigate is in flight and re-validates `listSeq`/`currentPath` on landing.
  */
 let listSeq = 0;
+let refreshSeq = 0;
+/** The seq of the in-flight navigation, or 0 when none is running. */
+let navPending = 0;
 
 /** Delays the spinner so quick directories never flash an empty pane. */
 let spinnerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -39,6 +46,8 @@ function clearSpinner() {
 /** Test seam: resets module-level sequencing between cases. */
 export function __resetFsSequencing() {
   listSeq = 0;
+  refreshSeq = 0;
+  navPending = 0;
   clearSpinner();
 }
 
@@ -83,6 +92,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
   navigate: async (path, push = true) => {
     const { history, historyIndex, showHidden } = get();
     const seq = ++listSeq;
+    navPending = seq;
 
     clearSpinner();
     spinnerTimer = setTimeout(() => {
@@ -102,6 +112,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     try {
       const listing: DirListing = await invoke('list_directory', { path, showHidden });
       if (seq !== listSeq) return; // superseded by a newer navigation
+      navPending = 0;
       clearSpinner();
 
       const newHistory = push
@@ -124,6 +135,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
       void get().loadFolderSizes(listing.path);
     } catch (e) {
       if (seq !== listSeq) return;
+      navPending = 0;
       clearSpinner();
       // Keep the current listing: the failed destination must not blank out
       // the folder the user is still looking at.
@@ -160,10 +172,17 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
   refresh: async (opts) => {
     const { currentPath, showHidden } = get();
     if (!currentPath) return;
-    const seq = ++listSeq;
+    // A navigation in flight will land a fresh listing — refreshing the
+    // folder being left can only race and swallow it.
+    if (navPending) return;
+    const navAt = listSeq;
+    const pathAt = currentPath;
+    const rs = ++refreshSeq;
+    const fresh = () =>
+      listSeq === navAt && rs === refreshSeq && get().currentPath === pathAt;
     try {
       const listing: DirListing = await invoke('list_directory', { path: currentPath, showHidden });
-      if (seq !== listSeq) return;
+      if (!fresh()) return;
 
       // Prune selection, cursor and anchor of anything that vanished, so a
       // later operation can't act on a path that no longer exists.
@@ -181,7 +200,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
       void get().syncGitFor(currentPath);
       void get().loadFolderSizes(currentPath, opts);
     } catch (e) {
-      if (seq !== listSeq) return;
+      if (!fresh()) return;
       set({ loading: false, error: String(e) });
     }
   },

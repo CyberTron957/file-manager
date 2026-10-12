@@ -235,6 +235,105 @@ describe('refresh', () => {
   });
 });
 
+describe('navigate/refresh interleaving', () => {
+  const st = () => useAppStore.getState();
+  const listCalls = () => invoke.mock.calls.filter(c => c[0] === 'list_directory');
+
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  }
+
+  it('skips a refresh while a navigation is in flight', async () => {
+    useAppStore.setState({ currentPath: '/a' });
+    const nav = deferred<DirListing>();
+    invoke.mockImplementation((cmd: string) =>
+      cmd === 'list_directory' ? nav.promise : Promise.resolve(null));
+
+    const pending = st().navigate('/b');
+    expect(listCalls()).toHaveLength(1);
+
+    // The refresh must not even hit the backend — its stale listing would
+    // race the navigation.
+    await st().refresh();
+    expect(listCalls()).toHaveLength(1);
+
+    nav.resolve(listing(['/b/x.txt'], '/b'));
+    await pending;
+    expect(st().currentPath).toBe('/b');
+    expect(st().entries.map(e => e.path)).toEqual(['/b/x.txt']);
+  });
+
+  it('discards a refresh that lands after a navigation superseded it', async () => {
+    useAppStore.setState({ currentPath: '/a' });
+    const first = deferred<DirListing>();
+    const nav = deferred<DirListing>();
+    invoke.mockImplementation((cmd: string, args: any) =>
+      cmd !== 'list_directory'
+        ? Promise.resolve(null)
+        : args.path === '/b'
+          ? nav.promise
+          : first.promise);
+
+    const refreshing = st().refresh();
+    expect(listCalls()).toHaveLength(1);
+    expect(listCalls()[0][1].path).toBe('/a');
+
+    const navigating = st().navigate('/b');
+    nav.resolve(listing(['/b/x.txt'], '/b'));
+    await navigating;
+    expect(st().currentPath).toBe('/b');
+
+    // The refresh resolves late with the old folder's listing — it must not
+    // overwrite the navigation's result.
+    first.resolve(listing(['/a/stale.txt'], '/a'));
+    await refreshing;
+    expect(st().currentPath).toBe('/b');
+    expect(st().entries.map(e => e.path)).toEqual(['/b/x.txt']);
+  });
+
+  it('keeps only the newest overlapping refresh', async () => {
+    useAppStore.setState({ currentPath: '/a' });
+    const walks: ReturnType<typeof deferred<DirListing>>[] = [];
+    invoke.mockImplementation((cmd: string) =>
+      cmd === 'list_directory' ? (walks.push(deferred<DirListing>()), walks.at(-1)!.promise) : Promise.resolve(null));
+
+    const r1 = st().refresh();
+    const r2 = st().refresh();
+    expect(walks).toHaveLength(2);
+
+    walks[1].resolve(listing(['/a/newer.txt']));
+    await r2;
+    walks[0].resolve(listing(['/a/older.txt']));
+    await r1;
+
+    expect(st().entries.map(e => e.path)).toEqual(['/a/newer.txt']);
+  });
+
+  it('a failed navigation releases refreshes again', async () => {
+    useAppStore.setState({ currentPath: '/a' });
+    const nav = deferred<DirListing>();
+    invoke.mockImplementation((cmd: string) =>
+      cmd === 'list_directory' ? nav.promise : Promise.resolve(null));
+
+    const pending = st().navigate('/b');
+    await st().refresh();
+    expect(listCalls()).toHaveLength(1);
+
+    nav.reject('boom');
+    await pending;
+    expect(st().currentPath).toBe('/a');
+
+    invoke.mockImplementation((cmd: string, args: any) =>
+      cmd === 'list_directory' ? Promise.resolve(listing(['/a/ok.txt'], args.path)) : Promise.resolve(null));
+    await st().refresh();
+    expect(listCalls()).toHaveLength(2);
+    expect(st().entries.map(e => e.path)).toEqual(['/a/ok.txt']);
+  });
+});
+
 describe('folder sizes', () => {
   const st = () => useAppStore.getState();
   const sizesCalls = () => invoke.mock.calls.filter(c => c[0] === 'folder_sizes');
