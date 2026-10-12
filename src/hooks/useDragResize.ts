@@ -63,6 +63,12 @@ export function useDragResize(options: DragResizeOptions) {
     opts.current.onChange(next);
   }, [clamp]);
 
+  // Mirror externally driven value changes (persisted width restore, double-
+  // click reset elsewhere) into latest between gestures — never mid-gesture.
+  useEffect(() => {
+    if (!draggingRef.current) latest.current = options.value;
+  }, [options.value]);
+
   const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -97,13 +103,16 @@ export function useDragResize(options: DragResizeOptions) {
   }, [apply]);
 
   const onKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
-    const { step = 16, invert, value, resetTo } = opts.current;
+    const { step = 16, invert, resetTo } = opts.current;
     const grow = invert ? 'ArrowLeft' : 'ArrowRight';
     const shrink = invert ? 'ArrowRight' : 'ArrowLeft';
 
+    // Base on latest.current, not the prop: during key auto-repeat the store
+    // re-render can lag a press behind, so a prop-based press would re-apply
+    // the same width and the step would be silently dropped.
     let next: number | null = null;
-    if (e.key === grow) next = value + step;
-    else if (e.key === shrink) next = value - step;
+    if (e.key === grow) next = latest.current + step;
+    else if (e.key === shrink) next = latest.current - step;
     else if (e.key === 'Home' && resetTo != null) next = resetTo;
     if (next === null) return;
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { archiveSplit } from '../utils';
 import type { TextPreview } from '../types';
 
 /**
@@ -26,40 +27,54 @@ export interface UseTextPreviewResult {
  * the hook does not make a request in that case.
  */
 export function useTextPreview(path: string | null): UseTextPreviewResult {
-  const [status, setStatus] = useState<PreviewStatus>('idle');
-  const [data, setData] = useState<TextPreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Results are stored with the path they were fetched for. On a path change
+  // the state still holds the previous file's data for one render — gating on
+  // `forPath` means consumers never see stale text or a stale 'ready' status.
+  // Without this, switching off a text file with the panel open renders the
+  // code view against a null target and crashes the app.
+  const [res, setRes] = useState<{
+    status: PreviewStatus;
+    data: TextPreview | null;
+    error: string | null;
+    forPath: string | null;
+  }>({ status: 'idle', data: null, error: null, forPath: null });
   const seq = useRef(0);
 
   useEffect(() => {
     const mySeq = ++seq.current;
 
     if (!path) {
-      setStatus('idle');
-      setData(null);
-      setError(null);
+      setRes({ status: 'idle', data: null, error: null, forPath: null });
       return;
     }
 
-    setStatus('loading');
-    setError(null);
+    setRes(r => ({ ...r, status: 'loading', error: null }));
 
     const timer = setTimeout(async () => {
       try {
-        const result: TextPreview = await invoke('read_text_preview', { path });
+        // Members of an archive aren't real files — extract to a temp file
+        // first so read_text_preview has a path it can actually open.
+        const inside = archiveSplit(path);
+        const readPath = inside?.inner
+          ? await invoke<string>('extract_archive_member', {
+              archivePath: inside.archive,
+              innerPath: inside.inner,
+            })
+          : path;
+        const result: TextPreview = await invoke('read_text_preview', { path: readPath });
         if (seq.current !== mySeq) return; // superseded by a newer selection
-        setData(result);
-        setStatus('ready');
+        setRes({ status: 'ready', data: result, error: null, forPath: path });
       } catch (e) {
         if (seq.current !== mySeq) return;
-        setData(null);
-        setError(String(e));
-        setStatus('error');
+        setRes({ status: 'error', data: null, error: String(e), forPath: path });
       }
     }, PREVIEW_DEBOUNCE_MS);
 
     return () => clearTimeout(timer);
   }, [path]);
 
-  return { status, data, error };
+  if (res.forPath !== path) {
+    return { status: path ? 'loading' : 'idle', data: null, error: null };
+  }
+  return { status: res.status, data: res.data, error: res.error };
 }

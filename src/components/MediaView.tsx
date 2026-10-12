@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import type { FileEntry } from '../types';
 import type { PreviewKind } from '../preview/kind';
 import { FileIcon } from './FileIcon';
-import { getFileType, formatSize } from '../utils';
+import { getFileType, formatSize, archiveSplit } from '../utils';
 
 /**
  * Turns a filesystem path into an `asset:` URL the WebView can load.
@@ -30,10 +30,39 @@ interface MediaViewProps {
  * range requests to seek, and welcome for large images.
  */
 export function MediaView({ entry, kind }: MediaViewProps) {
-  const url = assetUrl(entry.path);
+  // Archive members aren't real files — `asset:` can't serve them. Extract
+  // the member to a temp file first, then point the WebView at that. `null`
+  // is "still resolving"; a failed extract leaves the path as-is so the
+  // element errors into the `failed` fallback below.
+  const [resolved, setResolved] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  // A new file gets a fresh chance to load.
-  useEffect(() => setFailed(false), [entry.path]);
+  useEffect(() => {
+    setFailed(false); // a new file gets a fresh chance to load
+    setResolved(null);
+    const inside = archiveSplit(entry.path);
+    if (!inside?.inner) {
+      setResolved(entry.path);
+      return;
+    }
+    let cancelled = false;
+    invoke<string>('extract_archive_member', {
+      archivePath: inside.archive,
+      innerPath: inside.inner,
+    })
+      .then(p => { if (!cancelled) setResolved(p); })
+      .catch(() => { if (!cancelled) setResolved(entry.path); });
+    return () => { cancelled = true; };
+  }, [entry.path]);
+
+  const url = resolved ? assetUrl(resolved) : null;
+
+  if (resolved === null) {
+    return (
+      <div className="preview-empty">
+        <div className="preview-empty-title">Loading…</div>
+      </div>
+    );
+  }
 
   if (!url || failed) {
     return (

@@ -532,21 +532,37 @@ export function FileList() {
 
     const list = displayRef.current;
     const prefix = t.buffer.toLowerCase();
-    let idx = list.findIndex(e => e.name.toLowerCase().startsWith(prefix));
+    const cur = currentIndex();
+    let idx = -1;
 
-    // A repeated single letter cycles through matches.
-    if (t.buffer.length > 1 && idx < 0) {
-      t.buffer = ch;
-      idx = list.findIndex(e => e.name.toLowerCase().startsWith(ch.toLowerCase()));
+    // The same letter repeated cycles through its matches, wrapping around —
+    // 'rrr' must not pin the selection to the first 'r*' row forever.
+    if (t.buffer.length > 1 && t.buffer.split('').every(c => c === t.buffer[0])) {
+      const from = cur < 0 ? 0 : cur + 1;
+      for (let i = 0; i < list.length; i++) {
+        const j = (from + i) % list.length;
+        if (list[j].name.toLowerCase().startsWith(prefix[0])) { idx = j; break; }
+      }
+    } else {
+      idx = list.findIndex(e => e.name.toLowerCase().startsWith(prefix));
+      // A failed multi-letter prefix falls back to the last letter alone.
+      if (t.buffer.length > 1 && idx < 0) {
+        t.buffer = ch;
+        idx = list.findIndex(e => e.name.toLowerCase().startsWith(ch.toLowerCase()));
+      }
     }
     if (idx >= 0) moveTo(idx, false);
-  }, [moveTo]);
+  }, [moveTo, currentIndex]);
 
   // ── Keyboard navigation ────────────────────────────────
   // Only movement lives here; App owns global shortcuts (open, rename,
   // trash, clipboard) so nothing fires twice.
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if ((e.target as HTMLElement).tagName === 'INPUT') return;
+    // ⌘↑/⌘↓/⌥←/⌥→ are app-level (go up, open, back/forward). Plain and
+    // shift-modified arrows belong to this list; anything else bubbles up to
+    // the window handler instead of being eaten as a cursor move.
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
 
     const { perRow: pr, viewportH: vh, cellH: ch } = geomRef.current;
     const list = displayRef.current;

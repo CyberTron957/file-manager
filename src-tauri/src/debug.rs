@@ -14,7 +14,9 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2_app_kit::{
-        NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSView, NSWindow,
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
+        NSAppearanceNameDarkAqua, NSBitmapImageFileType, NSBitmapImageRep, NSImage,
+        NSView, NSWindow,
     };
     use objc2_foundation::{NSDictionary, NSError, NSString};
     use objc2::msg_send;
@@ -106,6 +108,30 @@ mod imp {
         unsafe { wk.evaluateJavaScript_completionHandler(&js, Some(&block)) };
         Ok(rx)
     }
+
+    /// Force the window's appearance so prefers-color-scheme flips without
+    /// changing the whole system. "system" restores inherited appearance.
+    pub fn appearance(app: &AppHandle, label: &str, mode: &str) -> Result<(), String> {
+        let win = app.get_webview_window(label).ok_or("no such window")?;
+        let raw = win.ns_window().map_err(|e| e.to_string())?;
+        let nswin: &NSWindow = unsafe { &*(raw as *const NSWindow) };
+        match mode {
+            "system" => nswin.setAppearance(None),
+            "light" | "dark" => {
+                let name = unsafe {
+                    if mode == "light" {
+                        NSAppearanceNameAqua
+                    } else {
+                        NSAppearanceNameDarkAqua
+                    }
+                };
+                let ap = NSAppearance::appearanceNamed(name).ok_or("no such appearance")?;
+                nswin.setAppearance(Some(&ap));
+            }
+            other => return Err(format!("appearance must be light|dark|system, got {other}")),
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -123,6 +149,9 @@ mod imp {
         _: &str,
         _: &str,
     ) -> Result<mpsc::Receiver<Result<String, String>>, String> {
+        Err("debug tools are macOS-only".into())
+    }
+    pub fn appearance(_: &AppHandle, _: &str, _: &str) -> Result<(), String> {
         Err("debug tools are macOS-only".into())
     }
 }
@@ -241,6 +270,12 @@ pub fn start_poller(app: AppHandle) {
                             }
                             _ => Err("resize arg must be WxH".into()),
                         }
+                    }
+                    "appearance" => {
+                        let l = label.clone();
+                        let mode = req.arg.clone();
+                        on_main_thread(&app, move |a| imp::appearance(a, &l, &mode))
+                            .map(|_| "done".to_string())
                     }
                     other => Err(format!("unknown cmd {other}")),
                 }

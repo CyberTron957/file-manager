@@ -204,6 +204,23 @@ export default function App() {
     };
   }, []);
 
+  // WKWebView does not re-resolve `var()`-derived colors on existing nodes when
+  // prefers-color-scheme flips — elements keep their old resolved color until a
+  // layout-forcing restyle (a system theme switch mid-session shows white text
+  // on the light sidebar, invisible). Toggling display on <body> forces a full
+  // style recalc within one task, so no intermediate frame is painted.
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const recalc = () => {
+      const el = document.body;
+      el.style.display = 'none';
+      void el.offsetHeight;
+      el.style.display = '';
+    };
+    mq.addEventListener('change', recalc);
+    return () => mq.removeEventListener('change', recalc);
+  }, []);
+
   // Intercept the window close while any buffer has unsaved edits. This is the
   // only guard on the edit flow: switching files keeps dirty buffers in memory,
   // so quitting is the one point where work could actually be lost.

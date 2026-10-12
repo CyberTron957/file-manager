@@ -125,7 +125,9 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     } catch (e) {
       if (seq !== listSeq) return;
       clearSpinner();
-      set({ loading: false, error: String(e), entries: [] });
+      // Keep the current listing: the failed destination must not blank out
+      // the folder the user is still looking at.
+      set({ loading: false, error: String(e) });
       get().addToast(String(e), 'error');
     }
   },
