@@ -48,15 +48,16 @@ const locationIcons: Record<string, React.ReactElement> = {
   ),
 };
 
+/** Modern Finder sidebar: favourites use the system accent, volumes gray. */
 const iconColors: Record<string, string> = {
-  home:      '#A49AFB',
-  desktop:   '#60A5FA',
-  documents: '#34D399',
-  downloads: '#F6AD55',
-  pictures:  '#F9A8D4',
-  music:     '#C084FC',
-  movies:    '#FB923C',
-  drive:     '#94A3B8',
+  home:      'var(--accent)',
+  desktop:   'var(--accent)',
+  documents: 'var(--accent)',
+  downloads: 'var(--accent)',
+  pictures:  'var(--accent)',
+  music:     'var(--accent)',
+  movies:    'var(--accent)',
+  drive:     'var(--text-muted)',
 };
 
 export function Sidebar({ sidebarWidth }: SidebarProps) {
@@ -107,20 +108,14 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
       style={{ width: sidebarWidth }}
     >
       <div className="sidebar-section">
-        <div className="sidebar-label">Quick Access</div>
+        <div className="sidebar-label">Favorites</div>
         {quickLocations.map(loc => renderItem(loc))}
+        {customLocations.map(loc => renderItem(loc, true))}
       </div>
-
-      {customLocations.length > 0 && (
-        <div className="sidebar-section">
-          <div className="sidebar-label">Pinned</div>
-          {customLocations.map(loc => renderItem(loc, true))}
-        </div>
-      )}
 
       {volumes.length > 0 && (
         <div className="sidebar-section">
-          <div className="sidebar-label">Drives</div>
+          <div className="sidebar-label">Locations</div>
           {volumes.map(loc => renderItem(loc))}
         </div>
       )}

@@ -127,7 +127,6 @@ export function StatusBar() {
           {gitBehind > 0 && ` ↓${gitBehind}`}
         </span>
       )}
-      <span className="status-path">{currentPath}</span>
       {space && (
         <span
           className="status-space"

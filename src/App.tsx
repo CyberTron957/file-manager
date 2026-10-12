@@ -10,6 +10,7 @@ import { Toolbar }          from './components/Toolbar';
 import { TabBar }           from './components/TabBar';
 import { FileList }         from './components/FileList';
 import { StatusBar }        from './components/StatusBar';
+import { PathBar }          from './components/PathBar';
 import { ContextMenu }      from './components/ContextMenu';
 import { ToastContainer }   from './components/Toast';
 import { PropertiesPanel }  from './components/PropertiesPanel';
@@ -422,6 +423,7 @@ export default function App() {
       </div>
 
       <StatusBar />
+      <PathBar />
 
       {/* Overlays */}
       <ContextMenu />
