@@ -20,14 +20,18 @@ export function ContextMenu() {
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
-  const [menuH, setMenuH] = useState(0);
+  const [menuSize, setMenuSize] = useState({ w: 0, h: 0 });
 
   // Measure once mounted — item count varies a lot per target, so the
-  // clamp below keys off the real height instead of a guess.
+  // clamp below keys off the real size instead of a guess. offsetWidth/
+  // offsetHeight ignore the ctx-appear transform; getBoundingClientRect
+  // reads the mid-animation scale(0.96) and under-measures, which leaves
+  // the settled menu hanging below the window's bottom edge.
   useLayoutEffect(() => {
     if (!contextMenu || !menuRef.current) return;
-    const r = menuRef.current.getBoundingClientRect();
-    if (Math.abs(r.height - menuH) > 1) setMenuH(r.height);
+    const w = menuRef.current.offsetWidth;
+    const h = menuRef.current.offsetHeight;
+    setMenuSize(s => (s.w === w && s.h === h ? s : { w, h }));
   });
 
   // Close on click outside or Escape
@@ -77,9 +81,10 @@ export function ContextMenu() {
   // Clamp to viewport — cap height at the viewport minus margins and let
   // the CSS scroll the overflow (menus on small files can run 600px+).
   const maxH = window.innerHeight - 16;
-  const effH = Math.min(menuH || maxH, maxH);
+  const effH = Math.min(menuSize.h || maxH, maxH);
+  const effW = Math.max(menuSize.w || 228, 228);
   const style: React.CSSProperties = {
-    left: Math.max(8, Math.min(x, window.innerWidth - 228)),
+    left: Math.max(8, Math.min(x, window.innerWidth - effW - 8)),
     top:  Math.max(8, Math.min(y, window.innerHeight - effH - 8)),
     maxHeight: maxH,
     overflowY: 'auto',
