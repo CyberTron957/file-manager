@@ -63,6 +63,9 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
     setViewMode: (mode) => {
       set({ viewMode: mode });
       persistSettings(get());
+      // The Size column only exists in details view — loadFolderSizes starts
+      // the walk on entry and cancels it (and its bookkeeping) on the way out.
+      void get().loadFolderSizes(get().currentPath);
     },
 
     setSearchQuery: (q) => set({ searchQuery: q }),

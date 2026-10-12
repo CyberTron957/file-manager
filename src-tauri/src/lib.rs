@@ -36,11 +36,25 @@ pub fn run() {
         .manage(Journal::default())
         .manage(WatchState::default())
         .manage(window::SharedClipboard::default())
-        .setup(|_app| {
+        .manage(fs_cmd::FolderSizesState::default())
+        .setup(|app| {
             // Debug builds only: file-driven eval/snapshot loop for UI
             // automation (see debug.rs). Never compiled into release.
             #[cfg(debug_assertions)]
-            debug::start_poller(_app.handle().clone());
+            debug::start_poller(app.handle().clone());
+            // Evict old thumbnails in the background so a big disk cache
+            // never delays startup.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                use tauri::Manager;
+                if let Ok(dir) = handle.path().app_cache_dir() {
+                    thumbs::prune_thumb_cache(
+                        &dir.join("thumbs"),
+                        256 * 1024 * 1024,
+                        192 * 1024 * 1024,
+                    );
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -52,6 +66,7 @@ pub fn run() {
             fs_cmd::get_total_size,
             fs_cmd::volume_space,
             fs_cmd::folder_sizes,
+            fs_cmd::cancel_folder_sizes,
             // Mutations
             fs_cmd::create_folder,
             fs_cmd::create_file,
@@ -136,8 +151,8 @@ pub fn run() {
             // AI assistant (agent CLIs)
             ai::ai_agents,
             ai::ai_ask,
-            // QuickLook + Spotlight
-            thumbs::ql_thumbnail,
+            // Thumbnails + Spotlight
+            thumbs::thumbnail,
             thumbs::content_search,
             // Speech transcription
             speech::transcribe_file,

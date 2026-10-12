@@ -22,6 +22,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 
 import { useAppStore } from './index';
 import { __resetFsSequencing } from './slices/fs';
+import { __resetFolderSizes } from './slices/tools';
 import { SETTINGS_KEY, loadSettings, PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH } from './settings';
 
 function entry(over: Partial<FileEntry> = {}): FileEntry {
@@ -51,6 +52,7 @@ const pristine = useAppStore.getState();
 beforeEach(() => {
   invoke.mockReset();
   __resetFsSequencing();
+  __resetFolderSizes();
   useAppStore.setState(pristine, true);
 });
 
@@ -230,6 +232,219 @@ describe('refresh', () => {
   it('does nothing when no directory is open', async () => {
     await useAppStore.getState().refresh();
     expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe('folder sizes', () => {
+  const st = () => useAppStore.getState();
+  const sizesCalls = () => invoke.mock.calls.filter(c => c[0] === 'folder_sizes');
+  const cancelCalls = () => invoke.mock.calls.filter(c => c[0] === 'cancel_folder_sizes');
+
+  function dirListing(dirPath: string, names: string[]): DirListing {
+    return {
+      path: dirPath,
+      entries: names.map(n => entry({
+        path: `${dirPath}/${n}`, name: n, is_dir: true, ext: '',
+      })),
+    };
+  }
+
+  it('navigate in icons view cancels the walk instead of computing', async () => {
+    useAppStore.setState({ viewMode: 'icons' });
+    invoke.mockResolvedValue(listing(['/dir/a.txt']));
+
+    await st().navigate('/dir');
+
+    expect(sizesCalls()).toHaveLength(0);
+    expect(cancelCalls().length).toBeGreaterThan(0);
+  });
+
+  it('navigate in details view computes all child dirs', async () => {
+    useAppStore.setState({ viewMode: 'details' });
+    invoke.mockImplementation((cmd: string) =>
+      cmd === 'folder_sizes'
+        ? Promise.resolve([['/dir/d1', 7]])
+        : Promise.resolve(dirListing('/dir', ['d1'])));
+
+    await st().navigate('/dir');
+    await vi.waitFor(() => expect(st().folderSizesFor).toBe('/dir'));
+
+    expect(sizesCalls()).toEqual([['folder_sizes', { path: '/dir', only: null }]]);
+    expect(st().folderSizes['/dir/d1']).toBe(7);
+  });
+
+  it('refresh on the same folder computes only missing dirs', async () => {
+    useAppStore.setState({
+      viewMode: 'details',
+      currentPath: '/dir',
+      folderSizesFor: '/dir',
+      folderSizes: { '/dir/d1': 5 },
+    });
+    const list = dirListing('/dir', ['d1', 'new']);
+    invoke.mockImplementation((cmd: string) =>
+      cmd === 'folder_sizes' ? Promise.resolve([['/dir/new', 9]]) : Promise.resolve(list));
+
+    await st().refresh();
+    await vi.waitFor(() => expect(st().folderSizes['/dir/new']).toBe(9));
+
+    expect(sizesCalls()).toEqual([['folder_sizes', { path: '/dir', only: ['/dir/new'] }]]);
+    expect(st().folderSizes).toEqual({ '/dir/d1': 5, '/dir/new': 9 });
+  });
+
+  it('refresh with nothing new skips the walk and drops vanished dirs', async () => {
+    useAppStore.setState({
+      viewMode: 'details',
+      currentPath: '/dir',
+      folderSizesFor: '/dir',
+      folderSizes: { '/dir/d1': 5, '/dir/gone': 9 },
+    });
+    const list = dirListing('/dir', ['d1']);
+    invoke.mockImplementation(() => Promise.resolve(list));
+
+    await st().refresh();
+
+    expect(sizesCalls()).toHaveLength(0);
+    expect(st().folderSizes).toEqual({ '/dir/d1': 5 });
+  });
+
+  it('refresh({force:true}) recomputes the whole folder', async () => {
+    useAppStore.setState({
+      viewMode: 'details',
+      currentPath: '/dir',
+      folderSizesFor: '/dir',
+      folderSizes: { '/dir/d1': 5 },
+    });
+    const list = dirListing('/dir', ['d1']);
+    invoke.mockImplementation((cmd: string) =>
+      cmd === 'folder_sizes' ? Promise.resolve([['/dir/d1', 12]]) : Promise.resolve(list));
+
+    await st().refresh({ force: true });
+    await vi.waitFor(() => expect(st().folderSizes['/dir/d1']).toBe(12));
+
+    expect(sizesCalls()).toEqual([['folder_sizes', { path: '/dir', only: null }]]);
+  });
+
+  it('setViewMode(details) after an icons-view navigate starts the walk', async () => {
+    useAppStore.setState({ viewMode: 'icons' });
+    invoke.mockImplementation((cmd: string) =>
+      cmd === 'folder_sizes'
+        ? Promise.resolve([['/dir/d1', 5]])
+        : Promise.resolve(dirListing('/dir', ['d1'])));
+    await st().navigate('/dir');
+    invoke.mockClear();
+
+    st().setViewMode('details');
+    await vi.waitFor(() => expect(st().folderSizes['/dir/d1']).toBe(5));
+
+    expect(sizesCalls()).toEqual([['folder_sizes', { path: '/dir', only: null }]]);
+  });
+
+  describe('in-flight walks', () => {
+    function deferred<T>() {
+      let resolve!: (v: T) => void;
+      let reject!: (e: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    }
+
+    it('refresh does not restart a full walk already in flight', async () => {
+      useAppStore.setState({ viewMode: 'details' });
+      const first = deferred<[string, number][]>();
+      invoke.mockImplementation((cmd: string) =>
+        cmd === 'folder_sizes' ? first.promise : Promise.resolve(dirListing('/dir', ['d1'])));
+
+      await st().navigate('/dir');
+      expect(sizesCalls()).toHaveLength(1);
+
+      // The watcher refresh sees the walk running and leaves it alone —
+      // bumping sizesSeq here would discard its result on landing.
+      await st().refresh();
+      expect(sizesCalls()).toHaveLength(1);
+
+      first.resolve([['/dir/d1', 5]]);
+      await vi.waitFor(() => expect(st().folderSizes['/dir/d1']).toBe(5));
+    });
+
+    it('refresh({force:true}) starts a new full walk even with one in flight', async () => {
+      useAppStore.setState({ viewMode: 'details' });
+      const first = deferred<[string, number][]>();
+      invoke.mockImplementation((cmd: string) =>
+        cmd === 'folder_sizes' ? first.promise : Promise.resolve(dirListing('/dir', ['d1'])));
+
+      await st().navigate('/dir');
+      expect(sizesCalls()).toHaveLength(1);
+
+      const second = deferred<[string, number][]>();
+      invoke.mockImplementation((cmd: string) =>
+        cmd === 'folder_sizes' ? second.promise : Promise.resolve(dirListing('/dir', ['d1'])));
+      await st().refresh({ force: true });
+
+      expect(sizesCalls()).toHaveLength(2);
+      expect(sizesCalls()[1][1]).toEqual({ path: '/dir', only: null });
+      first.resolve([]);
+      second.resolve([]);
+    });
+
+    it('coalesces incremental walks and widens the set when new dirs appear', async () => {
+      useAppStore.setState({
+        viewMode: 'details',
+        currentPath: '/dir',
+        folderSizesFor: '/dir',
+        folderSizes: { '/dir/d1': 5 },
+      });
+      const first = deferred<[string, number][]>();
+      invoke.mockImplementation((cmd: string) =>
+        cmd === 'folder_sizes' ? first.promise : Promise.resolve(dirListing('/dir', ['d1', 'x'])));
+
+      await st().refresh();
+      expect(sizesCalls()).toEqual([['folder_sizes', { path: '/dir', only: ['/dir/x'] }]]);
+
+      // Same missing set → the in-flight walk already covers it.
+      invoke.mockImplementation((cmd: string) =>
+        cmd === 'folder_sizes' ? Promise.resolve([]) : Promise.resolve(dirListing('/dir', ['d1', 'x'])));
+      await st().refresh();
+      expect(sizesCalls()).toHaveLength(1);
+
+      // A new dir widens the walk to cover both missing children.
+      const second = deferred<[string, number][]>();
+      invoke.mockImplementation((cmd: string) =>
+        cmd === 'folder_sizes' ? second.promise : Promise.resolve(dirListing('/dir', ['d1', 'x', 'y'])));
+      await st().refresh();
+      expect(sizesCalls()).toHaveLength(2);
+      expect(sizesCalls()[1][1]).toEqual({
+        path: '/dir',
+        only: expect.arrayContaining(['/dir/x', '/dir/y']),
+      });
+      first.resolve([]);
+      second.resolve([]);
+    });
+
+    it('follows up once on dirs created mid-walk, never looping', async () => {
+      useAppStore.setState({ viewMode: 'details' });
+      const walks: ReturnType<typeof deferred<[string, number][]>>[] = [];
+      invoke.mockImplementation((cmd: string) => {
+        if (cmd === 'folder_sizes') {
+          const d = deferred<[string, number][]>();
+          walks.push(d);
+          return d.promise;
+        }
+        return Promise.resolve(dirListing('/dir', ['d1', 'z']));
+      });
+
+      await st().navigate('/dir');
+      expect(walks).toHaveLength(1);
+
+      // /dir/z exists in entries but is absent from the full walk's result —
+      // it must have appeared mid-walk, so one incremental pass picks it up.
+      walks[0].resolve([['/dir/d1', 5]]);
+      await vi.waitFor(() => expect(walks).toHaveLength(2));
+      expect(sizesCalls()[1][1]).toEqual({ path: '/dir', only: ['/dir/z'] });
+
+      // The follow-up omits Z too — an incremental result never re-triggers.
+      walks[1].resolve([]);
+      await new Promise(r => setTimeout(r, 10));
+      expect(walks).toHaveLength(2);
+    });
   });
 });
 

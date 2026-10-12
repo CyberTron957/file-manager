@@ -1,33 +1,22 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from '../store';
 import { formatSize, formatDate, sortEntries, getFileType, groupEntries, gitBadge } from '../utils';
 import type { FileTypeClass } from '../utils';
 import { FileIcon } from './FileIcon';
+import { thumbable, useThumb } from '../thumbs';
 
-// ── Lazy QuickLook thumbnails (icon view) ─────────────────
-// Module-level cache: path → data URL | null, with in-flight dedupe.
-const thumbCache = new Map<string, Promise<string | null>>();
-function qlThumb(path: string): Promise<string | null> {
-  let p = thumbCache.get(path);
-  if (!p) {
-    p = invoke<string>('ql_thumbnail', { path, size: 256 })
-      .then(u => u)
-      .catch(() => null);
-    thumbCache.set(path, p);
-  }
-  return p;
+// ── Lazy thumbnails (icon view) ───────────────────────────
+// Non-thumbable types (and dirs) skip straight to the file icon; hook order
+// is kept stable by splitting the thumbable check from the hook-using cell.
+function LazyThumb({ entry, type, size }: { entry: FileEntry; type: FileTypeClass; size: number }) {
+  if (!thumbable(entry)) return <FileIcon type={type} size={size} />;
+  return <ThumbCell entry={entry} type={type} size={size} />;
 }
 
-function LazyThumb({ path, type, size }: { path: string; type: FileTypeClass; size: number }) {
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    let dead = false;
-    void qlThumb(path).then(u => { if (!dead && u) setSrc(u); });
-    return () => { dead = true; };
-  }, [path]);
+function ThumbCell({ entry, type, size }: { entry: FileEntry; type: FileTypeClass; size: number }) {
+  const src = useThumb(entry, size);
   if (!src) return <FileIcon type={type} size={size} />;
   return <img className="ql-thumb" src={src} width={size} height={size} alt="" draggable={false} />;
 }
@@ -312,7 +301,7 @@ const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
     >
       {entry.is_dir
         ? <FileIcon type={getFileType(entry)} size={32} />
-        : <LazyThumb path={entry.path} type={getFileType(entry)} size={32} />}
+        : <LazyThumb entry={entry} type={getFileType(entry)} size={32} />}
       {st.renaming ? (
         <RenameInput entry={entry} onCommit={n => h.onRenameCommit(entry, n)} onCancel={h.onRenameCancel} />
       ) : (

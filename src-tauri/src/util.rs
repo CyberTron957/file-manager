@@ -6,6 +6,7 @@ use crate::models::FileEntry;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 /// Run blocking filesystem work on the blocking pool instead of the main
@@ -119,6 +120,28 @@ pub fn compute_dir_size(path: &Path) -> u64 {
         }
     }
     total
+}
+
+/// Same walk as [`compute_dir_size`] but checks `cancel` per directory entry
+/// and returns `None` the moment it is set — used when navigating away makes
+/// an in-progress folder-size computation worthless.
+pub fn dir_size_cancellable(path: &Path, cancel: &AtomicBool) -> Option<u64> {
+    let mut total = 0u64;
+    // An unreadable directory contributes 0, same as compute_dir_size —
+    // only the cancel flag produces None.
+    let Ok(rd) = fs::read_dir(path) else { return Some(0) };
+    for entry in rd.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            total += dir_size_cancellable(&entry.path(), cancel)?;
+        } else if let Ok(m) = entry.metadata() {
+            total += m.len();
+        }
+    }
+    Some(total)
 }
 
 #[cfg(unix)]
@@ -343,6 +366,72 @@ mod tests {
         fs::create_dir(&empty).unwrap();
         assert_eq!(compute_dir_size(&empty), 0);
         assert_eq!(compute_dir_size(&dir.path().join("nope")), 0);
+    }
+
+    // ── dir_size_cancellable ───────────────────────────────
+
+    #[cfg(unix)]
+    #[test]
+    fn dir_size_cancellable_sums_nested_files() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        fs::write(dir.path().join("a/one.bin"), vec![0u8; 100]).unwrap();
+        fs::write(dir.path().join("a/b/two.bin"), vec![0u8; 250]).unwrap();
+        // A symlinked dir is not recursed into, same as compute_dir_size.
+        fs::create_dir(dir.path().join("real")).unwrap();
+        fs::write(dir.path().join("real/in.bin"), vec![0u8; 7]).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("a/link")).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let total = dir_size_cancellable(&dir.path().join("a"), &cancel)
+            .expect("uncancelled walk");
+        // 350 + the link's own dirent metadata — the target's 7 bytes stay
+        // uncounted because the link is never followed.
+        assert_eq!(total, 350 + fs::symlink_metadata(dir.path().join("a/link")).unwrap().len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dir_size_cancellable_counts_unreadable_dirs_as_zero() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir_all(locked.join("inner")).unwrap();
+        fs::write(locked.join("inner/b.bin"), vec![0u8; 7000]).unwrap();
+        fs::write(dir.path().join("a.bin"), vec![0u8; 5000]).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let total = dir_size_cancellable(dir.path(), &cancel);
+
+        // Restore before TempDir cleanup tries to delete the locked tree.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(total, Some(5000));
+    }
+
+    #[test]
+    fn dir_size_cancellable_stops_when_flag_is_pre_set() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("f.bin"), vec![0u8; 10]).unwrap();
+        let cancel = AtomicBool::new(true);
+        assert_eq!(dir_size_cancellable(dir.path(), &cancel), None);
+    }
+
+    #[test]
+    fn dir_size_cancellable_stops_when_flag_is_set_during_walk() {
+        // A few thousand entries makes the walk orders of magnitude slower
+        // than one atomic store, so the flag reliably lands mid-walk.
+        let dir = tempdir().unwrap();
+        for i in 0..5_000 {
+            fs::write(dir.path().join(format!("f{i}.bin")), vec![0u8; 8]).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let path = dir.path().to_path_buf();
+        std::thread::scope(|s| {
+            let walker = s.spawn(|| dir_size_cancellable(&path, &cancel));
+            cancel.store(true, Ordering::Relaxed);
+            assert_eq!(walker.join().unwrap(), None);
+        });
     }
 
     // ── get_file_entry ─────────────────────────────────────

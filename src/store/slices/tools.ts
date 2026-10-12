@@ -8,6 +8,20 @@ const dirname = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
 /** Guards against a stale folder-sizes result landing on a newer directory. */
 let sizesSeq = 0;
 
+/**
+ * The walk currently in flight for this window — `dirs: null` means a full
+ * walk, otherwise the set of child dirs being computed. Refresh must not
+ * restart a walk that is already running: on a busy folder a re-issued call
+ * cancels the in-flight one in the backend, and sizes would never land.
+ */
+let walking: { path: string; dirs: Set<string> | null } | null = null;
+
+/** Test seam: clears in-flight walk bookkeeping between cases. */
+export function __resetFolderSizes() {
+  sizesSeq = 0;
+  walking = null;
+}
+
 function fire(cmd: string, args?: Record<string, unknown>) {
   try {
     void invoke(cmd, args).catch(() => {});
@@ -27,7 +41,7 @@ export interface ToolsSlice {
   dupeGroups: DuplicateGroup[];
   dupeChecked: Set<string>;
 
-  loadFolderSizes: (path: string) => Promise<void>;
+  loadFolderSizes: (path: string, opts?: { force?: boolean }) => Promise<void>;
   openToolModal: (m: ToolModal) => void;
   closeToolModal: () => void;
 
@@ -142,18 +156,72 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
     dupeGroups: [],
     dupeChecked: new Set(),
 
-    loadFolderSizes: async (path) => {
-      const seq = ++sizesSeq;
+    loadFolderSizes: async (path, opts) => {
+      // Folder sizes only back the details view's Size column — in any other
+      // view just stop whatever walk may still be running.
+      if (get().viewMode !== 'details') {
+        ++sizesSeq;
+        // The cancelled walk can't satisfy a later request — forget it now
+        // rather than when its rejection eventually arrives.
+        walking = null;
+        fire('cancel_folder_sizes');
+        if (get().folderSizesFor !== path) {
+          set({ folderSizes: {}, folderSizesFor: null });
+        }
+        return;
+      }
       // Archives are virtual — no real subtree to measure.
       if (!path || archiveSplit(path)) {
+        ++sizesSeq;
         set({ folderSizes: {}, folderSizesFor: path });
         return;
       }
+      const forced = !!opts?.force;
+      let only: string[] | null = null;
+      if (forced || get().folderSizesFor !== path) {
+        // A full walk for this folder is already running — let it finish.
+        if (!forced && walking?.path === path && walking.dirs === null) return;
+      } else {
+        // Same folder (watcher/op refresh): drop sizes for dirs that vanished
+        // and compute only the child dirs we're still missing.
+        const dirs = get().entries.filter(e => e.is_dir).map(e => e.path);
+        const live = new Set(dirs);
+        const pruned = Object.fromEntries(
+          Object.entries(get().folderSizes).filter(([k]) => live.has(k)));
+        if (Object.keys(pruned).length !== Object.keys(get().folderSizes).length) {
+          set({ folderSizes: pruned });
+        }
+        only = dirs.filter(p => !(p in get().folderSizes));
+        if (!only.length) return;
+        // An in-flight walk already covers everything we're missing.
+        const w = walking;
+        if (w?.path === path && (w.dirs === null || only.every(d => w.dirs?.has(d)))) {
+          return;
+        }
+      }
+      // seq is bumped only now: an early return above must not discard a
+      // result that is still in flight.
+      const seq = ++sizesSeq;
+      const mine = { path, dirs: only ? new Set(only) : null };
+      walking = mine;
       try {
-        const pairs: [string, number][] = await invoke('folder_sizes', { path });
+        const pairs: [string, number][] = await invoke('folder_sizes', { path, only });
+        if (walking === mine) walking = null;
         if (seq !== sizesSeq) return;
-        set({ folderSizes: Object.fromEntries(pairs), folderSizesFor: path });
-      } catch {
+        if (only) {
+          set({ folderSizes: { ...get().folderSizes, ...Object.fromEntries(pairs) } });
+        } else {
+          const sizes = Object.fromEntries(pairs);
+          set({ folderSizes: sizes, folderSizesFor: path });
+          // Child dirs created while the walk ran are absent from its result —
+          // one incremental pass picks them up (never loops: only after full).
+          const missing = get().entries.filter(e => e.is_dir && !(e.path in sizes));
+          if (missing.length) void get().loadFolderSizes(path);
+        }
+      } catch (e) {
+        if (walking === mine) walking = null;
+        // A cancelled walk just means a newer call owns the state.
+        if (String(e) === 'cancelled') return;
         if (seq === sizesSeq) set({ folderSizes: {} });
       }
     },

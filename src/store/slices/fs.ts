@@ -56,7 +56,7 @@ export interface FsSlice {
   goBack: () => void;
   goForward: () => void;
   goUp: () => void;
-  refresh: () => Promise<void>;
+  refresh: (opts?: { force?: boolean }) => Promise<void>;
 
   openSelected: () => Promise<void>;
   openPath: (path: string) => Promise<void>;
@@ -157,7 +157,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     navigate(parts.length ? '/' + parts.join('/') : '/');
   },
 
-  refresh: async () => {
+  refresh: async (opts) => {
     const { currentPath, showHidden } = get();
     if (!currentPath) return;
     const seq = ++listSeq;
@@ -179,7 +179,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
       });
       // Refreshes triggered by fs-changed may reflect git work — resync badges.
       void get().syncGitFor(currentPath);
-      void get().loadFolderSizes(currentPath);
+      void get().loadFolderSizes(currentPath, opts);
     } catch (e) {
       if (seq !== listSeq) return;
       set({ loading: false, error: String(e) });

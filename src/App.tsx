@@ -328,7 +328,7 @@ export default function App() {
       // macOS conventions: ⌘↑ goes up a level, ⌘↓ opens the selection.
       if (e.metaKey && e.key === 'ArrowUp')   { e.preventDefault(); goUp(); return; }
       if (e.metaKey && e.key === 'ArrowDown') { e.preventDefault(); openSelected(); return; }
-      if ((e.key === 'F5') || (e.metaKey && e.key === 'r')) { e.preventDefault(); refresh(); return; }
+      if ((e.key === 'F5') || (e.metaKey && e.key === 'r')) { e.preventDefault(); refresh({ force: true }); return; }
 
       // Clipboard
       if (e.metaKey && e.key === 'c') { e.preventDefault(); copySelected(); return; }

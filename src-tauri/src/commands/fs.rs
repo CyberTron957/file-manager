@@ -2,11 +2,14 @@
 
 use crate::models::{DirListing, FileEntry, ItemInfo, TransferError, TransferResult};
 use crate::util::{
-    blocking, compute_dir_size, copy_recursive, get_file_entry, is_within, mode_to_string,
-    move_one, unique_dest,
+    blocking, compute_dir_size, copy_recursive, dir_size_cancellable, get_file_entry, is_within,
+    mode_to_string, move_one, unique_dest,
 };
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 // ── Read commands ──────────────────────────────────────────
@@ -229,27 +232,96 @@ pub fn volume_space(path: String) -> Result<(u64, u64), String> {
     }
 }
 
-/// Recursive sizes for each direct-child directory of `path`, so the listing
-/// can show real folder sizes. Runs on the blocking pool — it walks trees —
-/// and returns (child path, bytes) pairs; files are omitted.
-#[tauri::command]
-pub async fn folder_sizes(path: String) -> Result<Vec<(String, u64)>, String> {
-    blocking(move || {
-        let dir = Path::new(&path);
-        let rd = fs::read_dir(dir).map_err(|e| e.to_string())?;
-        let mut sizes = Vec::new();
-        for entry in rd.flatten() {
-            // Skip symlinks: file_type doesn't follow them, and a linked dir
-            // could point anywhere.
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_dir() {
-                let p = entry.path();
-                sizes.push((p.to_string_lossy().to_string(), compute_dir_size(&p)));
+/// Cancellation tokens for the recursive folder-size walk, keyed by window
+/// label so one window's navigation never cancels another window's walk.
+#[derive(Default)]
+pub struct FolderSizesState {
+    tokens: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+pub(crate) fn folder_sizes_sync(
+    path: &Path,
+    only: Option<Vec<String>>,
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, u64)>, String> {
+    let dir = Path::new(path);
+    let mut sizes = Vec::new();
+    if let Some(only) = only {
+        for child in only {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            let p = Path::new(&child);
+            // Only direct children of `path` are computed — anything else is
+            // skipped silently so a stale list can't trigger stray walks.
+            if p.parent() != Some(dir) {
+                continue;
+            }
+            // symlink_metadata doesn't follow links, so a linked dir (whose
+            // file_type is_symlink, not is_dir) is skipped like the full walk.
+            let Ok(ft) = fs::symlink_metadata(p).map(|m| m.file_type()) else { continue };
+            if !ft.is_dir() {
+                continue;
+            }
+            match dir_size_cancellable(p, cancel) {
+                Some(sz) => sizes.push((child, sz)),
+                None => return Err("cancelled".into()),
             }
         }
-        Ok(sizes)
-    })
-    .await
+        return Ok(sizes);
+    }
+    let rd = fs::read_dir(dir).map_err(|e| e.to_string())?;
+    for entry in rd.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        // Skip symlinks: file_type doesn't follow them, and a linked dir
+        // could point anywhere.
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            let p = entry.path();
+            match dir_size_cancellable(&p, cancel) {
+                Some(sz) => sizes.push((p.to_string_lossy().to_string(), sz)),
+                None => return Err("cancelled".into()),
+            }
+        }
+    }
+    Ok(sizes)
+}
+
+/// Recursive sizes for each direct-child directory of `path`, so the listing
+/// can show real folder sizes. `only` restricts the walk to those child
+/// paths — how refresh fills in just the directories it is missing. Each
+/// call replaces the window's token, cancelling any walk still running for
+/// that window; a cancelled walk returns Err("cancelled").
+#[tauri::command]
+pub async fn folder_sizes(
+    window: tauri::Window,
+    state: tauri::State<'_, FolderSizesState>,
+    path: String,
+    only: Option<Vec<String>>,
+) -> Result<Vec<(String, u64)>, String> {
+    let token = {
+        let mut tokens = state.tokens.lock().unwrap();
+        if let Some(prev) = tokens.get(window.label()) {
+            prev.store(true, Ordering::Relaxed);
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        tokens.insert(window.label().to_string(), token.clone());
+        token
+    };
+    blocking(move || folder_sizes_sync(Path::new(&path), only, &token)).await
+}
+
+/// Stop the folder-size walk currently running for this window, if any.
+#[tauri::command]
+pub fn cancel_folder_sizes(
+    window: tauri::Window,
+    state: tauri::State<'_, FolderSizesState>,
+) {
+    if let Some(token) = state.tokens.lock().unwrap().get(window.label()) {
+        token.store(true, Ordering::Relaxed);
+    }
 }
 
 #[tauri::command]
@@ -517,5 +589,88 @@ mod tests {
 
         let err = transfer_items_sync(vec![], s(&file), false).unwrap_err();
         assert!(err.contains("not a directory"), "unexpected error: {err}");
+    }
+
+    // ── folder_sizes_sync ──────────────────────────────────
+
+    #[test]
+    fn folder_sizes_sync_walks_only_child_dirs() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("a")).unwrap();
+        fs::create_dir_all(dir.path().join("b")).unwrap();
+        fs::write(dir.path().join("a/one.bin"), vec![0u8; 10]).unwrap();
+        fs::write(dir.path().join("b/two.bin"), vec![0u8; 20]).unwrap();
+        fs::write(dir.path().join("loose.txt"), vec![0u8; 30]).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let sizes = folder_sizes_sync(dir.path(), None, &cancel).unwrap();
+        assert_eq!(sizes.len(), 2, "files must not get a folder size");
+        assert!(sizes.iter().any(|(p, sz)| p.ends_with("/a") && *sz == 10));
+        assert!(sizes.iter().any(|(p, sz)| p.ends_with("/b") && *sz == 20));
+    }
+
+    #[test]
+    fn folder_sizes_sync_only_skips_non_children() {
+        let dir = tempdir().unwrap();
+        let elsewhere = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("a")).unwrap();
+        fs::create_dir_all(elsewhere.path().join("foreign")).unwrap();
+        fs::write(dir.path().join("a/one.bin"), vec![0u8; 10]).unwrap();
+        fs::write(elsewhere.path().join("foreign/x.bin"), vec![0u8; 99]).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let sizes = folder_sizes_sync(
+            dir.path(),
+            Some(vec![
+                s(&dir.path().join("a")),
+                // Different parent — silently skipped, never walked.
+                s(&elsewhere.path().join("foreign")),
+                // A file, not a dir — skipped too.
+                s(&dir.path().join("a/one.bin")),
+                // Doesn't exist — skipped.
+                s(&dir.path().join("ghost")),
+            ]),
+            &cancel,
+        )
+        .unwrap();
+
+        assert_eq!(sizes, vec![(s(&dir.path().join("a")), 10)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_sizes_sync_counts_unreadable_subdirs_as_zero() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("readable")).unwrap();
+        fs::create_dir_all(dir.path().join("locked/inner")).unwrap();
+        fs::write(dir.path().join("readable/a.bin"), vec![0u8; 5000]).unwrap();
+        fs::write(dir.path().join("locked/inner/b.bin"), vec![0u8; 7000]).unwrap();
+        fs::set_permissions(
+            dir.path().join("locked/inner"),
+            fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let sizes = folder_sizes_sync(dir.path(), None, &cancel).unwrap();
+
+        // Restore before TempDir cleanup tries to delete the locked tree.
+        fs::set_permissions(
+            dir.path().join("locked/inner"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(sizes.iter().any(|(p, sz)| p.ends_with("/readable") && *sz == 5000));
+        assert!(sizes.iter().any(|(p, sz)| p.ends_with("/locked") && *sz == 0));
+    }
+
+    #[test]
+    fn folder_sizes_sync_reports_cancellation() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("a")).unwrap();
+        let cancel = AtomicBool::new(true);
+        let err = folder_sizes_sync(dir.path(), None, &cancel).unwrap_err();
+        assert_eq!(err, "cancelled");
     }
 }
