@@ -94,7 +94,12 @@ export const createTransfersSlice: SliceCreator<TransfersSlice> = (set, get) => 
 
   resumeJob: jobId => fire('resume_transfer', { jobId }),
 
-  cancelJob: jobId => fire('cancel_transfer', { jobId }),
+  cancelJob: jobId => {
+    // The job's pending conflict dialog goes with it — the backend stops
+    // waiting for an answer once the job is cancelled.
+    set(s => ({ conflicts: s.conflicts.filter(c => c.jobId !== jobId) }));
+    fire('cancel_transfer', { jobId });
+  },
 
   resolveConflict: (jobId, action, applyAll) => {
     set(s => ({ conflicts: s.conflicts.filter(c => c.jobId !== jobId) }));
@@ -153,6 +158,8 @@ export const createTransfersSlice: SliceCreator<TransfersSlice> = (set, get) => 
 
     void listen<FinishedPayload>('transfer-finished', ev => {
       const p = ev.payload;
+      // A finished job can't be waiting on a conflict answer any more.
+      set(s => ({ conflicts: s.conflicts.filter(c => c.jobId !== p.jobId) }));
       void (async () => {
         // Landed paths land in the listing only if we're looking at them —
         // and the entries must be refreshed before checking which arrived.

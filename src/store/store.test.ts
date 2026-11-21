@@ -907,6 +907,18 @@ describe('transfer', () => {
     });
     expect(useAppStore.getState().conflicts).toHaveLength(0);
   });
+
+  it('cancelling a job drops only that job\'s pending conflicts', () => {
+    useAppStore.setState({
+      conflicts: [
+        { jobId: 'job-a', src: '/s/x', dst: '/d/x', srcSize: 1, dstSize: 1, srcModified: 0, dstModified: 0, bothDirs: false },
+        { jobId: 'job-b', src: '/s/y', dst: '/d/y', srcSize: 1, dstSize: 1, srcModified: 0, dstModified: 0, bothDirs: false },
+      ],
+    });
+    useAppStore.getState().cancelJob('job-a');
+    expect(invoke).toHaveBeenCalledWith('cancel_transfer', { jobId: 'job-a' });
+    expect(useAppStore.getState().conflicts.map(c => c.jobId)).toEqual(['job-b']);
+  });
 });
 
 describe('createFolder', () => {
