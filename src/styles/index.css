@@ -339,6 +339,28 @@ input {
 
 .toolbar-spacer { flex: 1; min-width: 8px; }
 
+/* Narrow windows (min 700px): the title keeps priority over chrome. Shrink
+   the search field first, then drop buttons whose actions stay reachable
+   by shortcut and from the background context menu (undo/redo ⌘Z/⌘⇧Z,
+   hidden files ⌘., refresh ⌘R, Group by). */
+.toolbar-title { flex: 0 1 auto; min-width: 48px; }
+.toolbar .search-wrap { flex-shrink: 1; min-width: 96px; }
+@media (max-width: 1000px) {
+  .toolbar .search-wrap { width: 150px; }
+  .toolbar .search-wrap:focus-within { width: 190px; }
+}
+@media (max-width: 900px) {
+  .toolbar { gap: 6px; }
+  .toolbar .tb-opt-1 { display: none; }
+  .toolbar .git-branch-label { max-width: 72px; }
+}
+@media (max-width: 820px) {
+  .toolbar .tb-opt-2,
+  .toolbar .group-by-select { display: none; }
+  .toolbar .search-wrap { width: 128px; }
+  .toolbar .search-wrap:focus-within { width: 168px; }
+}
+
 /* ── Path bar (Finder's bottom breadcrumbs) ──── */
 .path-bar {
   height: var(--pathbar-h);

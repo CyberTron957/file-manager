@@ -127,7 +127,7 @@ export function Toolbar() {
       <div className="toolbar-actions">
         {/* Hidden files toggle */}
         <button
-          className="nav-btn"
+          className="nav-btn tb-opt-2"
           onClick={toggleHidden}
           title={showHidden ? 'Hide hidden files' : 'Show hidden files (⌘⇧.)'}
           style={{ color: showHidden ? 'var(--accent)' : undefined }}
@@ -140,12 +140,12 @@ export function Toolbar() {
           </svg>
         </button>
 
-        <button className="nav-btn" onClick={() => void refresh({ force: true })} title="Refresh (⌘R)">
+        <button className="nav-btn tb-opt-2" onClick={() => void refresh({ force: true })} title="Refresh (⌘R)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 11A8.1 8.1 0 0 0 4.5 9M4 5v4h4M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg>
         </button>
 
         <button
-          className="nav-btn"
+          className="nav-btn tb-opt-1"
           onClick={() => void undo()}
           disabled={!canUndo}
           title={undoLabel ? `Undo ${undoLabel} (⌘Z)` : 'Nothing to undo'}
@@ -153,7 +153,7 @@ export function Toolbar() {
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
         </button>
         <button
-          className="nav-btn"
+          className="nav-btn tb-opt-1"
           onClick={() => void redo()}
           disabled={!canRedo}
           title={redoLabel ? `Redo ${redoLabel} (⌘⇧Z)` : 'Nothing to redo'}
