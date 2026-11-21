@@ -20,7 +20,7 @@ function ThumbCell({ entry, type, size }: { entry: FileEntry; type: FileTypeClas
   if (!src) return <FileIcon type={type} size={size} />;
   return <img className="ql-thumb" src={src} width={size} height={size} alt="" draggable={false} />;
 }
-import { armRowDrag, currentModifiers, dropPointToClient, pinDroppedPaths, samePaths } from '../dnd';
+import { armRowDrag, currentModifiers, dropPointToClient, pinDroppedPaths, refreshDropInset, samePaths } from '../dnd';
 import type { DropTarget } from '../store/slices/dnd';
 import type { FileEntry, SortCol } from '../types';
 
@@ -838,6 +838,13 @@ export function FileList() {
     let unlisten: (() => void) | undefined;
     let unlistenEnd: (() => void) | undefined;
     let cancelled = false;
+    let endTimer: ReturnType<typeof setTimeout> | null = null;
+
+    // Drag positions need the title-bar inset of this window (see
+    // dropPointToClient); it only changes when the window is resized.
+    void refreshDropInset();
+    const onResize = () => void refreshDropInset();
+    window.addEventListener('resize', onResize);
 
     // All positions below are CSS client pixels (see dropPointToClient).
     const hitTarget = (pos: { x: number; y: number }): DropTarget => {
@@ -911,9 +918,11 @@ export function FileList() {
       }
     };
 
-    const handleDrop = async (paths: string[]) => {
+    const handleDrop = async (paths: string[], pos: { x: number; y: number } | null) => {
       const s = useAppStore.getState();
-      const target = s.dropTarget;
+      // Resolve against where the drop actually happened; the last hover is
+      // only a fallback for a drop event without a position.
+      const target = pos ? hitTarget(pos) : s.dropTarget;
       // Trust the internal marker only when the dropped paths are the ones
       // we sent out — anything else is a foreign drag and stays a copy.
       const internal = s.internalDrag && samePaths(s.dragPaths, paths);
@@ -960,7 +969,10 @@ export function FileList() {
         cancelSpring();
 
         if (payload.type === 'drop') {
-          void handleDrop(payload.paths ?? []);
+          void handleDrop(
+            payload.paths ?? [],
+            payload.position ? dropPointToClient(payload.position) : null,
+          );
           return;
         }
 
@@ -978,8 +990,20 @@ export function FileList() {
       });
 
     // The backend reports when an OS drag we started finishes, wherever it
-    // landed — this is what finally retires the session state.
-    listen('native-drag-ended', () => useAppStore.getState().endDrag())
+    // landed — this is what finally retires the session state. AppKit
+    // reports the end *before* the webview delivers a drop inside our own
+    // window, so retiring at once made every internal drop look foreign
+    // (a copy, not a move) or lose its target. Give the drop a moment to land;
+    // the identity check keeps a newer drag from being cancelled.
+    listen('native-drag-ended', () => {
+      const session = useAppStore.getState().dragPaths;
+      if (endTimer) clearTimeout(endTimer);
+      endTimer = setTimeout(() => {
+        endTimer = null;
+        const s = useAppStore.getState();
+        if (s.dragPaths === session) s.endDrag();
+      }, 400);
+    })
       .then(fn => {
         if (cancelled) fn();
         else unlistenEnd = fn;
@@ -990,6 +1014,8 @@ export function FileList() {
       cancelled = true;
       unlisten?.();
       unlistenEnd?.();
+      if (endTimer) clearTimeout(endTimer);
+      window.removeEventListener('resize', onResize);
       stopDragScroll();
       cancelSpring();
     };

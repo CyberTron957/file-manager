@@ -1,5 +1,6 @@
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useAppStore } from './store';
 import type { ItemInfo } from './types';
 
@@ -78,22 +79,50 @@ export async function currentModifiers(): Promise<ModifierState> {
 }
 
 /**
+ * Height (CSS px) of the strip at the top of the webview's native view that
+ * the page viewport doesn't cover — the title bar on windows that have a
+ * visible one (spawned `win-N` windows; `main` uses an overlay title bar).
+ * wry measures drag positions from the top of the native view, while client
+ * coordinates start below this inset. Refreshed by refreshDropInset().
+ */
+let webviewTopInset = 0;
+
+/**
+ * Re-measures webviewTopInset: the native view is as tall as the window's
+ * inner size, the page viewport is window.innerHeight; the difference is the
+ * title bar WebKit insets the page beneath.
+ */
+export async function refreshDropInset(): Promise<void> {
+  try {
+    const win = getCurrentWindow();
+    const [size, scale] = await Promise.all([win.innerSize(), win.scaleFactor()]);
+    webviewTopInset = Math.max(0, Math.round(size.height / scale - window.innerHeight));
+  } catch {
+    webviewTopInset = 0; // plain browser / no window API
+  }
+}
+
+/**
  * Converts a webview drag-drop event position to CSS (client) pixels.
  *
  * Tauri types the position as `PhysicalPosition`, but wry only reports real
  * device pixels on Windows. On macOS (NSDraggingInfo.draggingLocation) and
- * Linux (GTK) the value is already in logical points — i.e. CSS pixels —
- * and tauri-runtime-wry passes it through unscaled. Dividing those by
- * devicePixelRatio on a Retina display halved every coordinate, so drops
- * resolved to whatever sat up-and-left of the cursor.
+ * Linux (GTK) the value is already in logical points and tauri-runtime-wry
+ * passes it through unscaled — dividing by devicePixelRatio halved every
+ * coordinate on Retina. On macOS the y is also measured from the top of the
+ * native view, so a window with a real title bar reports every point one
+ * title-bar height (28px) too low; `insetTop` takes that back off.
  */
 export function dropPointToClient(
   pos: { x: number; y: number },
-  userAgent: string = navigator.userAgent,
-  ratio: number = window.devicePixelRatio || 1,
+  {
+    userAgent = navigator.userAgent,
+    ratio = window.devicePixelRatio || 1,
+    insetTop = webviewTopInset,
+  }: { userAgent?: string; ratio?: number; insetTop?: number } = {},
 ): { x: number; y: number } {
-  const physical = /Windows/i.test(userAgent);
-  return physical ? { x: pos.x / ratio, y: pos.y / ratio } : { x: pos.x, y: pos.y };
+  const scale = /Windows/i.test(userAgent) ? ratio : 1;
+  return { x: pos.x / scale, y: pos.y / scale - insetTop };
 }
 
 /** True when both lists hold the same set of paths. */
