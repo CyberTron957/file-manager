@@ -3,6 +3,9 @@ import react from "@vitejs/plugin-react";
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
+// @ts-expect-error process is a nodejs global
+const bridgeEnv = process.env.FILES_BROWSER_BRIDGE;
+const bridgePort = /^\d{2,5}$/.test(bridgeEnv ?? "") && bridgeEnv !== "1" ? bridgeEnv : "1430";
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
@@ -27,6 +30,15 @@ export default defineConfig(async () => ({
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],
+    },
+    // 4. browser mode: forward the shim's calls to the backend's dev HTTP
+    //    bridge (src-tauri/src/browser_bridge.rs, started by `npm run dev:browser`)
+    proxy: {
+      "/__bridge": {
+        target: `http://127.0.0.1:${bridgePort}`,
+        changeOrigin: true,
+        rewrite: (p: string) => p.replace(/^\/__bridge/, ""),
+      },
     },
   },
 }));

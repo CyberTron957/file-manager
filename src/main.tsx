@@ -1,3 +1,5 @@
+// Must run before anything touches @tauri-apps/api (no-op inside Tauri).
+import './dev/tauriBrowserShim';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';

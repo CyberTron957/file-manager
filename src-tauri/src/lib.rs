@@ -1,5 +1,7 @@
 mod ai;
 mod archive;
+#[cfg(debug_assertions)]
+mod browser_bridge;
 mod commands;
 #[cfg(debug_assertions)]
 mod debug;
@@ -42,6 +44,21 @@ pub fn run() {
             // automation (see debug.rs). Never compiled into release.
             #[cfg(debug_assertions)]
             debug::start_poller(app.handle().clone());
+            // Debug builds only, opt-in via FILES_BROWSER_BRIDGE: serve the
+            // backend over localhost so the UI can run in a plain browser
+            // (see browser_bridge.rs).
+            #[cfg(debug_assertions)]
+            if let Some(port) = browser_bridge::configured_port() {
+                browser_bridge::start(app.handle().clone(), port);
+                // The backend keeps one directory watcher; hide the native
+                // window so it stays idle and the browser tab owns it.
+                if std::env::var_os("FILES_BROWSER_BRIDGE_SHOW_WINDOW").is_none() {
+                    use tauri::Manager;
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.hide();
+                    }
+                }
+            }
             // Evict old thumbnails in the background so a big disk cache
             // never delays startup.
             let handle = app.handle().clone();
