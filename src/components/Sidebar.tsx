@@ -42,8 +42,13 @@ const locationIcons: Record<string, React.ReactElement> = {
     </svg>
   ),
   drive: (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd">
+      <path d="M5 6h14a3 3 0 013 3v6a3 3 0 01-3 3H5a3 3 0 01-3-3V9a3 3 0 013-3zm12 4.5a1.5 1.5 0 100 3 1.5 1.5 0 000-3z"/>
+    </svg>
+  ),
+  folder: (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M2.5 19.5l1.5-4.5h16l1.5 4.5H2.5zM17 9l-5-7-5 7h3v5h4V9h3z"/>
+      <path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
     </svg>
   ),
 };
@@ -57,6 +62,7 @@ const iconColors: Record<string, string> = {
   pictures:  'var(--accent)',
   music:     'var(--accent)',
   movies:    'var(--accent)',
+  folder:    'var(--accent)',
   drive:     'var(--text-muted)',
 };
 
@@ -70,6 +76,10 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
   // Drops are resolved by FileList's native drag handler; data-drop-path
   // marks each item as a drop zone and this only drives the highlight.
   const dropTarget = useAppStore(s => s.dropTarget);
+  // Finder's split: user folders under Favorites, the boot volume and any
+  // mounted drives under Locations. Pins get their own section.
+  const favorites = quickLocations.filter(l => l.icon !== 'drive');
+  const locations = [...quickLocations.filter(l => l.icon === 'drive'), ...volumes];
 
   const renderItem = (loc: { name: string, path: string, icon: string }, isCustom = false) => (
     <div
@@ -87,7 +97,7 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
         className="sidebar-icon"
         style={{ color: iconColors[loc.icon] || 'var(--text-muted)' }}
       >
-        {locationIcons[loc.icon] || locationIcons.drive}
+        {locationIcons[loc.icon] || locationIcons.folder}
       </span>
       <span className="sidebar-name">{loc.name}</span>
       {isCustom && (
@@ -109,14 +119,20 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
     >
       <div className="sidebar-section">
         <div className="sidebar-label">Favorites</div>
-        {quickLocations.map(loc => renderItem(loc))}
-        {customLocations.map(loc => renderItem(loc, true))}
+        {favorites.map(loc => renderItem(loc))}
       </div>
 
-      {volumes.length > 0 && (
+      {customLocations.length > 0 && (
+        <div className="sidebar-section">
+          <div className="sidebar-label">Pinned</div>
+          {customLocations.map(loc => renderItem(loc, true))}
+        </div>
+      )}
+
+      {locations.length > 0 && (
         <div className="sidebar-section">
           <div className="sidebar-label">Locations</div>
-          {volumes.map(loc => renderItem(loc))}
+          {locations.map(loc => renderItem(loc))}
         </div>
       )}
     </aside>
