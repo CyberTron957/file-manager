@@ -5,6 +5,7 @@
   "windows": ["main", "win-*"],
   "permissions": [
     "core:default",
+    "core:window:allow-destroy",
     "opener:default"
   ]
 }
