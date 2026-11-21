@@ -77,6 +77,25 @@ export async function currentModifiers(): Promise<ModifierState> {
   }
 }
 
+/**
+ * Converts a webview drag-drop event position to CSS (client) pixels.
+ *
+ * Tauri types the position as `PhysicalPosition`, but wry only reports real
+ * device pixels on Windows. On macOS (NSDraggingInfo.draggingLocation) and
+ * Linux (GTK) the value is already in logical points — i.e. CSS pixels —
+ * and tauri-runtime-wry passes it through unscaled. Dividing those by
+ * devicePixelRatio on a Retina display halved every coordinate, so drops
+ * resolved to whatever sat up-and-left of the cursor.
+ */
+export function dropPointToClient(
+  pos: { x: number; y: number },
+  userAgent: string = navigator.userAgent,
+  ratio: number = window.devicePixelRatio || 1,
+): { x: number; y: number } {
+  const physical = /Windows/i.test(userAgent);
+  return physical ? { x: pos.x / ratio, y: pos.y / ratio } : { x: pos.x, y: pos.y };
+}
+
 /** True when both lists hold the same set of paths. */
 export function samePaths(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every(p => b.includes(p));

@@ -20,7 +20,7 @@ function ThumbCell({ entry, type, size }: { entry: FileEntry; type: FileTypeClas
   if (!src) return <FileIcon type={type} size={size} />;
   return <img className="ql-thumb" src={src} width={size} height={size} alt="" draggable={false} />;
 }
-import { armRowDrag, currentModifiers, pinDroppedPaths, samePaths } from '../dnd';
+import { armRowDrag, currentModifiers, dropPointToClient, pinDroppedPaths, samePaths } from '../dnd';
 import type { DropTarget } from '../store/slices/dnd';
 import type { FileEntry, SortCol } from '../types';
 
@@ -839,9 +839,9 @@ export function FileList() {
     let unlistenEnd: (() => void) | undefined;
     let cancelled = false;
 
+    // All positions below are CSS client pixels (see dropPointToClient).
     const hitTarget = (pos: { x: number; y: number }): DropTarget => {
-      const ratio = window.devicePixelRatio || 1;
-      const el = document.elementFromPoint(pos.x / ratio, pos.y / ratio) as HTMLElement | null;
+      const el = document.elementFromPoint(pos.x, pos.y) as HTMLElement | null;
       if (!el) return null;
 
       const st = useAppStore.getState();
@@ -885,8 +885,7 @@ export function FileList() {
       const el = scrollRef.current;
       if (!el) return;
       const pos = dragScroll.current.pos;
-      const ratio = window.devicePixelRatio || 1;
-      const y = pos.y / ratio;
+      const y = pos.y;
       const box = el.getBoundingClientRect();
       let scrolled = false;
       if (y < box.top + EDGE_SCROLL_ZONE) { el.scrollTop -= EDGE_SCROLL_STEP; scrolled = true; }
@@ -898,10 +897,9 @@ export function FileList() {
     const trackDragScroll = (pos: { x: number; y: number }) => {
       dragScroll.current.pos = pos;
       const el = scrollRef.current;
-      const ratio = window.devicePixelRatio || 1;
-      const y = pos.y / ratio;
+      const y = pos.y;
       const overList = Boolean(
-        document.elementFromPoint(pos.x / ratio, y)?.closest('.file-list')
+        document.elementFromPoint(pos.x, y)?.closest('.file-list')
       );
       const box = el?.getBoundingClientRect();
       const inZone = Boolean(overList && box &&
@@ -951,8 +949,8 @@ export function FileList() {
         }
 
         if (payload.type === 'enter' || payload.type === 'over') {
-          const pos = payload.position;
-          if (!pos) return;
+          if (!payload.position) return;
+          const pos = dropPointToClient(payload.position);
           hover(pos);
           trackDragScroll(pos);
           return;
