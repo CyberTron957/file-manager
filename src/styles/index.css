@@ -1447,7 +1447,12 @@ input {
   display: flex;
   align-items: center;
   gap: 8px;
-  white-space: nowrap;
+  /* Short toasts stay on one line; long ones wrap instead of running off
+     both edges of the window. */
+  width: max-content;
+  max-width: min(520px, calc(100vw - 48px));
+  white-space: normal;
+  line-height: 1.4;
   animation: toast-in 0.2s ease;
   pointer-events: all;
 }

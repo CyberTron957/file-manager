@@ -50,9 +50,11 @@ export const createUiSlice: SliceCreator<UiSlice> = (set, get) => ({
   addToast: (message, type = 'info') => {
     const id = String(++toastCounter);
     set(s => ({ toasts: [...s.toasts, { id, message, type }] }));
+    // Long messages get time to be read (~20 chars/s), capped at 10 s.
+    const ttl = Math.min(10_000, Math.max(TOAST_TTL_MS, message.length * 50));
     setTimeout(() => {
       set(s => ({ toasts: s.toasts.filter(t => t.id !== id) }));
-    }, TOAST_TTL_MS);
+    }, ttl);
   },
 
   dismissToast: (id) => set(s => ({ toasts: s.toasts.filter(t => t.id !== id) })),

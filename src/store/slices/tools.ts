@@ -1,7 +1,28 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { CompressResult, DuplicateGroup, RenameResult, ToolModal } from '../../types';
 import type { SliceCreator } from '../types';
-import { archiveSplit } from '../../utils';
+import { archiveSplit, formatSize } from '../../utils';
+
+/**
+ * Honest summary of a PDF compression. Rasterizing a text/vector PDF often
+ * makes it *bigger*; never print "-1199% smaller".
+ */
+export function pdfCompressMessage(r: CompressResult, targetKb?: number): string {
+  const before = formatSize(r.before, false);
+  const after = formatSize(r.after, false);
+  if (!r.path) {
+    return `Not saved: compressing would make this PDF larger (${before} → ${after}). ` +
+      'It is probably mostly text or vector art, which re-rendering as images only bloats. ' +
+      'Try the "Smallest" preset if you need it smaller anyway.';
+  }
+  if (r.after >= r.before) {
+    return `Couldn't shrink this PDF: best result is ${after} (original ${before})` +
+      (targetKb ? `, above the ${formatSize(targetKb * 1024, false)} target` : '');
+  }
+  const pct = Math.round((1 - r.after / r.before) * 100);
+  const missed = targetKb && r.after > targetKb * 1024 ? ' (target not reachable)' : '';
+  return `Compressed ${before} → ${after} (${pct}% smaller)${missed}`;
+}
 
 const dirname = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
 
@@ -109,7 +130,9 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
   };
 
   /** Journal the output files as a Create so Cmd+Z trashes them. */
-  const journalCreated = async (paths: string[], toast: string) => {
+  const journalCreated = async (
+    paths: string[], toast: string, type: 'success' | 'info' = 'success',
+  ) => {
     if (paths.length) {
       fire('journal_record', {
         op: { kind: 'create', items: paths.map(p => [p, false]) },
@@ -122,7 +145,7 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
     if (first && get().entries.some(e => e.path === first)) {
       set({ selected: new Set([first]), cursorPath: first, anchorPath: first });
     }
-    get().addToast(toast, 'success');
+    get().addToast(toast, type);
   };
 
   /** Run a per-file tool across the selection; failures go to one toast. */
@@ -263,11 +286,16 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
         const r: CompressResult = await invoke('pdf_compress', {
           path, dpi, quality, targetKb: targetKb ?? null,
         });
-        const pct = r.before > 0 ? Math.round((1 - r.after / r.before) * 100) : 0;
-        await journalCreated(
-          [r.path],
-          `Compressed ${Math.round(r.before / 1024)}KB → ${Math.round(r.after / 1024)}KB (${pct}% smaller)`,
-        );
+        const msg = pdfCompressMessage(r, targetKb);
+        if (!r.path) {
+          // Backend discarded an output that came out larger. Keep the modal
+          // open (return false) so a lower preset can be tried right away.
+          get().addToast(msg, 'info');
+          return false;
+        }
+        // Target mode keeps its best attempt even when it didn't shrink —
+        // the user asked for a file — but says so instead of "success".
+        await journalCreated([r.path], msg, r.after >= r.before ? 'info' : 'success');
         return true;
       } catch (e) {
         get().addToast(`Compress failed: ${String(e)}`, 'error');

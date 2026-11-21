@@ -624,11 +624,22 @@ pub async fn pdf_compress(
         }
 
         match smallest {
+            // Fixed settings that made the file bigger (typical for text or
+            // vector PDFs, which rasterizing only bloats): don't leave a
+            // worse copy behind. An empty path tells the UI nothing was kept.
+            Some((p, size, label)) if target.is_none() && size >= before => {
+                let _ = std::fs::remove_file(&p);
+                Ok(CompressResult { path: String::new(), before, after: size, settings: label })
+            }
             Some((p, size, label)) => Ok(CompressResult {
                 path: p.to_string_lossy().to_string(),
                 before,
                 after: size,
-                settings: format!("{label} — target not reachable"),
+                settings: if target.is_some() {
+                    format!("{label} — target not reachable")
+                } else {
+                    label
+                },
             }),
             None => Err(if last_err.is_empty() {
                 "compression produced no output".into()
