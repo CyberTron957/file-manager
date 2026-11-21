@@ -153,7 +153,11 @@ pub async fn rename_preview(
 }
 
 /// Two-phase rename: everything to unique temp names first, then to finals.
-/// Handles cyclic renames (a→b, b→a) and never overwrites anything.
+/// Handles cyclic renames (a→b, b→a) and never overwrites anything:
+/// `std::fs::rename` silently replaces an existing destination on Unix, so
+/// the final step refuses any target that still exists once every source in
+/// the batch has moved out of the way (i.e. a file that isn't being renamed,
+/// or a duplicate target within the batch), and puts the source back.
 fn apply_pairs(pairs: Vec<(String, String)>) -> RenameResult {
     let mut temp_pairs: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new(); // (from, temp, to)
     let mut renamed = Vec::new();
@@ -180,18 +184,27 @@ fn apply_pairs(pairs: Vec<(String, String)>) -> RenameResult {
     }
 
     for (src, tmp, dst) in temp_pairs {
-        match std::fs::rename(&tmp, &dst) {
+        // symlink_metadata so a dangling symlink at the target counts too.
+        let result = if std::fs::symlink_metadata(&dst).is_ok() {
+            Err(format!(
+                "\"{}\" already exists",
+                dst.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+            ))
+        } else {
+            std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())
+        };
+        match result {
             Ok(()) => renamed.push((
                 src.to_string_lossy().to_string(),
                 dst.to_string_lossy().to_string(),
             )),
-            Err(e) => {
+            Err(error) => {
                 // Put the file back — a failed rename must not strand it
                 // under a temp name.
                 let _ = std::fs::rename(&tmp, &src);
                 failed.push(TransferError {
                     path: src.to_string_lossy().to_string(),
-                    error: e.to_string(),
+                    error,
                 });
             }
         }
@@ -306,5 +319,65 @@ mod tests {
         )]);
         assert_eq!(res.renamed.len(), 0);
         assert_eq!(res.failed.len(), 1);
+    }
+    #[test]
+    fn apply_refuses_to_overwrite_an_existing_file() {
+        let dir = tempdir().unwrap();
+        let a = dir.path().join("rn1.txt");
+        let b = dir.path().join("rn2.txt");
+        std::fs::write(&a, b"one").unwrap();
+        std::fs::write(&b, b"two").unwrap();
+
+        let res = apply_pairs(vec![(
+            a.to_string_lossy().to_string(),
+            b.to_string_lossy().to_string(),
+        )]);
+        assert!(res.renamed.is_empty());
+        assert_eq!(res.failed.len(), 1);
+        assert!(res.failed[0].error.contains("already exists"));
+        // Both files untouched, source back under its own name.
+        assert_eq!(std::fs::read(&a).unwrap(), b"one");
+        assert_eq!(std::fs::read(&b).unwrap(), b"two");
+        let stray: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".fm-rename-"))
+            .collect();
+        assert!(stray.is_empty());
+    }
+
+    #[test]
+    fn apply_refuses_duplicate_targets_in_one_batch() {
+        let dir = tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        let t = dir.path().join("t.txt");
+        std::fs::write(&a, b"A").unwrap();
+        std::fs::write(&b, b"B").unwrap();
+
+        let res = apply_pairs(vec![
+            (a.to_string_lossy().to_string(), t.to_string_lossy().to_string()),
+            (b.to_string_lossy().to_string(), t.to_string_lossy().to_string()),
+        ]);
+        assert_eq!(res.renamed.len(), 1);
+        assert_eq!(res.failed.len(), 1);
+        assert_eq!(std::fs::read(&t).unwrap(), b"A");
+        assert_eq!(std::fs::read(&b).unwrap(), b"B");
+    }
+
+    #[test]
+    fn apply_rotates_a_chain_through_names_being_vacated() {
+        // a→b, b→c, c→a: every target is a file renamed away in the batch.
+        let dir = tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n);
+        for (n, c) in [("a", "A"), ("b", "B"), ("c", "C")] {
+            std::fs::write(p(n), c).unwrap();
+        }
+        let s = |n: &str| p(n).to_string_lossy().to_string();
+        let res = apply_pairs(vec![(s("a"), s("b")), (s("b"), s("c")), (s("c"), s("a"))]);
+        assert!(res.failed.is_empty());
+        assert_eq!(std::fs::read(p("b")).unwrap(), b"A");
+        assert_eq!(std::fs::read(p("c")).unwrap(), b"B");
+        assert_eq!(std::fs::read(p("a")).unwrap(), b"C");
     }
 }
