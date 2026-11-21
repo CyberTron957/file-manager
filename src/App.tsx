@@ -325,6 +325,12 @@ export default function App() {
       if (e.altKey && e.key === 'ArrowLeft')  { e.preventDefault(); goBack(); return; }
       if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); goForward(); return; }
       if (e.altKey && e.key === 'ArrowUp')    { e.preventDefault(); goUp(); return; }
+      // ⌘[ / ⌘] — Finder's Back/Forward (advertised in the toolbar tooltips).
+      // Matched on `code` too: some layouts report a different `key` for these.
+      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+        if (e.code === 'BracketLeft' || e.key === '[')  { e.preventDefault(); goBack(); return; }
+        if (e.code === 'BracketRight' || e.key === ']') { e.preventDefault(); goForward(); return; }
+      }
       // macOS conventions: ⌘↑ goes up a level, ⌘↓ opens the selection.
       if (e.metaKey && e.key === 'ArrowUp')   { e.preventDefault(); goUp(); return; }
       if (e.metaKey && e.key === 'ArrowDown') { e.preventDefault(); openSelected(); return; }
