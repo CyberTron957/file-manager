@@ -48,7 +48,18 @@ fn stem_of(path: &Path) -> String {
 
 fn dest_for(source: &Path, suffix: &str, ext: &str) -> PathBuf {
     let dir = source.parent().unwrap_or(source);
-    unique_dest(dir, &format!("{} {}.{}", stem_of(source), suffix, ext))
+    unique_dest(dir, &dest_name(&stem_of(source), suffix, ext))
+}
+
+/// `"{stem} {suffix}.{ext}"`, or `"{stem}.{ext}"` when there is no suffix
+/// (a format conversion only changes the extension; `unique_dest` still
+/// resolves a clash with the source).
+fn dest_name(stem: &str, suffix: &str, ext: &str) -> String {
+    if suffix.is_empty() {
+        format!("{stem}.{ext}")
+    } else {
+        format!("{stem} {suffix}.{ext}")
+    }
 }
 
 /// Run ffmpeg, treating exit status + stderr as the error channel.
@@ -363,6 +374,23 @@ mod tests {
             assert!(convert_args(f).is_ok(), "{f}");
         }
         assert!(convert_args("exe").is_err());
+    }
+
+    #[test]
+    fn dest_name_has_no_stray_space_without_suffix() {
+        assert_eq!(dest_name("clip", "", "gif"), "clip.gif");
+        assert_eq!(dest_name("clip", "trimmed", "mp4"), "clip trimmed.mp4");
+    }
+
+    #[test]
+    fn dest_for_same_extension_does_not_clobber_source() {
+        let dir = std::env::temp_dir().join(format!("fm-media-dest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("clip.mp4");
+        std::fs::write(&src, b"x").unwrap();
+        assert_eq!(dest_for(&src, "", "webm"), dir.join("clip.webm"));
+        assert_eq!(dest_for(&src, "", "mp4"), dir.join("clip copy.mp4"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
