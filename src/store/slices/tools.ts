@@ -450,7 +450,7 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
               for (const p of paths) await invoke('image_strip_metadata', { path: p });
               break;
             case 'toJpg':
-              for (const p of paths) await invoke('image_convert', { path: p, format: 'jpg', quality: 85, maxDim: null });
+              for (const p of paths) await invoke('image_convert', { path: p, format: 'jpeg', quality: 85, maxDim: null });
               break;
             case 'toPng':
               for (const p of paths) await invoke('image_convert', { path: p, format: 'png', quality: null, maxDim: null });

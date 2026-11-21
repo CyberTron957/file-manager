@@ -105,7 +105,7 @@ fn strip_in_place(_src: &Path, _dest: &Path) -> Result<(), String> {
 // ── Commands ────────────────────────────────────────────────
 
 /// Convert format, optionally resize to fit a max dimension, optionally set
-/// encode quality (jpeg/heic/webp only — sips ignores it elsewhere).
+/// encode quality (jpeg/heic only — sips ignores it elsewhere).
 #[tauri::command]
 pub async fn image_convert(
     path: String,
@@ -115,6 +115,11 @@ pub async fn image_convert(
 ) -> Result<String, String> {
     blocking(move || {
         let src = Path::new(&path);
+        // ImageIO decodes WebP but ships no encoder, so sips would fail with
+        // "Can't write format: org.webmproject.webp" after creating nothing.
+        if format.eq_ignore_ascii_case("webp") {
+            return Err("macOS can't write WebP images; pick another format".into());
+        }
         let ext = match format.as_str() {
             "jpeg" => "jpg",
             f => f,

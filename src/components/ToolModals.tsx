@@ -159,7 +159,9 @@ function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose: () => 
 
 // ── Image tools ─────────────────────────────────────────────
 
-const IMG_FORMATS = ['jpeg', 'png', 'heic', 'webp', 'tiff', 'bmp', 'gif'];
+// Output formats only. macOS ImageIO (and so `sips`) can read WebP but has
+// no WebP encoder, so offering it as a target could only ever fail.
+const IMG_FORMATS = ['jpeg', 'png', 'heic', 'tiff', 'bmp', 'gif'];
 
 function ImageToolsModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const { imageConvert, imageCompress, imageStrip } = useAppStore();
@@ -202,7 +204,7 @@ function ImageToolsModal({ paths, onClose }: { paths: string[]; onClose: () => v
           <select className="profile-terminal" value={format} onChange={e => setFormat(e.target.value)}>
             {IMG_FORMATS.map(f => <option key={f} value={f}>{f.toUpperCase()}</option>)}
           </select>
-          <label className="tool-check" title="JPEG/HEIC/WebP only">
+          <label className="tool-check" title="JPEG/HEIC only">
             quality <input type="range" min={10} max={100} value={quality}
               onChange={e => setQuality(Number(e.target.value))} /> {quality}
           </label>
