@@ -13,7 +13,7 @@ import {
   highlightSelectionMatches, searchKeymap, search,
   openSearchPanel, gotoLine,
 } from '@codemirror/search';
-import { appTheme } from './theme';
+import { systemTheme } from './theme';
 import { describeLanguage, loadLanguage } from './language';
 
 /**
@@ -90,6 +90,7 @@ export function CodeView({
   // the rest of the configuration.
   const langCompartment = useRef(new Compartment());
   const editableCompartment = useRef(new Compartment());
+  const themeCompartment = useRef(new Compartment());
 
   // Callbacks live in a ref so changing them never rebuilds the editor.
   const callbacks = useRef({ onChange, onSave, onCursorChange, onViewReady, onLanguageChange });
@@ -148,7 +149,7 @@ export function CodeView({
         saveKeymap,
         langCompartment.current.of([]),
         editableCompartment.current.of(EditorView.editable.of(editable)),
-        appTheme,
+        themeCompartment.current.of(systemTheme()),
         listener,
       ],
     });
@@ -196,6 +197,17 @@ export function CodeView({
     });
     return () => { cancelled = true; };
   }, [filename]);
+
+  // ── Follow the OS light/dark appearance live ─────────────
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: light)');
+    if (!mq) return;
+    const onChange = () => view.current?.dispatch({
+      effects: themeCompartment.current.reconfigure(systemTheme()),
+    });
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   // ── Toggle editability in place ──────────────────────────
   useEffect(() => {

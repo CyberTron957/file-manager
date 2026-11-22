@@ -13,7 +13,7 @@ import type { Extension } from '@codemirror/state';
  * are reused deliberately: a string literal is the same green as an image
  * file in the listing, which keeps the whole window feeling like one product.
  */
-const c = {
+const dark = {
   bgBase: '#0C0D12',
   bgSurface: '#13141C',
   bgOverlay: '#1A1B27',
@@ -35,10 +35,43 @@ const c = {
   zip: '#F6AD55',
   config: '#9F7AEA',
   folder: '#F0A500',
+  activeLine: 'rgba(255, 255, 255, 0.028)',
+  selectionMatch: 'rgba(124, 106, 247, 0.14)',
+};
+
+type Palette = typeof dark;
+
+/**
+ * Light mode: same roles, darker hues so tokens keep their contrast on a
+ * white page (the dark palette's pastels wash out there).
+ */
+const light: Palette = {
+  bgBase: '#F5F5F7',
+  bgSurface: '#FFFFFF',
+  bgOverlay: '#F2F2F4',
+  bgRaised: '#E5E5EA',
+  bgSelected: 'rgba(0, 122, 255, 0.18)',
+  border: 'rgba(0, 0, 0, 0.08)',
+  textPrimary: '#1D1D1F',
+  textSecondary: '#5E5E66',
+  textMuted: '#9A9AA2',
+  accent: '#007AFF',
+  accentDim: 'rgba(0, 122, 255, 0.12)',
+  code: '#0B5FCC',
+  image: '#1A7F37',
+  video: '#C62828',
+  audio: '#8E3FBF',
+  doc: '#0063CC',
+  pdf: '#B42318',
+  zip: '#A35200',
+  config: '#6F42C1',
+  folder: '#8A5A00',
+  activeLine: 'rgba(0, 0, 0, 0.035)',
+  selectionMatch: 'rgba(0, 122, 255, 0.12)',
 };
 
 /** Layout, colors and scrollbars for the editor chrome. */
-export const editorTheme = EditorView.theme({
+const editorTheme = (c: Palette, isDark: boolean) => EditorView.theme({
   '&': {
     height: '100%',
     fontSize: '12px',
@@ -73,9 +106,9 @@ export const editorTheme = EditorView.theme({
     padding: '0 8px 0 12px',
     minWidth: '38px',
   },
-  '.cm-activeLine': { backgroundColor: 'rgba(255, 255, 255, 0.028)' },
+  '.cm-activeLine': { backgroundColor: c.activeLine },
   '.cm-activeLineGutter': {
-    backgroundColor: 'rgba(255, 255, 255, 0.028)',
+    backgroundColor: c.activeLine,
     color: c.textSecondary,
   },
   '&.cm-focused .cm-cursor': { borderLeftColor: c.accent, borderLeftWidth: '2px' },
@@ -84,7 +117,7 @@ export const editorTheme = EditorView.theme({
     backgroundColor: c.bgSelected,
   },
   '&.cm-focused': { outline: 'none' },
-  '.cm-selectionMatch': { backgroundColor: 'rgba(124, 106, 247, 0.14)' },
+  '.cm-selectionMatch': { backgroundColor: c.selectionMatch },
   '.cm-searchMatch': {
     backgroundColor: 'rgba(240, 165, 0, 0.22)',
     outline: `1px solid rgba(240, 165, 0, 0.5)`,
@@ -185,10 +218,10 @@ export const editorTheme = EditorView.theme({
     fontSize: '15px',
   },
   '.cm-dialog-close:hover': { color: c.textPrimary },
-}, { dark: true });
+}, { dark: isDark });
 
 /** Token colors. Grouped by role so related tags stay visually consistent. */
-export const highlightStyle = HighlightStyle.define([
+const highlightStyle = (c: Palette) => HighlightStyle.define([
   { tag: t.comment, color: c.textMuted, fontStyle: 'italic' },
 
   { tag: [t.keyword, t.moduleKeyword, t.controlKeyword], color: c.audio },
@@ -226,4 +259,14 @@ export const highlightStyle = HighlightStyle.define([
 ]);
 
 /** The full visual bundle: chrome plus token colors. */
-export const appTheme: Extension = [editorTheme, syntaxHighlighting(highlightStyle)];
+export const darkTheme: Extension = [editorTheme(dark, true), syntaxHighlighting(highlightStyle(dark))];
+export const lightTheme: Extension = [editorTheme(light, false), syntaxHighlighting(highlightStyle(light))];
+/** Kept for callers that predate light mode. */
+export const appTheme: Extension = darkTheme;
+
+/** The theme matching the OS appearance right now. */
+export function systemTheme(): Extension {
+  const prefersLight = typeof window !== 'undefined'
+    && window.matchMedia?.('(prefers-color-scheme: light)').matches;
+  return prefersLight ? lightTheme : darkTheme;
+}
