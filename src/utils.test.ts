@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   formatSize, formatDate, joinPath, pathParts, sortEntries, getFileType, uniqueName,
-  isArchiveName, archiveSplit, groupEntries, gitBadge, iconCellGeometry,
+  isArchiveName, archiveSplit, groupEntries, gitBadge, iconCellGeometry, friendlyOpenError,
 } from './utils';
 import type { FileEntry } from './types';
 
@@ -326,5 +326,23 @@ describe('iconCellGeometry', () => {
     expect(iconCellGeometry(32)).toEqual({ minW: 90, h: 92 });
     expect(iconCellGeometry(64)).toEqual({ minW: 100, h: 124 });
     expect(iconCellGeometry(256)).toEqual({ minW: 292, h: 316 });
+  });
+});
+
+describe('friendlyOpenError', () => {
+  it('names the folder and explains permission errors', () => {
+    expect(friendlyOpenError('/a/Locked folder', 'Permission denied (os error 13)'))
+      .toBe("Can't open “Locked folder”: you don't have permission to view it.");
+  });
+  it('distinguishes a dangling link from a missing folder', () => {
+    expect(friendlyOpenError('/a/broken-link', 'Path does not exist: /a/broken-link', true))
+      .toBe("Can't open “broken-link”: the item it links to no longer exists.");
+    expect(friendlyOpenError('/a/old', 'Path does not exist: /a/old'))
+      .toMatch(/^Can't open “old”: it no longer exists/);
+  });
+  it('handles non-folders and falls back to the raw message', () => {
+    expect(friendlyOpenError('/a/n.txt', 'Path is not a directory: /a/n.txt'))
+      .toBe("Can't open “n.txt”: it isn't a folder.");
+    expect(friendlyOpenError('/a/x', 'disk on fire')).toBe("Can't open “x”: disk on fire");
   });
 });

@@ -122,16 +122,50 @@ describe('navigate', () => {
     expect(s.entries.map(e => e.path)).toEqual(['/fast/f.txt']);
   });
 
-  it('records an error and raises a toast when the listing fails', async () => {
-    invoke.mockRejectedValue('Permission denied');
+  it('shows a friendly banner and toast when the first listing fails', async () => {
+    invoke.mockRejectedValue('Permission denied (os error 13)');
 
-    await useAppStore.getState().navigate('/root');
+    const ok = await useAppStore.getState().navigate('/root');
 
     const s = useAppStore.getState();
-    expect(s.error).toContain('Permission denied');
+    expect(ok).toBe(false);
+    expect(s.error).toBe("Can't open “root”: you don't have permission to view it.");
     expect(s.entries).toEqual([]);
     expect(s.loading).toBe(false);
-    expect(s.toasts.at(-1)).toMatchObject({ type: 'error' });
+    expect(s.toasts.at(-1)).toMatchObject({ type: 'error', message: s.error });
+  });
+
+  it('stays in the current folder, selection intact, when a destination fails', async () => {
+    useAppStore.setState({
+      currentPath: '/dir',
+      entries: [entry({ path: '/dir/Locked', name: 'Locked', is_dir: true })],
+      history: ['/dir'], historyIndex: 0,
+      selected: new Set(['/dir/Locked']), cursorPath: '/dir/Locked', anchorPath: '/dir/Locked',
+      searchQuery: 'Lo',
+    });
+    invoke.mockRejectedValue('Permission denied (os error 13)');
+
+    await useAppStore.getState().navigate('/dir/Locked');
+
+    const s = useAppStore.getState();
+    expect(s.currentPath).toBe('/dir');
+    expect(s.error).toBeNull();
+    expect(s.history).toEqual(['/dir']);
+    expect([...s.selected]).toEqual(['/dir/Locked']);
+    expect(s.cursorPath).toBe('/dir/Locked');
+    expect(s.searchQuery).toBe('Lo');
+    expect(s.toasts.at(-1)?.message).toBe("Can't open “Locked”: you don't have permission to view it.");
+  });
+
+  it('restores the history position when going back fails', async () => {
+    useAppStore.setState({ currentPath: '/b', history: ['/gone', '/b'], historyIndex: 1 });
+    invoke.mockRejectedValue('Path does not exist: /gone');
+
+    useAppStore.getState().goBack();
+    await vi.waitFor(() => expect(useAppStore.getState().toasts.length).toBeGreaterThan(0));
+
+    expect(useAppStore.getState().historyIndex).toBe(1);
+    expect(useAppStore.getState().currentPath).toBe('/b');
   });
 
   it('truncates forward history when navigating after going back', async () => {

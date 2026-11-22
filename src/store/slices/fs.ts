@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { FileEntry, DirListing } from '../../types';
 import type { SliceCreator } from '../types';
-import { uniqueName, joinPath, isArchiveName, archiveSplit } from '../../utils';
+import { uniqueName, joinPath, isArchiveName, archiveSplit, friendlyOpenError } from '../../utils';
 
 /**
  * Bumped on every navigation — and only navigation. A listing that resolves
@@ -61,7 +61,8 @@ export interface FsSlice {
   /** True while a long write operation (copy/move/trash) is in flight. */
   busy: boolean;
 
-  navigate: (path: string, push?: boolean) => Promise<void>;
+  /** Resolves false when the folder couldn't be listed (the view stays put). */
+  navigate: (path: string, push?: boolean) => Promise<boolean>;
   goBack: () => void;
   goForward: () => void;
   goUp: () => void;
@@ -93,6 +94,9 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     const { history, historyIndex, showHidden } = get();
     const seq = ++listSeq;
     navPending = seq;
+    // What the user had, so a failed navigation can leave them exactly here.
+    const before = (({ selected, anchorPath, cursorPath, searchQuery, entries }) =>
+      ({ selected, anchorPath, cursorPath, searchQuery, entries }))(get());
 
     clearSpinner();
     spinnerTimer = setTimeout(() => {
@@ -111,7 +115,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
 
     try {
       const listing: DirListing = await invoke('list_directory', { path, showHidden });
-      if (seq !== listSeq) return; // superseded by a newer navigation
+      if (seq !== listSeq) return true; // superseded by a newer navigation
       navPending = 0;
       clearSpinner();
 
@@ -133,14 +137,25 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
       void get().syncGitFor(listing.path);
       // Recursive sizes for the size column run behind the listing.
       void get().loadFolderSizes(listing.path);
+      return true;
     } catch (e) {
-      if (seq !== listSeq) return;
+      if (seq !== listSeq) return false;
       navPending = 0;
       clearSpinner();
-      // Keep the current listing: the failed destination must not blank out
-      // the folder the user is still looking at.
-      set({ loading: false, error: String(e) });
-      get().addToast(String(e), 'error');
+      const target = before.entries.find(x => x.path === path);
+      const msg = friendlyOpenError(path, e, target?.is_symlink ?? false);
+      if (get().currentPath) {
+        // Stay where we are: title, tab, breadcrumbs and status bar all
+        // still describe this folder, so restore its selection and search
+        // too and just say why the destination didn't open.
+        const { selected, anchorPath, cursorPath, searchQuery } = before;
+        set({ loading: false, selected, anchorPath, cursorPath, searchQuery });
+      } else {
+        // Nothing to fall back to (first load): the banner is the content.
+        set({ loading: false, error: msg });
+      }
+      get().addToast(msg, 'error');
+      return false;
     }
   },
 
@@ -148,7 +163,10 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     const { history, historyIndex, navigate } = get();
     if (historyIndex > 0) {
       set({ historyIndex: historyIndex - 1 });
-      navigate(history[historyIndex - 1], false);
+      void navigate(history[historyIndex - 1], false).then(ok => {
+        // The entry didn't open: we're still on the old one.
+        if (!ok && get().historyIndex === historyIndex - 1) set({ historyIndex });
+      });
     }
   },
 
@@ -156,7 +174,9 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     const { history, historyIndex, navigate } = get();
     if (historyIndex < history.length - 1) {
       set({ historyIndex: historyIndex + 1 });
-      navigate(history[historyIndex + 1], false);
+      void navigate(history[historyIndex + 1], false).then(ok => {
+        if (!ok && get().historyIndex === historyIndex + 1) set({ historyIndex });
+      });
     }
   },
 
@@ -222,7 +242,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
         : path;
       await invoke('open_file', { path: target });
     } catch (e) {
-      addToast(`Cannot open: ${String(e)}`, 'error');
+      addToast(friendlyOpenError(path, e, item?.is_symlink ?? false), 'error');
     }
   },
 

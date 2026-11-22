@@ -332,3 +332,26 @@ export function gitBadge(xy: string | undefined): GitBadge | null {
     default: return null;
   }
 }
+
+/**
+ * A human sentence for a folder that can't be listed, naming the folder.
+ * The backend's messages are raw ("Permission denied (os error 13)",
+ * "Path does not exist: /full/path").
+ */
+export function friendlyOpenError(path: string, err: unknown, isSymlink = false): string {
+  const raw = String(err);
+  const name = path.split('/').filter(Boolean).pop() ?? path;
+  const q = `“${name}”`;
+  if (/permission denied|os error 13|operation not permitted|os error 1\b/i.test(raw)) {
+    return `Can't open ${q}: you don't have permission to view it.`;
+  }
+  if (/does not exist|no such file|os error 2\b|not found/i.test(raw)) {
+    return isSymlink
+      ? `Can't open ${q}: the item it links to no longer exists.`
+      : `Can't open ${q}: it no longer exists. It may have been moved or deleted.`;
+  }
+  if (/not a directory|os error 20\b/i.test(raw)) {
+    return `Can't open ${q}: it isn't a folder.`;
+  }
+  return `Can't open ${q}: ${raw}`;
+}

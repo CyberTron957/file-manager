@@ -27,6 +27,11 @@ pub fn open_external(url: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn open_file(path: String) -> Result<(), String> {
+    // `open` is spawned, not awaited, so its own "file does not exist"
+    // error would be lost. exists() follows symlinks: a dangling link fails.
+    if !std::path::Path::new(&path).exists() {
+        return Err(format!("Path does not exist: {path}"));
+    }
     #[cfg(target_os = "macos")]
     std::process::Command::new("open").arg(&path).spawn().map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
