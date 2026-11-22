@@ -1551,6 +1551,12 @@ input {
 /* An agent whose CLI isn't installed: same glyph, visibly unavailable. */
 .ctx-icon-dim { opacity: 0.4; }
 
+/* Open With: each app's real icon, and long names (or two copies of one app,
+   told apart by folder) cut short rather than stretching the submenu. */
+.ctx-app-icon { display: block; width: 16px; height: 16px; object-fit: contain; }
+.ctx-item-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-submenu { max-width: 360px; }
+
 .ctx-separator {
   height: 1px;
   background: var(--border);

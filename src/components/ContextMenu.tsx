@@ -1,14 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { isArchiveName, archiveSplit } from '../utils';
 import { annotateMenu, useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import type { GroupBy, SortCol } from '../types';
+import { AppIcon, appLabels, useAppsFor } from './OpenWith';
 
 // Glyphs shared by several rows (Material-style 24×24 paths, like the rest).
 const TERMINAL_ICON = 'M20 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V6a2 2 0 00-2-2zm0 14H4V8h16v10zm-2-1h-6v-2h6v2zM7.5 17l-1.41-1.41L8.67 13l-2.59-2.59L7.5 9l4 4-4 4z';
 const AGENT_ICON = 'M12 2l1.5 4.5L18 8l-4.5 1.5L12 14l-1.5-4.5L6 8l4.5-1.5L12 2zm6 10l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6zM6 14l.7 2.1 2.1.7-2.1.7L6 19.6l-.7-2.1-2.1-.7 2.1-.7L6 14z';
+const OPEN_WITH_ICON = 'M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z';
 const TOOLS_ICON = 'M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z';
 
 /**
@@ -107,6 +109,17 @@ export function ContextMenu() {
 
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuSize, setMenuSize] = useState({ w: 0, h: 0 });
+
+  // Open With looks up apps for the right-clicked file as soon as the menu
+  // opens, so the submenu is filled by the time the pointer reaches it.
+  // Folders and archive members (no real file to hand over) get no submenu.
+  const openWithPath = (() => {
+    const t = contextMenu?.targetPath;
+    if (!t || archiveSplit(t)?.inner) return null;
+    const e = entries.find(x => x.path === t);
+    return e && !e.is_dir ? e.path : null;
+  })();
+  const apps = useAppsFor(openWithPath);
   useMenuKeyboard(menuRef, Boolean(contextMenu), {
     focusFirst: contextMenu?.keyboard,
     label: contextMenu?.targetPath ? 'Item actions' : 'Folder actions',
@@ -190,6 +203,24 @@ export function ContextMenu() {
 
   const close = () => setContextMenu(null);
 
+  const openWith = async (paths: string[], app: string) => {
+    try {
+      await invoke('open_with', { paths, app });
+    } catch (e) {
+      useAppStore.getState().addToast(`Couldn't open: ${String(e)}`, 'error');
+    }
+  };
+
+  // The system's own "Choose Application" sheet for anything not listed.
+  const openWithOther = async (paths: string[]) => {
+    try {
+      const app = await invoke<string | null>('choose_application');
+      if (app) await openWith(paths, app);
+    } catch (e) {
+      useAppStore.getState().addToast(`Couldn't open: ${String(e)}`, 'error');
+    }
+  };
+
   const action = (fn: () => void) => () => { fn(); close(); };
 
   const Icon = ({ d }: { d: string }) => (
@@ -230,6 +261,32 @@ export function ContextMenu() {
             Open
             <span className="ctx-shortcut">↵</span>
           </div>
+
+          {openWithPath && files.length > 0 && (
+            <Submenu label="Open With" icon={<Icon d={OPEN_WITH_ICON} />}>
+              {apps === null && <div className="ctx-item disabled">Loading…</div>}
+              {apps?.length === 0 && <div className="ctx-item disabled">No apps found</div>}
+              {apps && appLabels(apps).map((label, i) => (
+                <Fragment key={apps[i].path}>
+                  <div
+                    className="ctx-item"
+                    onClick={action(() => void openWith(files.map(f => f.path), apps[i].path))}
+                  >
+                    <span className="ctx-item-icon"><AppIcon path={apps[i].path} /></span>
+                    <span className="ctx-item-label">{label}</span>
+                    {apps[i].is_default && <span className="ctx-shortcut">default</span>}
+                  </div>
+                  {/* The default stands apart from the alternatives, as in Finder. */}
+                  {apps[i].is_default && apps.length > 1 && <div className="ctx-separator" />}
+                </Fragment>
+              ))}
+              <div className="ctx-separator" />
+              <div className="ctx-item" onClick={action(() => void openWithOther(files.map(f => f.path)))}>
+                <span className="ctx-item-icon" />
+                Other…
+              </div>
+            </Submenu>
+          )}
 
           {targetIsDir && (
             <div className="ctx-item" onClick={action(() => openInTerminal(targetPath))}>

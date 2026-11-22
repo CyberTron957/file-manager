@@ -135,7 +135,10 @@ pub fn prune_thumb_cache(dir: &Path, max_bytes: u64, target_bytes: u64) {
 
 fn thumbnail_bytes(path: &Path, size: u32, cache_dir: &Path) -> Result<Vec<u8>, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() {
+    // An `.app` is a folder on disk but one file to the user — Quick Look
+    // renders its icon (the Open With menu shows these).
+    let is_app = meta.is_dir() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"));
+    if !meta.is_file() && !is_app {
         return Err("not a file".into());
     }
     let key = cache_key(path, size, &meta);
@@ -291,13 +294,20 @@ fn quicklook_thumb(path: &Path, size: u32) -> Result<Vec<u8>, String> {
     autoreleasepool(|_| {
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
         // Thumbnail only — never Icon; the frontend has its own type icons.
+        // The exception is an application, whose icon is the point.
+        let is_app = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"));
+        let kinds = if is_app {
+            QLThumbnailGenerationRequestRepresentationTypes::Icon
+        } else {
+            QLThumbnailGenerationRequestRepresentationTypes::Thumbnail
+        };
         let req = unsafe {
             QLThumbnailGenerationRequest::initWithFileAtURL_size_scale_representationTypes(
                 QLThumbnailGenerationRequest::alloc(),
                 &url,
                 CGSize::new(size as f64, size as f64),
                 1.0,
-                QLThumbnailGenerationRequestRepresentationTypes::Thumbnail,
+                kinds,
             )
         };
         let (tx, rx) = mpsc::channel::<Result<Vec<u8>, String>>();

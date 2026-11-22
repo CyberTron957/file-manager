@@ -178,3 +178,122 @@ mod tests {
         }
     }
 }
+
+/// An application that can open a given file, for the "Open With" submenu.
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct AppChoice {
+    /// Display name — the bundle name without `.app`.
+    pub name: String,
+    /// The `.app` bundle path; the frontend thumbnails it for the icon.
+    pub path: String,
+    /// The app a double-click would use.
+    pub is_default: bool,
+}
+
+/// Apps Launch Services says can open `path`, default first, then by name.
+/// Duplicate bundles of one app (e.g. an old copy in ~/Downloads) are kept
+/// apart by path but share a name, so the frontend can disambiguate.
+#[tauri::command]
+pub async fn apps_for_file(path: String) -> Result<Vec<AppChoice>, String> {
+    crate::util::blocking(move || apps_for_file_sync(&path)).await
+}
+
+#[cfg(target_os = "macos")]
+fn apps_for_file_sync(path: &str) -> Result<Vec<AppChoice>, String> {
+    use objc2::rc::autoreleasepool;
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+
+    if !std::path::Path::new(path).exists() {
+        return Err(format!("Path does not exist: {path}"));
+    }
+    autoreleasepool(|_| {
+        let ws = NSWorkspace::sharedWorkspace();
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let url_path = |u: &NSURL| u.path().map(|p| p.to_string());
+
+        let default = ws.URLForApplicationToOpenURL(&url).and_then(|u| url_path(&u));
+        let mut seen = std::collections::HashSet::new();
+        let mut apps: Vec<AppChoice> = ws
+            .URLsForApplicationsToOpenURL(&url)
+            .iter()
+            .filter_map(|u| url_path(&u))
+            .filter(|p| seen.insert(p.clone()))
+            .map(|p| AppChoice {
+                name: std::path::Path::new(&p)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.clone()),
+                is_default: default.as_deref() == Some(p.as_str()),
+                path: p,
+            })
+            .collect();
+        apps.sort_by(|a, b| {
+            b.is_default
+                .cmp(&a.is_default)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(apps)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apps_for_file_sync(_path: &str) -> Result<Vec<AppChoice>, String> {
+    Ok(Vec::new())
+}
+
+/// Opens `paths` with the application bundle at `app`.
+#[tauri::command]
+pub fn open_with(paths: Vec<String>, app: String) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    if let Some(missing) = paths.iter().find(|p| !std::path::Path::new(p).exists()) {
+        return Err(format!("Path does not exist: {missing}"));
+    }
+    if !std::path::Path::new(&app).exists() {
+        return Err(format!("Application not found: {app}"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // `-a` takes the bundle path; `--` ends options so a file named
+        // like a flag stays a file.
+        std::process::Command::new("open")
+            .arg("-a")
+            .arg(&app)
+            .arg("--")
+            .args(&paths)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("Open With is only available on macOS".into())
+}
+
+/// The system "Choose Application" dialog. Returns the picked bundle's path,
+/// or None when the user cancels.
+#[tauri::command]
+pub async fn choose_application() -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::util::blocking(|| {
+            let out = std::process::Command::new("osascript")
+                .args([
+                    "-e",
+                    "POSIX path of (choose application with prompt \"Choose an application to open the document.\" as alias)",
+                ])
+                .output()
+                .map_err(|e| e.to_string())?;
+            // Cancel exits non-zero (error -128): not an error to report.
+            if !out.status.success() {
+                return Ok(None);
+            }
+            let p = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
+            Ok((!p.is_empty()).then_some(p))
+        })
+        .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(None)
+}

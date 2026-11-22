@@ -184,6 +184,9 @@ pub fn run() {
             locations::get_home_dir,
             // External applications
             system::open_file,
+            system::apps_for_file,
+            system::open_with,
+            system::choose_application,
             system::open_in_terminal,
             system::open_external,
             // Windows & shared clipboard
