@@ -91,6 +91,23 @@ export function Toolbar() {
         </div>
       )}
 
+      {/* Branch chip sits with the title (left-aligned) rather than inside the
+          right-hand button group, so entering a repo doesn't shove the view
+          toggles ~70px sideways. */}
+      {gitRoot && !editingPath && (
+        <button
+          className={`toolbar-branch${gitPanelOpen ? ' active' : ''}`}
+          onClick={() => toggleGitPanel()}
+          title="Git panel (⌘⇧G)"
+        >
+          <span className="git-branch-label">
+            {gitDetached ? 'detached' : gitBranch}
+            {gitAhead > 0 && `↑${gitAhead}`}
+            {gitBehind > 0 && `↓${gitBehind}`}
+          </span>
+        </button>
+      )}
+
       <div className="toolbar-spacer" />
 
       {/* View mode toggles */}
@@ -175,13 +192,6 @@ export function Toolbar() {
             <circle cx="18" cy="8" r="2.2" />
             <path d="M6 7.4v9.2M18 10.2c0 3.5-2.8 4.8-6.2 4.8" fill="none" stroke="currentColor" strokeWidth="1.6" />
           </svg>
-          {gitRoot && (
-            <span className="git-branch-label">
-              {gitDetached ? 'detached' : gitBranch}
-              {gitAhead > 0 && `↑${gitAhead}`}
-              {gitBehind > 0 && `↓${gitBehind}`}
-            </span>
-          )}
         </button>
 
         {/* Agent / terminal launcher */}

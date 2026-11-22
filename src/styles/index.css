@@ -2512,6 +2512,19 @@ input[type='checkbox'] { accent-color: var(--accent); }
 
 /* ── Toolbar git button / agent menu ─────────── */
 .git-panel-btn { display: flex; align-items: center; gap: 5px; }
+.toolbar-branch {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  background: var(--seg-bg);
+  flex-shrink: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.toolbar-branch:hover { background: var(--bg-hover); }
+.toolbar-branch.active .git-branch-label { color: var(--accent); }
 .git-branch-label {
   font-size: 11px;
   color: var(--text-secondary);
