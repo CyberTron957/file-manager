@@ -877,6 +877,27 @@ describe('transfer', () => {
     expect(useAppStore.getState().toasts.some(t => t.message.includes('Copy failed'))).toBe(true);
   });
 
+  it('skips a move into the folder the items are already in', async () => {
+    invoke.mockResolvedValue('job-1');
+    const st = () => useAppStore.getState();
+
+    // Dropped back where it came from: no job at all.
+    await st().transfer(['/dir/a'], '/dir', false);
+    await st().transfer(['/a'], '/', false);
+    expect(invoke).not.toHaveBeenCalledWith('start_transfer', expect.anything());
+
+    // Mixed: only the item from elsewhere moves.
+    await st().transfer(['/dir/a', '/other/b'], '/dir/', false);
+    expect(invoke).toHaveBeenCalledWith('start_transfer', {
+      sources: ['/other/b'], destDir: '/dir/', copy: false,
+    });
+
+    // A copy into the same folder is a duplicate, and still runs.
+    invoke.mockClear();
+    await st().transfer(['/dir/a'], '/dir', true);
+    expect(invoke).toHaveBeenCalledWith('start_transfer', expect.objectContaining({ copy: true }));
+  });
+
   it('does nothing when given no sources', async () => {
     await useAppStore.getState().transfer([], '/dest', false);
     expect(invoke).not.toHaveBeenCalled();

@@ -81,6 +81,17 @@ export const createTransfersSlice: SliceCreator<TransfersSlice> = (set, get) => 
   redoLabel: null,
 
   transfer: async (sources, destDir, copy) => {
+    // Moving an item into the folder it already lives in is a no-op — a
+    // drag that ends where it started, or a cut pasted straight back. Drop
+    // those before they become a job (and a "Moved 0 items" toast).
+    // Copies stay: Finder duplicates an Option-drag into the same folder.
+    if (!copy) {
+      const dest = destDir.replace(/\/+$/, '') || '/';
+      sources = sources.filter(p => {
+        const parent = p.slice(0, p.lastIndexOf('/')) || '/';
+        return parent !== dest;
+      });
+    }
     if (!sources.length) return;
     try {
       await invoke('start_transfer', { sources, destDir, copy });
@@ -180,6 +191,9 @@ export const createTransfersSlice: SliceCreator<TransfersSlice> = (set, get) => 
         const s = get();
         if (p.outcome === 'done') {
           const n = p.moved.length;
+          // Nothing moved and nothing failed (every conflict skipped): there's
+          // no news to report.
+          if (n === 0 && !p.failed.length) { void s.refreshJournal(); return; }
           s.addToast(
             `${p.copy ? 'Copied' : 'Moved'} ${n} item${n === 1 ? '' : 's'}` +
               (p.failed.length ? ` · ${p.failed.length} failed` : ''),
