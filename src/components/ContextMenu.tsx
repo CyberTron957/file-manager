@@ -1,8 +1,84 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { isArchiveName, archiveSplit } from '../utils';
 import type { GroupBy, SortCol } from '../types';
+
+// Glyphs shared by several rows (Material-style 24×24 paths, like the rest).
+const TERMINAL_ICON = 'M20 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V6a2 2 0 00-2-2zm0 14H4V8h16v10zm-2-1h-6v-2h6v2zM7.5 17l-1.41-1.41L8.67 13l-2.59-2.59L7.5 9l4 4-4 4z';
+const AGENT_ICON = 'M12 2l1.5 4.5L18 8l-4.5 1.5L12 14l-1.5-4.5L6 8l4.5-1.5L12 2zm6 10l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6zM6 14l.7 2.1 2.1.7-2.1.7L6 19.6l-.7-2.1-2.1-.7 2.1-.7L6 14z';
+const TOOLS_ICON = 'M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z';
+
+/**
+ * A row that flies out a submenu beside itself (hover or click), flipped to
+ * the left near the window's right edge and clamped vertically. It renders
+ * through a portal: the menu's backdrop-filter and scroll overflow would
+ * otherwise contain and clip a fixed-position child.
+ */
+function Submenu({ label, icon, children }: {
+  label: string;
+  icon: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const subRef = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<number | undefined>(undefined);
+
+  const show = () => { window.clearTimeout(closeTimer.current); setOpen(true); };
+  // A short grace period lets the pointer cross the gap into the submenu.
+  const hide = () => {
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => setOpen(false), 180);
+  };
+  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+
+  useLayoutEffect(() => {
+    if (!open || !rowRef.current || !subRef.current) { setPos(null); return; }
+    const r = rowRef.current.getBoundingClientRect();
+    const w = subRef.current.offsetWidth;
+    const h = subRef.current.offsetHeight;
+    let left = r.right + 2;
+    if (left + w > window.innerWidth - 8) left = Math.max(8, r.left - w - 2);
+    const top = Math.max(8, Math.min(r.top - 6, window.innerHeight - h - 8));
+    setPos({ left, top });
+  }, [open]);
+
+  return (
+    <div
+      ref={rowRef}
+      className={`ctx-item ctx-submenu-row${open ? ' open' : ''}`}
+      role="menuitem"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onMouseEnter={show}
+      onMouseLeave={hide}
+      onClick={show}
+    >
+      <span className="ctx-item-icon">{icon}</span>
+      {label}
+      <span className="ctx-shortcut ctx-chevron">›</span>
+      {open && createPortal(
+        <div
+          ref={subRef}
+          className="context-menu ctx-submenu"
+          role="menu"
+          onMouseEnter={show}
+          onMouseLeave={hide}
+          onContextMenu={e => e.preventDefault()}
+          style={pos
+            ? { left: pos.left, top: pos.top, maxHeight: window.innerHeight - 16, overflowY: 'auto' }
+            : { left: 0, top: 0, visibility: 'hidden' }}
+        >
+          {children}
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
+}
 
 export function ContextMenu() {
   const {
@@ -39,7 +115,9 @@ export function ContextMenu() {
     if (!contextMenu) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setContextMenu(null); };
     const onDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      // The Tools submenu is portalled out of the menu's DOM subtree.
+      const inSubmenu = (e.target as Element | null)?.closest?.('.ctx-submenu');
+      if (menuRef.current && !menuRef.current.contains(e.target as Node) && !inSubmenu) {
         setContextMenu(null);
       }
     };
@@ -127,7 +205,7 @@ export function ContextMenu() {
         <>
           <div className="ctx-item" onClick={action(openSelected)}>
             <span className="ctx-item-icon">
-              <Icon d="M8 5v14l11-7z" />
+              <Icon d="M10.09 15.59L11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.59zM19 3H5a2 2 0 00-2 2v4h2V5h14v14H5v-4H3v4a2 2 0 002 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" />
             </span>
             Open
             <span className="ctx-shortcut">↵</span>
@@ -136,7 +214,7 @@ export function ContextMenu() {
           {targetIsDir && (
             <div className="ctx-item" onClick={action(() => openInTerminal(targetPath))}>
               <span className="ctx-item-icon">
-                <Icon d="M20 19v1H4v-1l1-1v-5.2c0-2.4 1.6-4.5 4-5.2V7a2 2 0 014 0v.6c2.4.7 4 2.8 4 5.2V18l1 1zm-7 2a1 1 0 01-2 0h2z" />
+                <Icon d={TERMINAL_ICON} />
               </span>
               Open in Terminal
             </div>
@@ -150,9 +228,11 @@ export function ContextMenu() {
                 key={p.id}
                 className="ctx-item"
                 onClick={action(() => void launchAgent(p.id, targetPath))}
-                title={p.command}
+                title={profileInstalled(p) ? p.command : `${p.command} (not installed)`}
               >
-                <span className={`agent-dot${profileInstalled(p) ? ' on' : ''}`} />
+                <span className={`ctx-item-icon${profileInstalled(p) ? '' : ' ctx-icon-dim'}`}>
+                  <Icon d={AGENT_ICON} />
+                </span>
                 Open {p.name} Here
               </div>
             ))}
@@ -224,7 +304,7 @@ export function ContextMenu() {
           {!insideArchive && files.length > 0 && (
             <>
               <div className="ctx-separator" />
-              <div className="ctx-label">Tools</div>
+              <Submenu label="Tools" icon={<Icon d={TOOLS_ICON} />}>
 
               {allPdfs && pdfs.length > 1 && (
                 <div className="ctx-item" onClick={action(() => void pdfMerge(pdfs.map(e => e.path)))}>
@@ -269,7 +349,7 @@ export function ContextMenu() {
                   </div>
                   <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'pdfRedact', path: pdfs[0].path }))}>
                     <span className="ctx-item-icon">
-                      <Icon d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM5 12l7-7 7 7-7 7-7-7z" />
+                      <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zM7 11h10v3H7v-3zm0 5h6v2H7v-2zm6-7V3.5L18.5 9H13z" />
                     </span>
                     Redact…
                   </div>
@@ -294,7 +374,7 @@ export function ContextMenu() {
               {files.length === 1 && IMG_EXTS.has(files[0].ext) && (
                 <div className="ctx-item" onClick={action(() => void removeBackground(files[0].path))}>
                   <span className="ctx-item-icon">
-                    <Icon d="M12 2a10 10 0 100 20 10 10 0 000-20zm0 18a8 8 0 110-16 8 8 0 010 16zm0-13l-5 7h3v4h4v-4h3l-5-7z" />
+                    <Icon d="M7.5 5.6L10 7 8.6 4.5 10 2 7.5 3.4 5 2l1.4 2.5L5 7zm12 9.8L17 14l1.4 2.5L17 19l2.5-1.4L22 19l-1.4-2.5L22 14zM22 2l-2.5 1.4L17 2l1.4 2.5L17 7l2.5-1.4L22 7l-1.4-2.5zm-7.63 5.29a1 1 0 00-1.41 0L1.29 18.96a1 1 0 000 1.41l2.34 2.34c.39.39 1.02.39 1.41 0L16.7 11.05a1 1 0 000-1.41l-2.33-2.35zm-1.03 5.49l-2.12-2.12 2.44-2.44 2.12 2.12-2.44 2.44z" />
                   </span>
                   Remove Background
                 </div>
@@ -367,11 +447,30 @@ export function ContextMenu() {
               {singleSelected && !targetIsDir && (
                 <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'checksums', path: targetPath }))}>
                   <span className="ctx-item-icon">
-                    <Icon d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+                    <Icon d="M20 10V8h-4V4h-2v4h-4V4H8v4H4v2h4v4H4v2h4v4h2v-4h4v4h2v-4h4v-2h-4v-4h4zm-6 4h-4v-4h4v4z" />
                   </span>
                   Checksums…
                 </div>
               )}
+
+              {files.length === 1 && (
+                <>
+                  <div className="ctx-separator" />
+                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'meta', path: files[0].path }))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M4 4h16v4H4V4zm0 6h16v2H4v-2zm0 4h16v2H4v-2zm0 4h10v2H4v-2z" />
+                    </span>
+                    Inspect Metadata…
+                  </div>
+                  <div className="ctx-item" onClick={action(() => void sanitizeFile(files[0].path))}>
+                    <span className="ctx-item-icon">
+                      <Icon d="M12 2l8 4v6c0 5-3.5 9.4-8 10-4.5-.6-8-5-8-10V6l8-4zm-1 13.6l5-5-1.4-1.4-3.6 3.6-1.6-1.6-1.4 1.4 3 3z" />
+                    </span>
+                    Sanitized Copy
+                  </div>
+                </>
+              )}
+              </Submenu>
             </>
           )}
 
@@ -400,7 +499,7 @@ export function ContextMenu() {
           {!insideArchive && files.length > 0 && files.length === selEntries.length && (
             <div className="ctx-item danger" onClick={action(() => openToolModal({ kind: 'secureDelete', paths: files.map(e => e.path) }))}>
               <span className="ctx-item-icon">
-                <Icon d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 15h2v-2h-2v2zm0-4h2V7h-2v6z" />
+                <Icon d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zm2.46-7.12l1.41-1.41L12 12.59l2.12-2.12 1.41 1.41L13.41 14l2.12 2.12-1.41 1.41L12 15.41l-2.12 2.12-1.41-1.41L10.59 14l-2.13-2.12zM15.5 4l-1-1h-5l-1 1H5v2h14V4z" />
               </span>
               Secure Delete…
             </div>
@@ -414,7 +513,7 @@ export function ContextMenu() {
               pinToSidebar(targetPath, name);
             })}>
               <span className="ctx-item-icon">
-                <Icon d="M16 11V3H8v6H2v12h20V11h-6zm-6-6h4v6h-4V5zm10 14H4v-8h6v2h4v-2h6v8z" />
+                <Icon d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z" />
               </span>
               Pin to Sidebar
             </div>
@@ -432,28 +531,10 @@ export function ContextMenu() {
 
           {/* Everything below needs a real path — none of it can operate on
               an archive member. */}
-          {!insideArchive && files.length === 1 && (
-            <>
-              <div className="ctx-separator" />
-              <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'meta', path: files[0].path }))}>
-                <span className="ctx-item-icon">
-                  <Icon d="M4 4h16v4H4V4zm0 6h16v2H4v-2zm0 4h16v2H4v-2zm0 4h10v2H4v-2z" />
-                </span>
-                Inspect Metadata…
-              </div>
-              <div className="ctx-item" onClick={action(() => void sanitizeFile(files[0].path))}>
-                <span className="ctx-item-icon">
-                  <Icon d="M12 2l8 4v6c0 5-3.5 9.4-8 10-4.5-.6-8-5-8-10V6l8-4zm-1 13.6l5-5-1.4-1.4-3.6 3.6-1.6-1.6-1.4 1.4 3 3z" />
-                </span>
-                Sanitized Copy
-              </div>
-            </>
-          )}
-
           {!insideArchive && files.length > 0 && (
             <div className="ctx-item" onClick={action(() => void shareFiles(files.map(e => e.path), 'airdrop'))}>
               <span className="ctx-item-icon">
-                <Icon d="M12 2a10 10 0 100 20 10 10 0 000-20zm4.6 14.4L12 12l4.6-4.4a8 8 0 010 8.8zM7.4 7.6L12 12l-4.6 4.4a8 8 0 010-8.8z" />
+                <Icon d="M16 5l-1.42 1.42-1.59-1.59V16h-1.98V4.83L9.42 6.42 8 5l4-4 4 4zm4 5v11c0 1.1-.9 2-2 2H6a2 2 0 01-2-2V10c0-1.11.89-2 2-2h3v2H6v11h12V10h-3V8h3a2 2 0 012 2z" />
               </span>
               Share via AirDrop
             </div>
@@ -528,7 +609,7 @@ export function ContextMenu() {
           {!insideArchive && (
           <div className="ctx-item" onClick={action(() => openInTerminal(currentPath))}>
             <span className="ctx-item-icon">
-              <Icon d="M20 19v1H4v-1l1-1v-5.2c0-2.4 1.6-4.5 4-5.2V7a2 2 0 014 0v.6c2.4.7 4 2.8 4 5.2V18l1 1zm-7 2a1 1 0 01-2 0h2z" />
+              <Icon d={TERMINAL_ICON} />
             </span>
             Open in Terminal
           </div>
@@ -540,9 +621,11 @@ export function ContextMenu() {
                 key={p.id}
                 className="ctx-item"
                 onClick={action(() => void launchAgent(p.id))}
-                title={p.command}
+                title={profileInstalled(p) ? p.command : `${p.command} (not installed)`}
               >
-                <span className={`agent-dot${profileInstalled(p) ? ' on' : ''}`} />
+                <span className={`ctx-item-icon${profileInstalled(p) ? '' : ' ctx-icon-dim'}`}>
+                  <Icon d={AGENT_ICON} />
+                </span>
                 Open {p.name} Here
               </div>
             ))}
@@ -585,6 +668,7 @@ export function ContextMenu() {
 
           {viewMode === 'details' && (
             <>
+              <div className="ctx-separator" />
               <div className="ctx-label">Group by</div>
               {GROUP_OPTIONS.map(opt => (
                 <div key={opt.key} className="ctx-item" onClick={action(() => setGroupBy(opt.key))}>

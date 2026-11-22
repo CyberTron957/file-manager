@@ -1449,6 +1449,15 @@ input {
   padding-left: 20px;
 }
 
+/* Submenu row: stays highlighted while its flyout is open. */
+.ctx-submenu-row.open { background: var(--accent); color: var(--text-on-accent); }
+.ctx-submenu-row.open .ctx-item-icon,
+.ctx-submenu-row.open .ctx-shortcut { color: var(--text-on-accent); }
+.ctx-chevron { font-size: 15px; line-height: 1; padding-left: 16px; }
+.ctx-submenu { z-index: 1001; animation: none; }
+/* An agent whose CLI isn't installed: same glyph, visibly unavailable. */
+.ctx-icon-dim { opacity: 0.4; }
+
 .ctx-separator {
   height: 1px;
   background: var(--border);
