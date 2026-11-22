@@ -82,13 +82,9 @@ const editorTheme = (c: Palette, isDark: boolean) => EditorView.theme({
     fontFamily: "'JetBrains Mono', 'SF Mono', 'Fira Code', monospace",
     lineHeight: '1.6',
     overflow: 'auto',
-    scrollbarWidth: 'thin',
-    scrollbarColor: `${c.bgRaised} transparent`,
-  },
-  '.cm-scroller::-webkit-scrollbar': { width: '8px', height: '8px' },
-  '.cm-scroller::-webkit-scrollbar-thumb': {
-    background: c.bgRaised,
-    borderRadius: '4px',
+    // Scrollbars come from the app-wide ::-webkit-scrollbar rules; a
+    // standard scrollbar-color here would switch WebKit back to its boxed
+    // classic scrollbar.
   },
   '.cm-content': {
     padding: '8px 0',
