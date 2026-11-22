@@ -377,7 +377,9 @@ export default function App() {
       if (e.metaKey && e.altKey  && (e.code === 'KeyN' || e.key === 'N' || e.key === 'n'))  { e.preventDefault(); setNewItemModal('file'); return; }
 
       // Toggle hidden files
-      if (e.metaKey && e.key === '.') { e.preventDefault(); toggleHidden(); return; }
+      // ⌘. and Finder's ⌘⇧. (the toolbar tooltip's shortcut; with Shift the
+      // key reads '>', so match the physical key too).
+      if (e.metaKey && (e.key === '.' || e.code === 'Period')) { e.preventDefault(); toggleHidden(); return; }
 
       // Git panel
       if (e.metaKey && e.shiftKey && (e.code === 'KeyG' || e.key === 'G')) {
