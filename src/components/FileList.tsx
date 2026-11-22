@@ -253,7 +253,7 @@ const ListRow = memo(function ListRow({ entry, isDropTarget, h }: CellProps) {
       onContextMenu={e => h.onContextMenu(e, entry)}
       title={entry.path}
     >
-      <span style={{ flexShrink: 0, display: 'flex' }}><FileIcon type={getFileType(entry)} size={14} /></span>
+      <span className="list-item-icon" style={{ flexShrink: 0, display: 'flex' }}><FileIcon type={getFileType(entry)} size={14} /></span>
       {st.renaming ? (
         <RenameInput entry={entry} onCommit={n => h.onRenameCommit(entry, n)} onCancel={h.onRenameCancel} />
       ) : (

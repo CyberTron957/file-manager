@@ -1182,7 +1182,20 @@ input {
 .file-row.selected .file-name-text.git-conflict {
   color: var(--text-on-accent);
 }
-.file-row.selected .file-type-icon svg { opacity: 0.95; }
+/* Colored glyphs (blue docs, purple code…) vanish on the blue selection:
+   draw them in the selection's text color instead, like Finder's sidebar.
+   CSS `fill` beats the SVG presentation attributes. Thumbnails are <img>
+   and keep their pixels. */
+.file-row.selected .file-type-icon svg,
+.list-item.selected .list-item-icon svg { fill: var(--text-on-accent); }
+.file-row.selected .file-type-icon .fi-front,
+.list-item.selected .list-item-icon .fi-front { fill: var(--text-on-accent); }
+.file-row.selected .file-type-icon .fi-back,
+.list-item.selected .list-item-icon .fi-back { fill: rgba(255, 255, 255, 0.6); }
+.file-row.selected .file-type-icon .fi-page,
+.list-item.selected .list-item-icon .fi-page { fill: var(--text-on-accent); stroke: var(--text-on-accent); }
+.file-row.selected .file-type-icon .fi-fold,
+.list-item.selected .list-item-icon .fi-fold { fill: rgba(255, 255, 255, 0.7); stroke: var(--text-on-accent); }
 
 .file-name-cell {
   display: flex;
@@ -1327,6 +1340,14 @@ input {
   outline: none;
 }
 
+/* Inside a selected (blue) row the accent ring and glow disappear; use a
+   crisp light edge so the field reads as a field. */
+.file-row.selected .rename-input,
+.list-item.selected .rename-input {
+  border-color: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  height: 22px;
+}
 .icon-item .rename-input {
   width: 100%;
   text-align: center;

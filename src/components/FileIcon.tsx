@@ -28,8 +28,8 @@ export function FileIcon({ type, size = 16 }: FileIconProps) {
       // plate with the tab, lighter front plate.
       return (
         <svg width={s} height={s} viewBox="0 0 24 24">
-          <path d="M3.5 6.5C3.5 5.12 4.62 4 6 4h3.09c1.15 0 2.25.58 2.9 1.55l.56.9H18.5C19.88 6.45 21 7.57 21 8.95V10H3.5V6.5z" fill="#4E97D9"/>
-          <path d="M3.5 10h17v8.05c0 1.38-1.12 2.5-2.5 2.5H6c-1.38 0-2.5-1.12-2.5-2.5V10z" fill={color}/>
+          <path d="M3.5 6.5C3.5 5.12 4.62 4 6 4h3.09c1.15 0 2.25.58 2.9 1.55l.56.9H18.5C19.88 6.45 21 7.57 21 8.95V10H3.5V6.5z" fill="#4E97D9" className="fi-back"/>
+          <path d="M3.5 10h17v8.05c0 1.38-1.12 2.5-2.5 2.5H6c-1.38 0-2.5-1.12-2.5-2.5V10z" fill={color} className="fi-front"/>
         </svg>
       );
     case 'image':
@@ -84,8 +84,8 @@ export function FileIcon({ type, size = 16 }: FileIconProps) {
       // White document page with a folded corner, like Finder's generic icon.
       return (
         <svg width={s} height={s} viewBox="0 0 24 24">
-          <path d="M13.5 2.5H6.5A1.5 1.5 0 0 0 5 4v16a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 20V8.5l-5.5-6z" fill="#FDFDFE" stroke={color} strokeWidth="1.1" strokeLinejoin="round"/>
-          <path d="M13.5 2.5V8.5H19l-5.5-6z" fill="#E8E9EB" stroke={color} strokeWidth="1.1" strokeLinejoin="round"/>
+          <path d="M13.5 2.5H6.5A1.5 1.5 0 0 0 5 4v16a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 20V8.5l-5.5-6z" fill="#FDFDFE" stroke={color} strokeWidth="1.1" strokeLinejoin="round" className="fi-page"/>
+          <path d="M13.5 2.5V8.5H19l-5.5-6z" fill="#E8E9EB" stroke={color} strokeWidth="1.1" strokeLinejoin="round" className="fi-fold"/>
         </svg>
       );
   }
