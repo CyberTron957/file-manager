@@ -81,6 +81,35 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
   const favorites = quickLocations.filter(l => l.icon !== 'drive');
   const locations = [...quickLocations.filter(l => l.icon === 'drive'), ...volumes];
 
+  // One Tab stop for the whole sidebar (the current location, else the first
+  // item); arrows move between items, like Finder's sidebar.
+  const all = [...favorites, ...customLocations, ...locations];
+  const tabStop = all.some(l => l.path === currentPath) ? currentPath : all[0]?.path;
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement;
+    if (!target.classList.contains('sidebar-link')) return;
+    const links = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('.sidebar-link')];
+    const i = links.indexOf(target as HTMLButtonElement);
+    let next = -1;
+    if (e.key === 'ArrowDown') next = Math.min(links.length - 1, i + 1);
+    else if (e.key === 'ArrowUp') next = Math.max(0, i - 1);
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = links.length - 1;
+    else if (e.metaKey && e.key === 'Backspace' && target.dataset.pinned) {
+      // ⌘⌫ removes a pin, the keyboard twin of the hover ×.
+      e.preventDefault();
+      e.stopPropagation();
+      links[i + 1]?.focus() ?? links[i - 1]?.focus();
+      unpinFromSidebar(target.dataset.path!);
+      return;
+    }
+    if (next < 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    links[next]?.focus();
+  };
+
   const renderItem = (loc: { name: string, path: string, icon: string }, isCustom = false) => (
     <div
       key={loc.path}
@@ -93,48 +122,57 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
       onClick={() => navigate(loc.path)}
       title={loc.path}
     >
-      <span
-        className="sidebar-icon"
-        style={{ color: iconColors[loc.icon] || 'var(--text-muted)' }}
+      <button
+        type="button"
+        className="sidebar-link"
+        tabIndex={loc.path === tabStop ? 0 : -1}
+        aria-current={currentPath === loc.path ? 'page' : undefined}
+        data-path={isCustom ? loc.path : undefined}
+        data-pinned={isCustom || undefined}
       >
-        {locationIcons[loc.icon] || locationIcons.folder}
-      </span>
-      <span className="sidebar-name">{loc.name}</span>
-      {isCustom && (
         <span
+          className="sidebar-icon"
+          aria-hidden="true"
+          style={{ color: iconColors[loc.icon] || 'var(--text-muted)' }}
+        >
+          {locationIcons[loc.icon] || locationIcons.folder}
+        </span>
+        <span className="sidebar-name">{loc.name}</span>
+      </button>
+      {isCustom && (
+        <button
+          type="button"
           className="sidebar-unpin"
+          tabIndex={-1}
           onClick={(e) => { e.stopPropagation(); unpinFromSidebar(loc.path); }}
-          title="Remove from Sidebar"
+          title="Remove from Sidebar (⌘⌫)"
+          aria-label={`Remove ${loc.name} from Sidebar`}
         >
           ×
-        </span>
+        </button>
       )}
     </div>
   );
 
+  const section = (id: string, label: string, items: React.ReactNode) => (
+    <div className="sidebar-section" role="group" aria-labelledby={id}>
+      <div className="sidebar-label" id={id}>{label}</div>
+      {items}
+    </div>
+  );
+
   return (
-    <aside
+    <nav
       className={`sidebar ${dropTarget?.kind === 'pin' ? 'drag-over' : ''}`}
       style={{ width: sidebarWidth }}
+      aria-label="Sidebar"
+      onKeyDown={onKeyDown}
     >
-      <div className="sidebar-section">
-        <div className="sidebar-label">Favorites</div>
-        {favorites.map(loc => renderItem(loc))}
-      </div>
-
-      {customLocations.length > 0 && (
-        <div className="sidebar-section">
-          <div className="sidebar-label">Pinned</div>
-          {customLocations.map(loc => renderItem(loc, true))}
-        </div>
-      )}
-
-      {locations.length > 0 && (
-        <div className="sidebar-section">
-          <div className="sidebar-label">Locations</div>
-          {locations.map(loc => renderItem(loc))}
-        </div>
-      )}
-    </aside>
+      {section('sb-favorites', 'Favorites', favorites.map(loc => renderItem(loc)))}
+      {customLocations.length > 0 &&
+        section('sb-pinned', 'Pinned', customLocations.map(loc => renderItem(loc, true)))}
+      {locations.length > 0 &&
+        section('sb-locations', 'Locations', locations.map(loc => renderItem(loc)))}
+    </nav>
   );
 }

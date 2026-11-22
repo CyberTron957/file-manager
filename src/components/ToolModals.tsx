@@ -1110,11 +1110,11 @@ function FindModal({ dir, onClose }: { dir: string; onClose: () => void }) {
         <div className="find-results">
           {results.length === 0 && <div className="tool-hint">No matches</div>}
           {results.map(p => (
-            <div key={p} className="find-row" onClick={() => open(p)}
+            <button type="button" key={p} className="find-row" onClick={() => open(p)}
               title={p}>
               <span className="find-name">{basename(p)}</span>
               <span className="find-dir">{dirname(p) === dir ? '' : dirname(p).replace(dir, '…')}</span>
-            </div>
+            </button>
           ))}
         </div>
       )}

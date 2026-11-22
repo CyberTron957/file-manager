@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { isArchiveName, archiveSplit } from '../utils';
+import { annotateMenu, useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import type { GroupBy, SortCol } from '../types';
 
 // Glyphs shared by several rows (Material-style 24×24 paths, like the rest).
@@ -34,6 +35,7 @@ function Submenu({ label, icon, children }: {
     closeTimer.current = window.setTimeout(() => setOpen(false), 180);
   };
   useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+  useLayoutEffect(() => { if (open) annotateMenu(subRef.current, label); });
 
   useLayoutEffect(() => {
     if (!open || !rowRef.current || !subRef.current) { setPos(null); return; }
@@ -68,6 +70,14 @@ function Submenu({ label, icon, children }: {
           onMouseEnter={show}
           onMouseLeave={hide}
           onContextMenu={e => e.preventDefault()}
+          onKeyDown={e => {
+            // ← steps back out to the row that opened this submenu.
+            if (e.key !== 'ArrowLeft') return;
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+            rowRef.current?.focus({ preventScroll: true });
+          }}
           style={pos
             ? { left: pos.left, top: pos.top, maxHeight: window.innerHeight - 16, overflowY: 'auto' }
             : { left: 0, top: 0, visibility: 'hidden' }}
@@ -97,6 +107,10 @@ export function ContextMenu() {
 
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuSize, setMenuSize] = useState({ w: 0, h: 0 });
+  useMenuKeyboard(menuRef, Boolean(contextMenu), {
+    focusFirst: contextMenu?.keyboard,
+    label: contextMenu?.targetPath ? 'Item actions' : 'Folder actions',
+  });
 
   // Measure once mounted — item count varies a lot per target, so the
   // clamp below keys off the real size instead of a guess. offsetWidth/
@@ -113,7 +127,13 @@ export function ContextMenu() {
   // Close on click outside or Escape
   useEffect(() => {
     if (!contextMenu) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setContextMenu(null); };
+    // Escape only closes the menu — stop it here so the window's handler
+    // doesn't also treat it as "clear the selection".
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      setContextMenu(null);
+    };
     const onDown = (e: MouseEvent) => {
       // The Tools submenu is portalled out of the menu's DOM subtree.
       const inSubmenu = (e.target as Element | null)?.closest?.('.ctx-submenu');

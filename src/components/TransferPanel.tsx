@@ -132,17 +132,24 @@ export function TransferPanel() {
   return (
     <div
       className="transfer-panel"
+      role="region"
+      aria-label="Transfers"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      <div className="transfer-panel-head" onClick={() => setCollapsed(c => !c)}>
+      <button
+        type="button"
+        className="transfer-panel-head"
+        onClick={() => setCollapsed(c => !c)}
+        aria-expanded={!collapsed}
+      >
         <span className="transfer-panel-title">
           {active.length
             ? `${active.length} transfer${active.length === 1 ? '' : 's'} in progress`
             : 'Transfers'}
         </span>
-        <span className="transfer-panel-chev">{collapsed ? '▴' : '▾'}</span>
-      </div>
+        <span className="transfer-panel-chev" aria-hidden="true">{collapsed ? '▴' : '▾'}</span>
+      </button>
       {!collapsed && (
         <div className="transfer-panel-body">
           {jobs.map(j => <JobRow key={j.id} job={j} />)}

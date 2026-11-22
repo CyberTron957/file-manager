@@ -76,6 +76,8 @@ export interface ContextMenuState {
   x: number;
   y: number;
   targetPath: string | null; // null = background right-click
+  /** Opened from the keyboard (⇧F10 / ⌃↵): focus lands on the first row. */
+  keyboard?: boolean;
 }
 
 // ── Transfer engine ───────────────────────────────────────

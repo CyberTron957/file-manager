@@ -161,7 +161,7 @@ export function StatusBar() {
           className="status-space"
           title={`${formatSize(space.free, false)} free of ${formatSize(space.total, false)}`}
         >
-          {formatSize(space.free, false)} free
+          {`${formatSize(space.free, false)} free`}
         </span>
       )}
     </div>

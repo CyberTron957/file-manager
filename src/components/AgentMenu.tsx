@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store';
 import type { AgentProfile } from '../types';
+import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 
 /**
  * The toolbar "Agent" dropdown: launch a coding agent at the current
@@ -13,6 +14,7 @@ export function AgentMenu() {
     currentPath, preferredTerminal, setPreferredTerminal, profileInstalled,
   } = useAppStore();
   const menuRef = useRef<HTMLDivElement>(null);
+  useMenuKeyboard(menuRef, agentMenuOpen, { focusFirst: true, label: 'Run agent or open terminal' });
 
   useEffect(() => {
     if (!agentMenuOpen) return;
@@ -23,7 +25,11 @@ export function AgentMenu() {
       if ((e.target as HTMLElement).closest('.agent-anchor')) return;
       setAgentMenuOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setAgentMenuOpen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation(); // closing the menu isn't also "clear the selection"
+      setAgentMenuOpen(false);
+    };
     window.addEventListener('mousedown', onDown, true);
     window.addEventListener('keydown', onKey, true);
     return () => {

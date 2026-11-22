@@ -33,14 +33,14 @@ function CommitFileRow({ root, file }: { root: string; file: GitCommitFile }) {
   const revealGitPath = useAppStore(s => s.revealGitPath);
   const letter = file.status[0];
   return (
-    <div className="git-file-row" onClick={() => revealGitPath(file.path)} title={file.path}>
+    <button type="button" className="git-file-row" onClick={() => revealGitPath(file.path)} title={file.path}>
       <span className={`git-badge git-c-${letter.toLowerCase()}`}>{letter}</span>
       <span className="git-file-path">
         {file.old_path
           ? `${relPath(root, file.old_path)} → ${relPath(root, file.path)}`
           : relPath(root, file.path)}
       </span>
-    </div>
+    </button>
   );
 }
 
@@ -66,16 +66,18 @@ function CommitRow({ commit, expanded, root }: { commit: GitCommit; expanded: bo
   const detail = useAppStore(s => s.gitDetail);
   return (
     <>
-      <div
+      <button
+        type="button"
         className={`git-commit-row${expanded ? ' expanded' : ''}`}
         onClick={() => void loadGitDetail(commit.hash)}
         title={commit.subject}
+        aria-expanded={expanded}
       >
         <span className="git-hash">{commit.short}</span>
         <span className="git-commit-subject">{commit.subject}</span>
         <span className="git-commit-meta">{commit.author}</span>
         {commit.refs && <span className="git-commit-refs">{commit.refs}</span>}
-      </div>
+      </button>
       {expanded && detail && <CommitDetail root={root} detail={detail} />}
     </>
   );

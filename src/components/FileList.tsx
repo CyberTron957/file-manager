@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { listen } from '@tauri-apps/api/event';
@@ -188,6 +188,37 @@ function sizeText(entry: FileEntry, dirSize: number | undefined): string {
   return dirSize != null ? formatSize(dirSize, false) : '—';
 }
 
+/** DOM id for a row, so the list can point aria-activedescendant at it. */
+export function rowId(path: string): string {
+  return 'row-' + encodeURIComponent(path);
+}
+
+const KIND_WORDS: Record<FileTypeClass, string> = {
+  folder: 'folder', code: 'source code', image: 'image', video: 'video', audio: 'audio',
+  doc: 'document', pdf: 'PDF document', zip: 'archive', config: 'configuration file', file: 'file',
+};
+
+/** What VoiceOver reads for a row: name, kind, size and date in one phrase. */
+function rowLabel(entry: FileEntry, dirSize: number | undefined, isCut: boolean): string {
+  const parts = [entry.name, KIND_WORDS[getFileType(entry)]];
+  const size = sizeText(entry, dirSize);
+  if (size !== '—') parts.push(size);
+  parts.push(`modified ${formatDate(entry.modified)}`);
+  if (entry.is_symlink) parts.push('alias');
+  if (isCut) parts.push('cut');
+  return parts.join(', ');
+}
+
+/** ARIA props shared by every row flavour — they're options in a listbox. */
+function rowAria(entry: FileEntry, st: { selected: boolean; isCut: boolean; dirSize?: number }) {
+  return {
+    id: rowId(entry.path),
+    role: 'option' as const,
+    'aria-selected': st.selected,
+    'aria-label': rowLabel(entry, st.dirSize, st.isCut),
+  };
+}
+
 function GitMark({ entry, gitXy, gitDirty }: { entry: FileEntry; gitXy?: string; gitDirty: boolean }) {
   const badge = gitBadge(gitXy);
   if (badge) return <span className={`git-badge ${badge.cls}`} title={`git: ${gitXy}`}>{badge.ch}</span>;
@@ -219,6 +250,7 @@ const DetailsRow = memo(function DetailsRow({ entry, isDropTarget, h }: CellProp
   return (
     <div
       className={cellClass('file-row', entry, st, isDropTarget)}
+      {...rowAria(entry, st)}
       data-path={entry.path}
       onMouseDown={e => h.onMouseDown(e, entry)}
       onClick={e => h.onClick(e, entry)}
@@ -247,6 +279,7 @@ const ListRow = memo(function ListRow({ entry, isDropTarget, h }: CellProps) {
   return (
     <div
       className={cellClass('list-item', entry, st, isDropTarget)}
+      {...rowAria(entry, st)}
       data-path={entry.path}
       onMouseDown={e => h.onMouseDown(e, entry)}
       onClick={e => h.onClick(e, entry)}
@@ -274,6 +307,7 @@ const GroupHeader = memo(function GroupHeader({ label, count }: { label: string;
   return (
     <div
       className="group-header"
+      role="presentation"
       // Headers are inert: they must not start a rubber-band or take clicks.
       onMouseDown={e => e.stopPropagation()}
       onClick={e => e.stopPropagation()}
@@ -304,6 +338,7 @@ const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
   return (
     <div
       className={cellClass('icon-item', entry, st, isDropTarget)}
+      {...rowAria(entry, st)}
       data-path={entry.path}
       onMouseDown={e => h.onMouseDown(e, entry)}
       onClick={e => h.onClick(e, entry)}
@@ -338,8 +373,20 @@ function SortHeader({ col, label, active, dir, onSort, onResize, onAutoFit, resi
 }) {
   return (
     <div className={`col-header ${active ? 'sorted' : ''}`} onClick={() => onSort(col)}>
-      <span className="col-header-label">{label}</span>
-      {active && <span className="sort-arrow">{dir === 'asc' ? '↑' : '↓'}</span>}
+      {/* The whole header stays clickable; the button gives keyboard and
+          VoiceOver users a real control that announces the sort state. */}
+      <button
+        type="button"
+        className="col-header-btn"
+        tabIndex={-1}
+        aria-label={active
+          ? `${label}, sorted ${dir === 'asc' ? 'ascending' : 'descending'}`
+          : `Sort by ${label}`}
+        onClick={e => { e.stopPropagation(); onSort(col); }}
+      >
+        <span className="col-header-label">{label}</span>
+        {active && <span className="sort-arrow" aria-hidden="true">{dir === 'asc' ? '↑' : '↓'}</span>}
+      </button>
       {resizable && (
         <div
           className="col-resizer"
@@ -399,10 +446,6 @@ export function FileList() {
     return sorted.filter(e => e.name.toLowerCase().includes(q));
   }, [entries, sortCol, sortDir, foldersFirst, searchQuery]);
 
-  // Handlers read the current list through a ref so they can stay stable and
-  // avoid invalidating every memoized cell on each keystroke.
-  const displayRef = useRef(displayEntries);
-  displayRef.current = displayEntries;
 
   // ── Grouping (details view only) ───────────────────────
   // In grouped mode the virtual list is a stream of headers + rows, all at
@@ -419,6 +462,19 @@ export function FileList() {
   }, [grouped, displayEntries, groupBy]);
   const visualRowsRef = useRef(visualRows);
   visualRowsRef.current = visualRows;
+
+  // Handlers read the current list through a ref so they can stay stable and
+  // avoid invalidating every memoized cell on each keystroke. Grouping
+  // reorders rows on screen, so arrows, type-ahead and shift-ranges must walk
+  // the grouped order — not the flat sort — or ↓ jumps across groups.
+  const navEntries = useMemo(
+    () => grouped
+      ? visualRows.flatMap(r => (r.kind === 'row' ? [r.entry] : []))
+      : displayEntries,
+    [grouped, visualRows, displayEntries],
+  );
+  const displayRef = useRef(navEntries);
+  displayRef.current = navEntries;
 
   // path → virtual index for scroll-into-view under grouping.
   const visualIndex = useMemo(() => {
@@ -461,20 +517,16 @@ export function FileList() {
   const geomRef = useRef({ perRow, cellH, topPad, count: 0, viewportH });
   geomRef.current = { perRow, cellH, topPad, count: displayEntries.length, viewportH };
 
-  // Reset scroll when the directory changes.
-  useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [currentPath]);
-
   // Give the list keyboard focus after navigating, so arrows work without a
   // click first — but never steal focus from the search or path inputs.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const active = document.activeElement;
-    const inField = active instanceof HTMLElement &&
-      (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
-    if (!inField) el.focus({ preventScroll: true });
+    // Arrowing through the tab strip switches folders too; focus stays put.
+    const keep = active instanceof HTMLElement &&
+      (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.closest('[role="tablist"]'));
+    if (!keep) el.focus({ preventScroll: true });
   }, [currentPath]);
 
   // ── Scroll the keyboard cursor into view ───────────────
@@ -493,12 +545,37 @@ export function FileList() {
     else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight;
   }, []);
 
+  // Reset scroll when the directory changes — unless navigation landed on a
+  // row (going up selects the folder just left), which must stay in view.
+  useEffect(() => {
+    if (!scrollRef.current) return;
+    scrollRef.current.scrollTop = 0;
+    const cursor = useAppStore.getState().cursorPath;
+    if (cursor) scrollPathIntoView(cursor);
+  }, [currentPath, scrollPathIntoView]);
+
+  // VoiceOver follows the keyboard cursor through aria-activedescendant —
+  // focus stays on the list itself, since virtualized rows come and go. Only
+  // point at a row that's actually rendered; a dangling id reads as nothing.
+  const syncActiveDescendant = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const cursor = useAppStore.getState().cursorPath;
+    const id = cursor ? rowId(cursor) : null;
+    if (id && document.getElementById(id)) el.setAttribute('aria-activedescendant', id);
+    else el.removeAttribute('aria-activedescendant');
+  }, []);
+  useLayoutEffect(syncActiveDescendant);
+
   // Subscribing instead of using state keeps cursor moves from re-rendering.
   useEffect(() => {
     return useAppStore.subscribe((s, prev) => {
-      if (s.cursorPath && s.cursorPath !== prev.cursorPath) scrollPathIntoView(s.cursorPath);
+      if (s.cursorPath === prev.cursorPath) return;
+      if (s.cursorPath) scrollPathIntoView(s.cursorPath);
+      // The scroll above re-renders the window on the next frame.
+      requestAnimationFrame(syncActiveDescendant);
     });
-  }, [scrollPathIntoView]);
+  }, [scrollPathIntoView, syncActiveDescendant]);
 
   // ── Selection movement ─────────────────────────────────
   const moveTo = useCallback((targetIdx: number, extend: boolean) => {
@@ -839,8 +916,16 @@ export function FileList() {
     // OS session so the files can leave the window.
     onMouseDown: (e, entry) => armRowDrag(e, entry.path),
 
-    onRenameCommit: (entry, name) => useAppStore.getState().renameItem(entry.path, name),
-    onRenameCancel: () => useAppStore.getState().setRenaming(null),
+    // The input unmounts on either path, which would drop keyboard focus on
+    // <body> — hand it back to the list so arrows keep working.
+    onRenameCommit: (entry, name) => {
+      scrollRef.current?.focus({ preventScroll: true });
+      return useAppStore.getState().renameItem(entry.path, name);
+    },
+    onRenameCancel: () => {
+      useAppStore.getState().setRenaming(null);
+      scrollRef.current?.focus({ preventScroll: true });
+    },
   }), []);
 
   // ── Native drag & drop events ──────────────────────────
@@ -1076,6 +1161,7 @@ export function FileList() {
   };
 
   const showEmpty = !loading && !error && displayEntries.length === 0;
+  const folderLabel = currentPath === '/' ? 'Macintosh HD' : currentPath.split('/').filter(Boolean).pop() ?? currentPath;
 
   const containerClass = [
     'file-list',
@@ -1090,7 +1176,9 @@ export function FileList() {
       {viewMode === 'details' && (
         <div
           className="file-list-header"
-          style={{ ...colVars, paddingRight: vp.scrollbar }}
+          // Rows sit 6px in from each edge (.file-row margin); match it so
+          // the column titles line up with the values beneath them.
+          style={{ ...colVars, paddingLeft: 6, paddingRight: 6 + vp.scrollbar }}
         >
           <SortHeader
             col="name" label="Name" active={sortCol === 'name'} dir={sortDir}
@@ -1116,6 +1204,11 @@ export function FileList() {
         className={containerClass}
         style={{ ...colVars, ['--icon-cell-h' as any]: `${icon.h}px` }}
         tabIndex={0}
+        role="listbox"
+        aria-multiselectable="true"
+        aria-label={`${folderLabel}, ${displayEntries.length} ${displayEntries.length === 1 ? 'item' : 'items'}${searchQuery ? ` matching “${searchQuery}”` : ''}`}
+        aria-orientation={isIcons ? 'horizontal' : 'vertical'}
+        aria-busy={loading || undefined}
         onKeyDown={handleKeyDown}
         onMouseDown={handleContainerMouseDown}
         onContextMenu={e => {
@@ -1128,7 +1221,7 @@ export function FileList() {
         )}
 
         {error && !loading && (
-          <div className="error-banner">
+          <div className="error-banner" role="alert">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
               <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z" />
             </svg>
@@ -1137,7 +1230,7 @@ export function FileList() {
         )}
 
         {showEmpty && (
-          <div className="empty-state">
+          <div className="empty-state" role="status">
             <svg width="40" height="40" viewBox="0 0 24 24" fill="currentColor">
               <path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z" />
             </svg>
@@ -1146,8 +1239,9 @@ export function FileList() {
         )}
 
         {!loading && !error && displayEntries.length > 0 && (
-          <div className="virtual-canvas" style={{ height: totalHeight }}>
+          <div className="virtual-canvas" role="presentation" style={{ height: totalHeight }}>
             <div
+              role="presentation"
               className={`virtual-window ${isIcons ? 'icons-grid' : ''}`}
               style={{
                 transform: `translateY(${offsetY}px)`,

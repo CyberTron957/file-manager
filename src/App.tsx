@@ -4,6 +4,8 @@ import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from './store';
 import { previewTarget, dirtyPaths } from './store/selectors';
 import { useDragResize } from './hooks/useDragResize';
+import { useModalFocus } from './hooks/useModalFocus';
+import { rowId } from './components/FileList';
 import { PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH, ICON_SIZE_STEP } from './store/settings';
 import { Sidebar }          from './components/Sidebar';
 import { Toolbar }          from './components/Toolbar';
@@ -63,6 +65,7 @@ function NewItemModal({ type, onCommit, onCancel }: {
           onKeyDown={e => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') onCancel(); }}
           spellCheck={false}
           placeholder={defaultName}
+          aria-label="Name"
         />
         <div className="modal-actions">
           <button className="btn btn-ghost" onClick={onCancel}>Cancel</button>
@@ -247,6 +250,9 @@ export default function App() {
     return () => { cancelled = true; unlisten?.(); };
   }, []);
 
+  // Every modal traps focus, closes on Escape and hands focus back.
+  useModalFocus();
+
   // Global keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -311,7 +317,30 @@ export default function App() {
         return;
       }
 
+      // ⌘L → type a path (the title turns into an address field).
+      if (e.metaKey && !e.shiftKey && !e.altKey && (e.code === 'KeyL' || e.key === 'l')) {
+        e.preventDefault();
+        (window as any).__editPath?.();
+        return;
+      }
+
       if (inInput) return; // Don't trigger below shortcuts while typing
+
+      // ⇧F10, the Menu key or ⌃↵ → the context menu, for whoever can't
+      // right-click. It opens on the keyboard cursor's row (or the folder
+      // background when nothing is selected) with its first item focused.
+      if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu' ||
+          (e.ctrlKey && !e.metaKey && e.key === 'Enter')) {
+        e.preventDefault();
+        const s = useAppStore.getState();
+        const target = s.cursorPath ?? [...s.selected][0] ?? null;
+        const rowRect = target ? document.getElementById(rowId(target))?.getBoundingClientRect() : null;
+        const listRect = document.querySelector('.file-list')?.getBoundingClientRect();
+        const x = rowRect ? rowRect.left + 28 : (listRect?.left ?? 0) + 24;
+        const y = rowRect ? rowRect.bottom : (listRect?.top ?? 0) + 24;
+        setContextMenu({ x, y, targetPath: target, keyboard: true });
+        return;
+      }
 
       // Undo/redo — after the inInput guard so text fields keep native undo.
       if (e.metaKey && !e.altKey && (e.code === 'KeyZ' || e.key === 'z')) {
@@ -455,6 +484,7 @@ export default function App() {
           </>
         )}
         <GitPanel />
+        <PropertiesPanel />
       </div>
 
       <StatusBar />
@@ -463,7 +493,6 @@ export default function App() {
       {/* Overlays */}
       <ContextMenu />
       <ToastContainer />
-      <PropertiesPanel />
       <TransferPanel />
       <ConflictDialog />
       <ProfilesModal />

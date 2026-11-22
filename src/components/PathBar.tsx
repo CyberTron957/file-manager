@@ -5,6 +5,10 @@ import { pathParts } from '../utils';
  * Finder-style Path Bar — breadcrumbs along the bottom edge of the window.
  * Each crumb is a drop target (`data-drop-path`) so files can be dragged
  * onto an ancestor folder, same as the old toolbar breadcrumbs.
+ *
+ * Crumbs are buttons in a labelled nav so keyboard and VoiceOver users can
+ * jump to any ancestor. When space runs out the ancestors shrink with an
+ * ellipsis — the current folder at the end never does.
  */
 export function PathBar() {
   const currentPath = useAppStore(s => s.currentPath);
@@ -12,39 +16,47 @@ export function PathBar() {
   const navigate = useAppStore(s => s.navigate);
   const parts = pathParts(currentPath);
 
-  const navigateToPart = (index: number) => {
-    navigate('/' + parts.slice(0, index + 1).join('/'));
-  };
+  const isDrop = (p: string) => dropTarget?.kind === 'dir' && dropTarget.path === p;
 
   return (
-    <div className="path-bar">
-      <div className="breadcrumbs">
-        <span
-          className={`breadcrumb-item bc-root${dropTarget?.kind === 'dir' && dropTarget.path === '/' ? ' drop-target' : ''}`}
-          data-drop-path="/"
-          title="/"
-          onClick={() => navigate('/')}
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style={{ display: 'block' }}>
-            <path d="M20 18c0 1.1-.9 2-2 2H6c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2h12c1.1 0 2 .9 2 2v12zM13 5l-2 2H5v2h14V7h-6z"/>
-          </svg>
-        </span>
+    <nav className="path-bar" aria-label="Path">
+      <ol className="breadcrumbs">
+        <li className="breadcrumb">
+          <button
+            type="button"
+            className={`breadcrumb-item bc-root${isDrop('/') ? ' drop-target' : ''}`}
+            data-drop-path="/"
+            title="Macintosh HD"
+            aria-label="Macintosh HD"
+            aria-current={parts.length === 0 ? 'page' : undefined}
+            onClick={() => navigate('/')}
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style={{ display: 'block' }} aria-hidden="true">
+              <path d="M20 18c0 1.1-.9 2-2 2H6c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2h12c1.1 0 2 .9 2 2v12zM13 5l-2 2H5v2h14V7h-6z"/>
+            </svg>
+          </button>
+        </li>
         {parts.map((part, i) => {
           const partPath = '/' + parts.slice(0, i + 1).join('/');
+          const last = i === parts.length - 1;
           return (
-            <span key={i} style={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <span className="breadcrumb-sep">›</span>
-              <span
-                className={`breadcrumb-item${dropTarget?.kind === 'dir' && dropTarget.path === partPath ? ' drop-target' : ''}`}
+            // Only long names give up space; "tmp" or "Users" stay whole.
+            <li key={i} className={`breadcrumb${last ? ' current' : part.length > 10 ? ' long' : ''}`}>
+              <span className="breadcrumb-sep" aria-hidden="true">›</span>
+              <button
+                type="button"
+                className={`breadcrumb-item${isDrop(partPath) ? ' drop-target' : ''}`}
                 data-drop-path={partPath}
-                onClick={() => navigateToPart(i)}
+                title={partPath}
+                aria-current={last ? 'page' : undefined}
+                onClick={() => navigate(partPath)}
               >
                 {part}
-              </span>
-            </span>
+              </button>
+            </li>
           );
         })}
-      </div>
-    </div>
+      </ol>
+    </nav>
   );
 }

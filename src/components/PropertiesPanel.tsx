@@ -12,15 +12,16 @@ export function PropertiesPanel() {
     : 'file';
 
   return (
-    <div className="properties-overlay">
-      <div className="properties-panel">
+    // Lives in the main layout beside the list (like the git panel) so it
+    // narrows the columns instead of covering Size and Modified.
+    <aside className="properties-panel" aria-labelledby="properties-title">
         <div className="properties-header">
-          <span className="properties-title">Properties</span>
-          <div className="properties-close" onClick={closeProperties} title="Close (⌘I)">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+          <h2 className="properties-title" id="properties-title">Properties</h2>
+          <button type="button" className="properties-close" onClick={closeProperties} title="Close (⌘I)" aria-label="Close properties">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
             </svg>
-          </div>
+          </button>
         </div>
 
         <div className="properties-body">
@@ -74,7 +75,7 @@ export function PropertiesPanel() {
               <div className="properties-section">
                 <div className="properties-section-label">Permissions</div>
                 <div className="properties-row">
-                  <span className="prop-value" style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.05em', color: 'var(--text-accent)' }}>
+                  <span className="prop-value" style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.05em' }}>
                     {propertiesInfo.permissions}
                   </span>
                 </div>
@@ -82,7 +83,6 @@ export function PropertiesPanel() {
             </>
           )}
         </div>
-      </div>
-    </div>
+    </aside>
   );
 }

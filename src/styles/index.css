@@ -317,7 +317,9 @@ input {
   padding: 3px 6px;
   border-radius: var(--r-sm);
 }
+.toolbar-title:hover,
 .toolbar-title:active { background: var(--bg-hover); }
+.toolbar-title:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .toolbar-title svg { flex-shrink: 0; }
 .toolbar-title-name {
   overflow: hidden;
@@ -381,22 +383,38 @@ input {
   flex: 1;
   overflow: hidden;
   min-width: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
+
+/* Ancestors shrink (with an ellipsis) before the current folder does, so
+   the end of a deep path stays readable in a narrow window. */
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex: 0 0 auto;
+}
+.breadcrumb.long { flex-shrink: 1; min-width: 52px; }
 
 .breadcrumb-item {
   font-size: 11.5px;
   font-weight: 500;
   color: var(--text-secondary);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
   padding: 3px 5px;
   border-radius: 4px;
   cursor: pointer;
   transition: background var(--t-fast), color var(--t-fast);
-  flex-shrink: 0;
 }
 .breadcrumb-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+.breadcrumb-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .breadcrumb-item.drop-target { background: var(--accent-dim); color: var(--accent); }
-.breadcrumb-item:last-child { color: var(--text-primary); font-weight: 600; }
+.breadcrumb.current .breadcrumb-item { color: var(--text-primary); font-weight: 600; }
 .breadcrumb-item.bc-root { color: var(--text-muted); font-weight: 500; }
 
 .breadcrumb-sep {
@@ -447,6 +465,11 @@ input {
   min-width: 0;
 }
 .search-input::placeholder { color: var(--text-muted); }
+/* type=search for VoiceOver's sake, minus WebKit's own field chrome and
+   cancel button (the toolbar draws its own clear button). */
+.search-input { -webkit-appearance: none; appearance: none; padding: 0; }
+.search-input::-webkit-search-cancel-button,
+.search-input::-webkit-search-decoration { -webkit-appearance: none; display: none; }
 
 /* ── Main Layout ─────────────────────────────── */
 .main-layout {
@@ -499,7 +522,8 @@ input {
   opacity: 0;
   transition: opacity var(--t-fast), background var(--t-fast), color var(--t-fast);
 }
-.sidebar-item:hover .sidebar-unpin { opacity: 1; }
+.sidebar-item:hover .sidebar-unpin,
+.sidebar-item:focus-within .sidebar-unpin { opacity: 1; }
 .sidebar-unpin:hover {
   background: var(--bg-raised);
   color: var(--text-primary);
@@ -551,6 +575,24 @@ input {
   overflow: hidden;
   text-overflow: ellipsis;
   flex: 1;
+}
+
+/* The row is the click target; the button inside is what keyboard and
+   VoiceOver users reach. It draws no chrome of its own. */
+.sidebar-link {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: inherit;
+}
+.sidebar-link:focus-visible { outline: none; }
+.sidebar-item:has(.sidebar-link:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
 /* ── Resize handle ───────────────────────────── */
@@ -1074,6 +1116,19 @@ input {
   white-space: nowrap;
 }
 .sort-arrow { font-size: 10px; opacity: 0.7; flex-shrink: 0; }
+.col-header-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: inherit;
+}
+.col-header-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
 
 /* Divider on the leading edge, so it sits between this column and the one
    before it. Double-click auto-fits. */
@@ -1368,6 +1423,18 @@ input {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
+/* Selection in a list that doesn't have keyboard focus turns muted, as in
+   Finder — the bright accent then only ever marks where typing goes. Kept
+   bright while a menu or dialog the list opened is up. */
+.app-shell:not(:has(.context-menu, .modal-backdrop, .quicklook-panel)) .file-list:not(:focus-within) {
+  --sel-inactive: color-mix(in srgb, var(--bg-selected) 50%, #707078);
+}
+.file-list:not(:focus-within) .file-row.selected,
+.file-list:not(:focus-within) .list-item.selected,
+.file-list:not(:focus-within) .icon-item.selected .icon-item-label {
+  background: var(--sel-inactive, var(--bg-selected));
+}
+
 /* Hidden/dotfiles stay visible but recede. */
 .file-row.is-hidden .file-name-text,
 .list-item.is-hidden .list-item-name,
@@ -1433,6 +1500,12 @@ input {
 .ctx-item:hover .ctx-item-icon { color: var(--text-on-accent); }
 .ctx-item:hover .ctx-shortcut { color: var(--text-on-accent); opacity: 0.75; }
 .ctx-item.danger:hover { background: var(--danger); color: var(--text-on-accent); }
+/* Keyboard highlight matches the pointer one (hover moves focus too). */
+.context-menu:focus, .agent-menu:focus { outline: none; }
+.ctx-item:focus { outline: none; background: var(--accent); color: var(--text-on-accent); }
+.ctx-item:focus .ctx-item-icon { color: var(--text-on-accent); }
+.ctx-item:focus .ctx-shortcut { color: var(--text-on-accent); opacity: 0.75; }
+.ctx-item.danger:focus { background: var(--danger); color: var(--text-on-accent); }
 .ctx-item.disabled { opacity: 0.4; pointer-events: none; }
 
 .ctx-item-icon {
@@ -1521,24 +1594,14 @@ input {
 }
 
 /* ── Properties Panel ────────────────────────── */
-.properties-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 500;
-  pointer-events: none;
-}
-
 .properties-panel {
-  position: absolute;
-  top: var(--toolbar-h);
-  right: 0;
-  bottom: var(--statusbar-h);
   width: 260px;
+  flex-shrink: 0;
   background: var(--bg-surface);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  pointer-events: all;
+  overflow: hidden;
   animation: props-slide-in 0.18s ease;
 }
 
@@ -1551,12 +1614,15 @@ input {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
+  /* Same height as the column header beside it, so the rules line up. */
+  height: var(--header-h);
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
 .properties-title {
+  margin: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -1576,6 +1642,7 @@ input {
   transition: background var(--t-fast), color var(--t-fast);
 }
 .properties-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+.properties-close:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .properties-body {
   flex: 1;
@@ -1908,6 +1975,9 @@ input {
   scrollbar-width: none;
 }
 .tab-bar::-webkit-scrollbar { display: none; }
+/* Semantic wrapper only — tabs keep laying out in the strip. */
+.tab-list { display: contents; }
+.tab-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .tab-item {
   display: flex;
@@ -1979,7 +2049,8 @@ input {
   outline: none;
   cursor: pointer;
 }
-.group-by-select:focus { border-color: var(--accent); }
+.group-by-select:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+.group-by-select:disabled { opacity: 0.45; cursor: default; }
 
 /* ── Flat form controls ──────────────────────── */
 /*
@@ -2098,6 +2169,10 @@ input[type='checkbox'] { accent-color: var(--accent); }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
   padding: 8px 12px;
   cursor: pointer;
   border-bottom: 1px solid var(--border);
@@ -2369,6 +2444,10 @@ input[type='checkbox'] { accent-color: var(--accent); }
 }
 .git-file-row {
   display: flex;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
   align-items: center;
   gap: 7px;
   padding: 4px 8px;
@@ -2378,6 +2457,9 @@ input[type='checkbox'] { accent-color: var(--accent); }
   cursor: pointer;
 }
 .git-file-row:hover { background: var(--bg-hover); color: var(--text-primary); }
+.git-file-row:focus-visible, .git-commit-row:focus-visible, .find-row:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px;
+}
 .git-file-row .git-badge { margin-left: 0; }
 .git-file-path {
   font-family: var(--font-mono);
@@ -2388,6 +2470,10 @@ input[type='checkbox'] { accent-color: var(--accent); }
 }
 .git-commit-row {
   display: flex;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
   align-items: baseline;
   gap: 7px;
   padding: 5px 8px;
@@ -2835,6 +2921,7 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .find-row {
   display: flex; gap: 10px; padding: 5px 8px; border-radius: 5px;
   cursor: default; align-items: baseline;
+  width: 100%; text-align: left; font: inherit; color: inherit;
 }
 .find-row:hover { background: var(--bg-raised); }
 .find-name { font-size: 12px; }
