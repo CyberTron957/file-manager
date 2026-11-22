@@ -1,14 +1,30 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store';
 import { formatSize } from '../utils';
 import type { TransferJob } from '../types';
+
+/** How long a cleanly finished job lingers before leaving the panel. */
+export const AUTO_DISMISS_MS = 4000;
+
+/** Only clean successes go away on their own; problems wait for the user. */
+function autoDismissable(job: TransferJob): boolean {
+  return job.phase === 'done' && job.failedCount === 0;
+}
+
+/** "Copying" while it runs, "Copied" once done, plain "Copy" if it stopped. */
+function verbFor(job: TransferJob, active: boolean): string {
+  if (active) return job.copy ? 'Copying' : 'Moving';
+  if (job.phase === 'done') return job.copy ? 'Copied' : 'Moved';
+  return job.copy ? 'Copy' : 'Move';
+}
 
 function phaseText(job: TransferJob): string {
   switch (job.phase) {
     case 'scanning': return 'Preparing…';
     case 'paused':   return 'Paused';
     case 'conflict': return 'Waiting for answer…';
-    case 'done':     return `Done — ${job.movedCount} item${job.movedCount === 1 ? '' : 's'}`;
+    case 'done':     return `Done · ${job.movedCount} item${job.movedCount === 1 ? '' : 's'}` +
+      (job.failedCount ? ` · ${job.failedCount} failed` : '');
     case 'cancelled': return 'Cancelled';
     case 'failed':   return `Failed — ${job.failedCount} error${job.failedCount === 1 ? '' : 's'}`;
     default:         return '';
@@ -30,7 +46,7 @@ function JobRow({ job }: { job: TransferJob }) {
     <div className={`transfer-row phase-${job.phase}`}>
       <div className="transfer-info">
         <div className="transfer-title">
-          <span className="transfer-verb">{job.copy ? 'Copying' : 'Moving'}</span>
+          <span className="transfer-verb">{verbFor(job, active)}</span>
           <span className="transfer-label" title={job.label}>{job.label}</span>
         </div>
         <div className="transfer-sub">
@@ -82,7 +98,30 @@ function JobRow({ job }: { job: TransferJob }) {
  */
 export function TransferPanel() {
   const jobs = useAppStore(s => s.jobs);
+  const dismissJob = useAppStore(s => s.dismissJob);
   const [collapsed, setCollapsed] = useState(false);
+  const [hovered, setHovered] = useState(false);
+
+  // One timer per finished job, started once (progress events from other
+  // jobs must not keep pushing it back). Hovering the panel holds them all;
+  // leaving restarts the countdown.
+  const timers = useRef(new Map<string, number>());
+  useEffect(() => {
+    const m = timers.current;
+    const due = new Set(jobs.filter(autoDismissable).map(j => j.id));
+    for (const [id, t] of m) {
+      if (hovered || !due.has(id)) { clearTimeout(t); m.delete(id); }
+    }
+    if (hovered) return;
+    for (const id of due) {
+      if (m.has(id)) continue;
+      m.set(id, window.setTimeout(() => { m.delete(id); dismissJob(id); }, AUTO_DISMISS_MS));
+    }
+  }, [jobs, hovered, dismissJob]);
+  useEffect(() => {
+    const m = timers.current;
+    return () => { for (const t of m.values()) clearTimeout(t); m.clear(); };
+  }, []);
 
   if (!jobs.length) return null;
 
@@ -91,7 +130,11 @@ export function TransferPanel() {
   );
 
   return (
-    <div className="transfer-panel">
+    <div
+      className="transfer-panel"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
       <div className="transfer-panel-head" onClick={() => setCollapsed(c => !c)}>
         <span className="transfer-panel-title">
           {active.length

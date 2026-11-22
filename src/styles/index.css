@@ -1969,7 +1969,9 @@ input {
 .transfer-panel {
   position: fixed;
   right: 14px;
-  bottom: calc(var(--statusbar-h) + 14px);
+  /* Float above the status bar *and* the path bar under it, so the item
+     count, free space and icon-size slider stay visible. */
+  bottom: calc(var(--statusbar-h) + var(--pathbar-h) + 8px);
   width: 320px;
   max-height: 45vh;
   display: flex;
