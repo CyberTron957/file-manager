@@ -97,6 +97,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     // What the user had, so a failed navigation can leave them exactly here.
     const before = (({ selected, anchorPath, cursorPath, searchQuery, entries }) =>
       ({ selected, anchorPath, cursorPath, searchQuery, entries }))(get());
+    const cameFrom = get().currentPath;
 
     clearSpinner();
     spinnerTimer = setTimeout(() => {
@@ -122,12 +123,20 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
       const newHistory = push
         ? [...history.slice(0, historyIndex + 1), listing.path]
         : history;
+      // Going up (⌘↑, Back, a breadcrumb) lands on the folder just left, as
+      // in Finder — otherwise a keyboard or VoiceOver user loses their place.
+      const prefix = listing.path === '/' ? '/' : listing.path + '/';
+      const child = cameFrom.startsWith(prefix)
+        ? prefix + cameFrom.slice(prefix.length).split('/')[0]
+        : null;
+      const landOn = child && listing.entries.some(x => x.path === child) ? child : null;
       set({
         currentPath: listing.path,
         entries: listing.entries,
         loading: false,
         history: newHistory,
         historyIndex: push ? newHistory.length - 1 : historyIndex,
+        ...(landOn && { selected: new Set([landOn]), anchorPath: landOn, cursorPath: landOn }),
       });
       get().syncActiveTab();
       // Live refresh watches the browsed directory. Archive paths aren't real
