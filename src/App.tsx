@@ -54,7 +54,7 @@ function NewItemModal({ type, onCommit, onCancel }: {
   return (
     <div className="modal-backdrop" onClick={onCancel}>
       <div className="modal" onClick={e => e.stopPropagation()}>
-        <div className="modal-title">{type === 'folder' ? '📁 New Folder' : '📄 New File'}</div>
+        <div className="modal-title">{type === 'folder' ? 'New Folder' : 'New File'}</div>
         <input
           ref={inputRef}
           className="modal-input"

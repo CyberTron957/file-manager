@@ -66,8 +66,12 @@ function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose: () => 
     return () => { dead = true; clearTimeout(t); };
   }, [paths, rule]);
 
-  const renameable = items.filter(i => !i.error && i.to !== i.from);
-  const errors = items.filter(i => i.error);
+  // Until the user has typed something there is nothing to preview: show
+  // the names as they are, not a wall of "⚠ nothing to find" errors.
+  const idle = (mode === 'replace' && !find) || (mode === 'add' && !addText)
+    || (mode === 'format' && !pattern.trim());
+  const renameable = idle ? [] : items.filter(i => !i.error && i.to !== i.from);
+  const errors = idle ? [] : items.filter(i => i.error);
 
   const apply = async () => {
     setApplying(true);
@@ -129,15 +133,23 @@ function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose: () => 
       )}
 
       <div className="rename-preview">
-        {items.map(i => (
-          <div key={i.from} className={`rename-row${i.error ? ' err' : ''}${i.to === i.from && !i.error ? ' same' : ''}`}>
-            <span className="rename-from" title={i.from}>{basename(i.from)}</span>
-            <span className="rename-arrow">→</span>
-            <span className="rename-to" title={i.error ?? i.to}>
-              {i.error ? `⚠ ${i.error}` : basename(i.to)}
-            </span>
-          </div>
-        ))}
+        {idle
+          ? paths.map(p => (
+            <div key={p} className="rename-row same">
+              <span className="rename-from" title={p}>{basename(p)}</span>
+              <span className="rename-arrow">→</span>
+              <span className="rename-to">{basename(p)}</span>
+            </div>
+          ))
+          : items.map(i => (
+            <div key={i.from} className={`rename-row${i.error ? ' err' : ''}${i.to === i.from && !i.error ? ' same' : ''}`}>
+              <span className="rename-from" title={i.from}>{basename(i.from)}</span>
+              <span className="rename-arrow">→</span>
+              <span className="rename-to" title={i.error ?? i.to}>
+                {i.error ? `⚠ ${i.error}` : basename(i.to)}
+              </span>
+            </div>
+          ))}
       </div>
 
       <div className="modal-actions">
@@ -150,7 +162,9 @@ function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose: () => 
           disabled={!renameable.length || applying}
           onClick={() => void apply()}
         >
-          {applying ? 'Renaming…' : `Rename ${renameable.length || ''}`.trim()}
+          {applying ? 'Renaming…' : renameable.length
+            ? `Rename ${renameable.length} item${renameable.length === 1 ? '' : 's'}`
+            : 'Rename'}
         </button>
       </div>
     </Modal>
@@ -521,7 +535,9 @@ function PdfRedactModal({ path, onClose }: { path: string; onClose: () => void }
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary danger" disabled={busy || !allCount}
           onClick={() => void run()}>
-          {busy ? 'Redacting…' : `Redact ${allCount || ''} term${allCount === 1 ? '' : 's'}`.trim()}
+          {busy ? 'Redacting…' : allCount
+            ? `Redact ${allCount} term${allCount === 1 ? '' : 's'}`
+            : 'Redact'}
         </button>
       </div>
     </Modal>
@@ -1036,7 +1052,9 @@ function WorkflowModal({ paths, onClose }: { paths: string[]; onClose: () => voi
         <button className="btn btn-ghost" onClick={onClose}>{done ? 'Close' : 'Cancel'}</button>
         <button className="btn btn-primary" disabled={running || picked.size === 0}
           onClick={() => void run()}>
-          {running ? 'Running…' : `Run ${picked.size || ''} step${picked.size === 1 ? '' : 's'}`.trim()}
+          {running ? 'Running…' : picked.size
+            ? `Run ${picked.size} step${picked.size === 1 ? '' : 's'}`
+            : 'Run'}
         </button>
       </div>
     </Modal>

@@ -1884,6 +1884,13 @@ input {
   font-weight: 500;
 }
 .btn-primary:hover { background: var(--accent-hover); }
+/* Disabled buttons must look disabled — the primary blue read as clickable. */
+.btn:disabled,
+.btn:disabled:hover {
+  opacity: 0.4;
+  cursor: default;
+}
+.btn-primary:disabled:hover { background: var(--accent); }
 
 
 /* ── Tab Bar — Safari/Finder-style tabs ─────── */
