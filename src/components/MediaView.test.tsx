@@ -41,7 +41,7 @@ describe('MediaView', () => {
     );
 
     const video = container.querySelector('video')!;
-    expect(video).toHaveAttribute('src', 'asset://localhost/dir/clip.mp4');
+    expect(video).toHaveAttribute('src', 'asset://localhost/dir/clip.mp4#t=0.1');
     expect(video).toHaveAttribute('controls');
     // Streaming metadata only keeps switching between large files responsive.
     expect(video).toHaveAttribute('preload', 'metadata');

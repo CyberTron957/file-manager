@@ -29,6 +29,9 @@ interface MediaViewProps {
  * protocol, so nothing is copied through IPC — essential for video, which needs
  * range requests to seek, and welcome for large images.
  */
+/** Formats that can carry transparency — only these get the checkerboard. */
+const ALPHA_EXTS = new Set(['png', 'gif', 'webp', 'svg', 'ico', 'tif', 'tiff', 'avif', 'heic', 'heif', 'bmp']);
+
 export function MediaView({ entry, kind }: MediaViewProps) {
   // Archive members aren't real files — `asset:` can't serve them. Extract
   // the member to a temp file first, then point the WebView at that. `null`
@@ -78,7 +81,7 @@ export function MediaView({ entry, kind }: MediaViewProps) {
 
   if (kind === 'image') {
     return (
-      <div className="preview-media preview-media-image">
+      <div className={`preview-media preview-media-image${ALPHA_EXTS.has(entry.ext) ? ' has-alpha' : ''}`}>
         <img
           src={url}
           alt={entry.name}
@@ -97,7 +100,9 @@ export function MediaView({ entry, kind }: MediaViewProps) {
         <video
           key={entry.path}
           className="preview-video"
-          src={url}
+          // The #t fragment makes WebKit decode a frame for the poster
+          // instead of showing a black box until playback starts.
+          src={`${url}#t=0.1`}
           controls
           preload="metadata"
           onError={() => setFailed(true)}

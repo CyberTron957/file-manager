@@ -851,10 +851,13 @@ input {
   background: var(--bg-base);
 }
 
-/* A checkerboard reads transparency honestly instead of implying a white bg. */
+/* A checkerboard reads transparency honestly instead of implying a white bg —
+   but only for formats that can have it; behind an opaque JPEG it's noise. */
 .preview-media-image {
   padding: 12px;
   background-color: var(--bg-base);
+}
+.preview-media-image.has-alpha {
   background-image:
     linear-gradient(45deg, var(--checker) 25%, transparent 25%),
     linear-gradient(-45deg, var(--checker) 25%, transparent 25%),
@@ -2282,7 +2285,14 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .git-c-r { color: var(--g-ren); background: color-mix(in srgb, var(--g-ren) 13%, transparent); }
 .git-c-t { color: var(--g-mod); background: color-mix(in srgb, var(--g-mod) 13%, transparent); }
 
-/* Filename tint matching the badge. */
+/* Filename tint matching the badge — text color only: the badge's tinted
+   background drew square bars that clashed with the rounded rows. */
+.file-name-text.git-mod,
+.file-name-text.git-add,
+.file-name-text.git-del,
+.file-name-text.git-ren,
+.file-name-text.git-untracked,
+.file-name-text.git-conflict { background: none; }
 .file-name-text.git-mod       { color: var(--gt-mod); }
 .file-name-text.git-add       { color: var(--gt-add); }
 .file-name-text.git-del       { color: var(--gt-del); text-decoration: line-through; }
