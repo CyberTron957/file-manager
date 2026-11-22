@@ -11,7 +11,9 @@ export function TabBar() {
   const closeTab = useAppStore(s => s.closeTab);
   const newTab = useAppStore(s => s.newTab);
 
-  if (!tabs.length) return null;
+  // Like Finder, the strip only appears once there's a second tab (⌘T) —
+  // a lone tab just repeats the window title and costs a row.
+  if (tabs.length < 2) return null;
 
   const labelFor = (path: string) => {
     if (path === '/' || !path) return '/';

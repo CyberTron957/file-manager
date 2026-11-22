@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
+use tauri::window::{Effect, EffectState, EffectsBuilder};
+use tauri::{AppHandle, LogicalPosition, TitleBarStyle, WebviewUrl, WebviewWindowBuilder};
 use tauri::command;
 
 static WINDOW_SEQ: AtomicUsize = AtomicUsize::new(1);
@@ -27,6 +28,21 @@ pub fn spawn_window(app: &AppHandle, dir: Option<&str>) -> Result<(), String> {
         .inner_size(1100.0, 700.0)
         .min_inner_size(700.0, 450.0)
         .center()
+        // Same chrome as the configured main window: the toolbar *is* the
+        // title bar (traffic lights centred in it), and the window is a
+        // native sidebar-material vibrancy surface that the transparent
+        // webview's glass panes sit on. Vibrancy turns opaque by itself
+        // under Reduce Transparency.
+        .title_bar_style(TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(LogicalPosition::new(20.0, 24.0))
+        .transparent(true)
+        .effects(
+            EffectsBuilder::new()
+                .effect(Effect::Sidebar)
+                .state(EffectState::FollowsWindowActiveState)
+                .build(),
+        )
         .build()
         .map(|_| ())
         .map_err(|e| e.to_string())

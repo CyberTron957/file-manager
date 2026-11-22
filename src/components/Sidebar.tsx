@@ -53,15 +53,19 @@ const locationIcons: Record<string, React.ReactElement> = {
   ),
 };
 
-/** Modern Finder sidebar: favourites use the system accent, volumes gray. */
+/**
+ * Each place keeps its own colour — Tahoe's monochrome sidebar was one of
+ * its most-criticised changes, and colour is how the eye finds Downloads
+ * without reading. Pins use the accent; volumes stay neutral.
+ */
 const iconColors: Record<string, string> = {
   home:      'var(--accent)',
-  desktop:   'var(--accent)',
-  documents: 'var(--accent)',
-  downloads: 'var(--accent)',
-  pictures:  'var(--accent)',
-  music:     'var(--accent)',
-  movies:    'var(--accent)',
+  desktop:   '#30B0C7',
+  documents: '#5E5CE6',
+  downloads: '#34C759',
+  pictures:  '#FF5E8A',
+  music:     '#FF453A',
+  movies:    '#FF9F0A',
   folder:    'var(--accent)',
   drive:     'var(--text-muted)',
 };

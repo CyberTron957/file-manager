@@ -67,7 +67,11 @@ export function Toolbar() {
   };
 
   return (
-    <div className="toolbar">
+    // The toolbar is the title bar (overlay style): its empty areas drag
+    // the window and double-click zooms it. WKWebView ignores
+    // -webkit-app-region, so Tauri's attribute does the work — on the bare
+    // toolbar and spacer only, never on the controls.
+    <div className="toolbar" data-tauri-drag-region>
       {/* Nav buttons — Finder-style chevron cluster */}
       <div className="toolbar-nav" role="group" aria-label="Navigation">
         <button className="nav-btn" onClick={goBack}    disabled={!canBack}    title="Back (⌘[)" aria-label="Back">
@@ -128,7 +132,7 @@ export function Toolbar() {
         </button>
       )}
 
-      <div className="toolbar-spacer" />
+      <div className="toolbar-spacer" data-tauri-drag-region />
 
       {/* View mode toggles */}
       <div className="view-toggle" role="group" aria-label="View">

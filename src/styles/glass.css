@@ -1,0 +1,365 @@
+/* ─────────────────────────────────────────────
+   FILES — "Lucid" glass layer (loaded after index.css)
+
+   Built against the published critiques of Apple's Liquid Glass rather
+   than as a copy of it:
+
+   1. Glass only looks alive with colour beneath it — over a grey desktop
+      it reads as dead slabs. So the window brings its own light: a faint
+      aurora in the user's macOS accent colour (AccentColor) under the
+      glass, plus a whisper of grain so it reads as a material.
+   2. Glass over content hurts legibility. Glass is the *frame* only;
+      files live on one opaque sheet, and every popover is ≥ 86% opaque so
+      text never depends on what's behind it.
+   3. Floating sidebar slabs were heavy. The sidebar sits directly on the
+      glass — no card, no border.
+   4. Colourless sidebar icons were unpopular. Locations keep colour.
+   5. Icons floating in glass capsules were hard to read. Capsules only
+      where a control really is segmented (history, view); actions are
+      plain icons.
+   6. Shimmering motion got in the way. Motion is state-change only, and
+      off under Reduce Motion.
+   7. Reduce Transparency / Increase Contrast shouldn't just strip the
+      design. They get solid, accent-tinted surfaces with real edges.
+   ───────────────────────────────────────────── */
+
+:root {
+  /* The user's own accent drives the whole palette. */
+  --tint:            AccentColor;
+  --accent:          var(--tint);
+  --bg-selected:     var(--tint);
+  --text-accent:     color-mix(in srgb, var(--tint) 88%, black);
+  --accent-hover:    color-mix(in srgb, var(--tint) 88%, black);
+  --accent-dim:      color-mix(in srgb, var(--tint) 13%, transparent);
+  --accent-glow:     color-mix(in srgb, var(--tint) 26%, transparent);
+
+  --sheet:           #FFFFFF;
+  --sheet-edge:      rgba(0, 0, 0, 0.08);
+  --sheet-shadow:    0 18px 40px -18px rgba(20, 30, 60, 0.28), 0 2px 6px -2px rgba(20, 30, 60, 0.10);
+  --chrome-backdrop: #E9EAEF;                 /* stands in for vibrancy in a browser */
+  --aurora-a:        color-mix(in srgb, var(--tint) 24%, transparent);
+  --aurora-b:        color-mix(in srgb, var(--tint) 13%, transparent);
+  --aurora-warm:     rgba(255, 170, 120, 0.10);
+  --grain-opacity:   0.035;
+
+  --pop-fill:        rgba(252, 252, 254, 0.88);
+  --pop-rim:         rgba(255, 255, 255, 0.9);
+  --pop-edge:        rgba(0, 0, 0, 0.10);
+  --pop-shadow:      0 22px 50px -12px rgba(20, 30, 60, 0.30), 0 4px 12px rgba(20, 30, 60, 0.08);
+
+  --seg-fill:        rgba(0, 0, 0, 0.055);
+  --seg-on:          #FFFFFF;
+  --seg-on-shadow:   0 1px 2px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.05);
+  --chrome-hover:    rgba(0, 0, 0, 0.06);
+  --side-active:     color-mix(in srgb, var(--tint) 15%, rgba(255, 255, 255, 0.55));
+
+  --sheet-radius:    16px;
+  --pill:            999px;
+  --font-display:    ui-rounded, 'SF Pro Rounded', var(--font-ui);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text-accent:     color-mix(in srgb, var(--tint) 72%, white);
+    --accent-hover:    color-mix(in srgb, var(--tint) 85%, white);
+    --sheet:           #1C1C1F;
+    --sheet-edge:      rgba(255, 255, 255, 0.07);
+    --sheet-shadow:    0 22px 50px -18px rgba(0, 0, 0, 0.75), 0 2px 8px -2px rgba(0, 0, 0, 0.5);
+    --chrome-backdrop: #16161A;
+    --aurora-a:        color-mix(in srgb, var(--tint) 30%, transparent);
+    --aurora-b:        color-mix(in srgb, var(--tint) 16%, transparent);
+    --aurora-warm:     rgba(255, 120, 90, 0.07);
+    --grain-opacity:   0.05;
+
+    --pop-fill:        rgba(36, 36, 42, 0.88);
+    --pop-rim:         rgba(255, 255, 255, 0.10);
+    --pop-edge:        rgba(0, 0, 0, 0.6);
+    --pop-shadow:      0 24px 60px -12px rgba(0, 0, 0, 0.7), 0 4px 14px rgba(0, 0, 0, 0.4);
+
+    --seg-fill:        rgba(255, 255, 255, 0.07);
+    --seg-on:          rgba(255, 255, 255, 0.16);
+    --seg-on-shadow:   inset 0 0.5px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.4);
+    --chrome-hover:    rgba(255, 255, 255, 0.07);
+    --side-active:     color-mix(in srgb, var(--tint) 30%, rgba(255, 255, 255, 0.04));
+  }
+}
+
+/* ── The frame: vibrancy + accent aurora + grain ── */
+body,
+.app-shell { background: var(--chrome-backdrop); }
+.native-glass body,
+.native-glass .app-shell { background: transparent; }
+
+.app-shell { isolation: isolate; }
+.app-shell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(70% 55% at 0% 0%, var(--aurora-a), transparent 72%),
+    radial-gradient(55% 60% at 100% 100%, var(--aurora-b), transparent 70%),
+    radial-gradient(45% 40% at 18% 100%, var(--aurora-warm), transparent 70%);
+}
+.app-shell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: var(--grain-opacity);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ── Toolbar = title bar ─────────────────────── */
+.toolbar {
+  background: transparent;
+  border-bottom: none;
+  gap: 10px;
+  padding-left: 88px;           /* traffic lights, centred in the bar */
+}
+
+/* The folder name is the window's headline. */
+.toolbar-title {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  padding: 4px 10px;
+  border-radius: var(--pill);
+}
+.toolbar-title:hover { background: var(--chrome-hover); }
+.toolbar-title svg { width: 17px; height: 17px; }
+.toolbar-title-input { border-radius: var(--pill); padding: 5px 12px; }
+.toolbar-branch { border-radius: var(--pill); }
+
+/* Segmented controls only — they really are one control. */
+.toolbar-nav,
+.view-toggle {
+  background: var(--seg-fill);
+  border-radius: var(--pill);
+  padding: 3px;
+  gap: 2px;
+}
+.toolbar-nav .nav-btn,
+.view-btn {
+  height: 26px;
+  min-width: 32px;
+  border-radius: var(--pill);
+}
+.toolbar-nav .nav-btn:hover:not(:disabled),
+.view-btn:hover { background: var(--chrome-hover); }
+.view-btn.active { background: var(--seg-on); box-shadow: var(--seg-on-shadow); }
+
+/* Actions: plain icons with a round hover, no glass capsule. */
+.toolbar-actions { gap: 4px; }
+.toolbar-actions .nav-btn {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  border-radius: var(--pill);
+}
+.toolbar > .nav-btn:hover:not(:disabled),
+.toolbar-actions .nav-btn:hover:not(:disabled) { background: var(--chrome-hover); }
+
+.group-by-select {
+  height: 28px;
+  border-radius: var(--pill);
+  background-color: var(--seg-fill);
+  padding: 0 26px 0 12px;
+  background-position: right 10px center;
+}
+.search-wrap {
+  height: 30px;
+  border-radius: var(--pill);
+  background: var(--seg-fill);
+  padding: 0 12px;
+}
+.search-wrap:focus-within {
+  background: var(--sheet);
+  border-color: var(--tint);
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+/* ── Tabs (two or more): the active one is cut from the sheet ── */
+.tab-bar { background: transparent; padding: 0 12px 8px 10px; gap: 4px; }
+.tab-item { border-radius: var(--pill); padding: 5px 12px; }
+.tab-item:hover { background: var(--chrome-hover); }
+.tab-item.active { background: var(--sheet); box-shadow: var(--sheet-shadow); }
+.tab-close,
+.tab-new { border-radius: var(--pill); }
+
+/* ── Sidebar: straight on the glass ──────────── */
+.main-layout { padding: 0 10px 0 4px; }
+.sidebar {
+  background: transparent;
+  border-right: none;
+  padding: 4px 0 10px;
+}
+.sidebar-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-secondary);  /* muted grey fails 4.5:1 over the aurora */
+  padding: 14px 18px 5px;
+}
+.sidebar-item {
+  margin: 1px 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  gap: 9px;
+}
+.sidebar-item:hover { background: var(--chrome-hover); }
+.sidebar-item.active { background: var(--side-active); font-weight: 550; }
+.sidebar-icon svg { width: 16px; height: 16px; }
+
+/* ── The sheet: the one opaque surface ───────── */
+.content-pane {
+  background: var(--sheet);
+  border-radius: var(--sheet-radius);
+  box-shadow: 0 0 0 0.5px var(--sheet-edge), var(--sheet-shadow);
+}
+.file-list-header {
+  background: transparent;
+  border-bottom-color: var(--border-subtle);
+}
+.col-header { border-right-color: transparent; }
+.col-header:hover { border-right-color: var(--border-subtle); }
+.file-row,
+.list-item { border-radius: 8px; }
+.icon-item { border-radius: 12px; }
+
+/* Selection: a lit accent pill, not a flat block. */
+.file-list:focus-within .file-row.selected,
+.file-list:focus-within .list-item.selected {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 60%),
+    var(--tint);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.35), 0 1px 3px color-mix(in srgb, var(--tint) 45%, transparent);
+}
+
+/* Side panels are sheets too — they hold text. */
+.git-panel,
+.properties-panel {
+  margin-left: 8px;
+  background: var(--sheet);
+  border: none;
+  border-radius: var(--sheet-radius);
+  box-shadow: 0 0 0 0.5px var(--sheet-edge), var(--sheet-shadow);
+}
+
+/* Status line and path bar sit on the glass. */
+.status-bar,
+.path-bar { background: transparent; border-top: none; }
+.status-bar { padding: 0 20px; }
+/* Anything that sits on the glass uses secondary text, never muted grey —
+   legibility mustn't depend on what the wallpaper is doing. */
+.status-bar .status-text,
+.status-bar .status-space,
+.path-bar .breadcrumb-item.bc-root,
+.path-bar .breadcrumb-sep { color: var(--text-secondary); }
+.path-bar { padding: 0 14px 2px; }
+.breadcrumb-item { border-radius: var(--pill); padding: 3px 8px; }
+.breadcrumb-item:hover { background: var(--chrome-hover); }
+
+/* ── Popovers: dense frosted glass with a lit rim ── */
+.context-menu,
+.agent-menu,
+.toast,
+.transfer-panel,
+.modal {
+  background: var(--pop-fill);
+  border: 0.5px solid var(--pop-edge);
+  box-shadow: inset 0 0.5px 0 var(--pop-rim), var(--pop-shadow);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8);
+  backdrop-filter: blur(30px) saturate(1.8);
+}
+.context-menu,
+.agent-menu { border-radius: 14px; padding: 6px; }
+.ctx-item { border-radius: 8px; }
+.ctx-item:hover,
+.ctx-item:focus { background: var(--tint); }
+.toast { border-radius: var(--pill); padding: 9px 18px; }
+.transfer-panel { border-radius: 16px; }
+.modal { border-radius: 20px; padding: 22px; }
+.modal-title { font-family: var(--font-display); font-size: 15px; font-weight: 650; }
+.modal-backdrop {
+  background: rgba(10, 14, 24, 0.22);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.modal-input { border-radius: 10px; padding: 7px 11px; }
+.modal-input:focus { border-color: var(--tint); box-shadow: 0 0 0 3px var(--accent-glow); }
+.btn { border-radius: var(--pill); padding: 6px 16px; }
+
+.quicklook-panel {
+  border-radius: 18px;
+  box-shadow: 0 0 0 0.5px var(--pop-edge), inset 0 0.5px 0 var(--pop-rim), var(--pop-shadow);
+}
+
+/* ── Accessibility ───────────────────────────── */
+
+/* Reduce Transparency / Increase Contrast: the same layout on solid,
+   faintly accent-tinted surfaces — designed, not just switched off.
+   (Native vibrancy goes opaque on its own under Reduce Transparency.) */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root {
+    --chrome-backdrop: color-mix(in srgb, var(--tint) 5%, #ECECF0);
+    --pop-fill:        #FBFBFD;
+  }
+  .native-glass body,
+  .native-glass .app-shell { background: var(--chrome-backdrop); }
+  .app-shell::before,
+  .app-shell::after { display: none; }
+  .context-menu, .agent-menu, .toast, .transfer-panel, .modal {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark),
+       (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root {
+    --chrome-backdrop: color-mix(in srgb, var(--tint) 7%, #151518);
+    --pop-fill:        #26262B;
+  }
+}
+
+/* Increase Contrast: real edges and darker secondary text. */
+@media (prefers-contrast: more) {
+  :root {
+    --sheet-edge:     rgba(0, 0, 0, 0.45);
+    --pop-edge:       rgba(0, 0, 0, 0.5);
+    --border:         rgba(0, 0, 0, 0.35);
+    --border-subtle:  rgba(0, 0, 0, 0.22);
+    --border-strong:  rgba(0, 0, 0, 0.55);
+    --text-secondary: #2C2C30;
+    --text-muted:     #505056;
+    --seg-fill:       rgba(0, 0, 0, 0.10);
+  }
+  .content-pane, .git-panel, .properties-panel { box-shadow: 0 0 0 1px var(--sheet-edge); }
+  :focus-visible { outline-width: 3px !important; }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root {
+    --sheet-edge:     rgba(255, 255, 255, 0.45);
+    --pop-edge:       rgba(255, 255, 255, 0.45);
+    --border:         rgba(255, 255, 255, 0.38);
+    --border-subtle:  rgba(255, 255, 255, 0.24);
+    --border-strong:  rgba(255, 255, 255, 0.60);
+    --text-secondary: #DADAE0;
+    --text-muted:     #A8A8B0;
+    --seg-fill:       rgba(255, 255, 255, 0.14);
+  }
+}
+
+/* Reduce Motion: nothing slides, scales or fades. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
