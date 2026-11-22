@@ -62,8 +62,18 @@ describe('MediaView', () => {
     );
 
     const embed = container.querySelector('embed')!;
-    expect(embed).toHaveAttribute('src', 'asset://localhost/dir/doc.pdf');
+    expect(embed.getAttribute('src')).toMatch(/^asset:\/\/localhost\/dir\/doc\.pdf\?v=\d+$/);
     expect(embed).toHaveAttribute('type', 'application/pdf');
+  });
+
+  it('gives every showing of a PDF its own URL, so WebKit repaints it', () => {
+    const pdf = entry({ name: 'doc.pdf', path: '/dir/doc.pdf', ext: 'pdf' });
+    const first = render(<MediaView entry={pdf} kind="pdf" />);
+    const a = first.container.querySelector('embed')!.getAttribute('src');
+    first.unmount();
+    const second = render(<MediaView entry={pdf} kind="pdf" />);
+    const b = second.container.querySelector('embed')!.getAttribute('src');
+    expect(a).not.toBe(b);
   });
 
   it('falls back to a card when a decode fails', () => {

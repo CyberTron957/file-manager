@@ -132,12 +132,26 @@ export function MediaView({ entry, kind }: MediaViewProps) {
   // text selection for free rather than shipping a JS renderer.
   return (
     <div className="preview-media">
-      <embed
-        key={entry.path}
-        className="preview-pdf"
-        src={url}
-        type="application/pdf"
-      />
+      <PdfEmbed key={entry.path} url={url} />
     </div>
+  );
+}
+
+let pdfMounts = 0;
+
+/**
+ * WebKit's PDF viewer paints nothing — a flat grey box — when a URL it has
+ * already shown is embedded again, which is every reopen of Quick Look and
+ * every arrow back to a PDF. A query string unique to each mount makes it a
+ * fresh load; the asset protocol serves by path alone and ignores it.
+ */
+export function PdfEmbed({ url }: { url: string }) {
+  const [nonce] = useState(() => ++pdfMounts);
+  return (
+    <embed
+      className="preview-pdf"
+      src={`${url}${url.includes('?') ? '&' : '?'}v=${nonce}`}
+      type="application/pdf"
+    />
   );
 }

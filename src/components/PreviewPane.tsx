@@ -9,6 +9,7 @@ import { previewKind, isMediaKind, needsTextRead } from '../preview/kind';
 import type { CursorInfo } from '../editor/CodeView';
 import { FileIcon } from './FileIcon';
 import { MediaView } from './MediaView';
+import { DocumentView } from './DocumentView';
 import { PreviewFooter } from './PreviewFooter';
 import { getFileType, formatSize, formatDate } from '../utils';
 import { MAX_PREVIEW_BYTES } from './previewConstants';
@@ -274,12 +275,13 @@ export function PreviewPane() {
           </div>
         )}
 
+        {target && !target.is_dir && kind === 'document' && (
+          <DocumentView entry={target} />
+        )}
+
+        {/* Binary to the text reader — Quick Look may still know the format. */}
         {target && !target.is_dir && !isMedia && status === 'ready' && data?.is_binary && (
-          <div className="preview-empty">
-            <FileIcon type={getFileType(target)} size={34} />
-            <div className="preview-empty-title">No preview available</div>
-            <div className="preview-empty-hint">This file appears to be binary.</div>
-          </div>
+          <DocumentView entry={target} />
         )}
 
         {isText && markdownRendered && (

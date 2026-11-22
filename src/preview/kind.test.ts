@@ -39,7 +39,13 @@ describe('previewKind', () => {
 
   // The text reader owns the "cannot display this" message, so unknown and
   // undisplayable formats deliberately route there rather than to a media view.
-  it.each(['zip', 'dmg', 'xlsx', 'psd', 'qqq', ''])(
+  it.each(['docx', 'pptx', 'xlsx', 'key', 'pages', 'numbers', 'rtf', 'odp'])(
+    'sends the document .%s to Quick Look', ext => {
+      expect(previewKind(file(ext))).toBe('document');
+    }
+  );
+
+  it.each(['zip', 'dmg', 'psd', 'qqq', ''])(
     'routes the undisplayable .%s to the text reader', ext => {
       expect(previewKind(file(ext))).toBe('text');
     }
@@ -63,6 +69,7 @@ describe('isMediaKind', () => {
     expect(isMediaKind('audio')).toBe(true);
     expect(isMediaKind('pdf')).toBe(true);
     expect(isMediaKind('markdown')).toBe(false);
+    expect(isMediaKind('document')).toBe(false);
     expect(isMediaKind('text')).toBe(false);
   });
 });

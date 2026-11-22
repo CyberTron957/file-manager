@@ -5,7 +5,7 @@ use crate::models::TextPreview;
 use crate::util::{blocking, mtime_secs};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Anything larger than this is read only up to the cap. 2 MB keeps a CodeMirror
 /// instance responsive and covers all but the most unusual source files —
@@ -75,6 +75,139 @@ pub(crate) fn read_text_preview_sync(path: String) -> Result<TextPreview, String
 #[tauri::command]
 pub async fn read_text_preview(path: String) -> Result<TextPreview, String> {
     blocking(move || read_text_preview_sync(path)).await
+}
+
+// ── Quick Look documents ────────────────────────────────────
+
+/// What Quick Look rendered for a document the panel can't show natively
+/// (Office, iWork, RTF…): the main file of the dumped preview bundle, which
+/// the webview loads through the asset protocol. Its attachments sit next
+/// to it, so relative references in an HTML preview resolve on their own.
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct QuickLookPreview {
+    /// Absolute path of the bundle's main file (`Preview.html`, `.pdf`…).
+    pub file: String,
+    /// `html`, `pdf`, `image` or `text` — how the frontend should show it.
+    pub kind: String,
+}
+
+/// Previews kept on disk; older ones are pruned when a new one is made.
+const QL_CACHE_KEEP: usize = 40;
+/// A generator that hasn't finished by now isn't going to.
+const QL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn ql_kind(file: &Path) -> Option<&'static str> {
+    let ext = file.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "html" | "htm" => "html",
+        "pdf" => "pdf",
+        "png" | "jpg" | "jpeg" | "tiff" | "tif" | "gif" | "heic" => "image",
+        "txt" | "rtf" => "text",
+        _ => return None,
+    })
+}
+
+/// The main file inside a `.qlpreview` bundle: `Preview.<ext>`.
+fn ql_main_file(bundle: &Path) -> Option<(PathBuf, &'static str)> {
+    std::fs::read_dir(bundle).ok()?.flatten().find_map(|e| {
+        let p = e.path();
+        let stem = p.file_stem()?.to_str()?;
+        if stem != "Preview" { return None; }
+        ql_kind(&p).map(|k| (p, k))
+    })
+}
+
+/// Delete all but the newest `keep` cached previews.
+fn ql_prune(root: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let mut dirs: Vec<(PathBuf, std::time::SystemTime)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_dir().then(|| (e.path(), m.modified().unwrap_or(std::time::UNIX_EPOCH)))
+        })
+        .collect();
+    if dirs.len() <= keep { return; }
+    dirs.sort_by(|a, b| b.1.cmp(&a.1));
+    for (d, _) in dirs.into_iter().skip(keep) {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+pub(crate) fn quicklook_preview_sync(path: &Path, root: &Path) -> Result<Option<QuickLookPreview>, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.is_dir() { return Ok(None); }
+
+    let mtime = meta.modified().ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos()).unwrap_or(0);
+    let mut h = blake3::Hasher::new();
+    h.update(path.to_string_lossy().as_bytes());
+    h.update(&mtime.to_le_bytes());
+    h.update(&meta.len().to_le_bytes());
+    let out = root.join(&h.finalize().to_hex()[..32]);
+
+    let found = |out: &Path| -> Option<QuickLookPreview> {
+        let bundle = std::fs::read_dir(out).ok()?.flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "qlpreview"))?;
+        let (file, kind) = ql_main_file(&bundle)?;
+        Some(QuickLookPreview { file: file.to_string_lossy().into_owned(), kind: kind.into() })
+    };
+    if let Some(hit) = found(&out) {
+        // Touch so pruning keeps what's in use.
+        let _ = std::fs::File::open(&out).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        return Ok(Some(hit));
+    }
+
+    // Generate into a scratch dir and rename into place, so a half-written
+    // bundle is never served from the cache.
+    let tmp = root.join(format!(".tmp-{}-{}", std::process::id(), mtime));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new("qlmanage")
+        .arg("-p").arg("-o").arg(&tmp).arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("qlmanage: {e}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() > QL_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_dir_all(&tmp);
+                return Err("Quick Look took too long to render this file".into());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if found(&tmp).is_none() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Ok(None);
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
+    ql_prune(root, QL_CACHE_KEEP);
+    Ok(found(&out))
+}
+
+/// Renders a document through the system's Quick Look generators — the same
+/// ones Finder's Space bar uses — so slides, documents and spreadsheets get a
+/// real preview. `None` when no generator produces one (archives, disk
+/// images, unknown binaries).
+#[tauri::command]
+pub async fn quicklook_preview(app: tauri::AppHandle, path: String) -> Result<Option<QuickLookPreview>, String> {
+    use tauri::Manager;
+    let root = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("qlpreview");
+    blocking(move || {
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        quicklook_preview_sync(Path::new(&path), &root)
+    })
+    .await
 }
 
 // ── Tests ──────────────────────────────────────────────────
@@ -189,6 +322,36 @@ mod tests {
         let dir = tempdir().unwrap();
         let err = read_text_preview_sync(s(dir.path())).unwrap_err();
         assert!(err.contains("directory"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn finds_the_main_file_of_a_quicklook_bundle() {
+        let dir = tempdir().unwrap();
+        let b = dir.path().join("Deck.pptx.qlpreview");
+        fs::create_dir_all(&b).unwrap();
+        fs::write(b.join("Attachment1.pdf"), b"%PDF").unwrap();
+        fs::write(b.join("PreviewProperties.plist"), b"").unwrap();
+        assert!(ql_main_file(&b).is_none(), "attachments alone are not a preview");
+        fs::write(b.join("Preview.html"), b"<html>").unwrap();
+        let (file, kind) = ql_main_file(&b).unwrap();
+        assert!(file.ends_with("Preview.html"));
+        assert_eq!(kind, "html");
+    }
+
+    #[test]
+    fn prunes_all_but_the_newest_previews() {
+        let dir = tempdir().unwrap();
+        for i in 0..5 {
+            let d = dir.path().join(format!("p{i}"));
+            fs::create_dir_all(&d).unwrap();
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 + i);
+            fs::File::open(&d).unwrap().set_modified(t).unwrap();
+        }
+        ql_prune(dir.path(), 2);
+        let mut left: Vec<_> = fs::read_dir(dir.path()).unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["p3", "p4"]);
     }
 
     #[test]

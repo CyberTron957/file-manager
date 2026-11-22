@@ -937,6 +937,23 @@ input {
   border: none;
 }
 
+/* Quick Look's rendering of Office/iWork documents. The frame fills the body;
+   presentations are scaled down from their fixed slide width (DocumentView). */
+.preview-media-doc {
+  position: relative;
+  align-items: stretch;
+  justify-content: stretch;
+}
+.preview-doc-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: none;
+  transform-origin: 0 0;
+  background: #fff;
+}
+
 /* ── Preview Markdown ─────────────────────────── */
 .preview-markdown {
   flex: 1;

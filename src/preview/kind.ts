@@ -6,6 +6,7 @@ export type PreviewKind =
   | 'audio'
   | 'pdf'
   | 'markdown'
+  | 'document'
   | 'text';
 
 /**
@@ -30,6 +31,18 @@ const AUDIO_EXTS = new Set(['mp3', 'm4a', 'aac', 'wav', 'aiff', 'flac', 'opus', 
 const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdown', 'mkd', 'mdx']);
 
 /**
+ * Office, iWork and OpenDocument files: binary containers the webview can't
+ * render, but macOS's own Quick Look generators can — the same ones Finder's
+ * Space bar uses. RTF is text on disk, yet its source is unreadable markup.
+ */
+const DOCUMENT_EXTS = new Set([
+  'doc', 'docx', 'dot', 'dotx', 'ppt', 'pptx', 'pps', 'ppsx', 'pot', 'potx',
+  'xls', 'xlsx', 'xlsm', 'xlt', 'xltx',
+  'key', 'pages', 'numbers',
+  'odt', 'ods', 'odp', 'rtf', 'rtfd', 'webarchive',
+]);
+
+/**
  * Which renderer a file should get.
  *
  * `text` is the fallback for everything, including formats we cannot display
@@ -46,6 +59,7 @@ export function previewKind(entry: Pick<FileEntry, 'ext' | 'is_dir'>): PreviewKi
   if (AUDIO_EXTS.has(ext)) return 'audio';
   if (ext === 'pdf') return 'pdf';
   if (MARKDOWN_EXTS.has(ext)) return 'markdown';
+  if (DOCUMENT_EXTS.has(ext)) return 'document';
   return 'text';
 }
 

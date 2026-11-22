@@ -215,16 +215,35 @@ describe('PreviewPane', () => {
       expect(document.querySelector('.preview-subtitle')?.textContent).not.toContain('1 lines');
     });
 
-    it('shows a binary placeholder instead of content', async () => {
-      invoke.mockResolvedValue(textPreview({ content: '', is_binary: true, line_count: 0 }));
+    it('asks Quick Look about a binary file, then shows a placeholder', async () => {
+      invoke.mockImplementation((cmd: string) => Promise.resolve(
+        cmd === 'quicklook_preview' ? null : textPreview({ content: '', is_binary: true, line_count: 0 }),
+      ));
       // A `.bin` rather than an image: media kinds have their own renderer and
       // never reach the text reader at all.
       focusEntry(entry({ name: 'data.bin', path: '/dir/data.bin', ext: 'bin' }));
       render(<PreviewPane />);
       await settlePreview();
 
+      await settlePreview(); // the Quick Look lookup, after the text read
+      expect(invoke).toHaveBeenCalledWith('quicklook_preview', { path: '/dir/data.bin' });
       expect(screen.getByText('No preview available')).toBeInTheDocument();
-      expect(screen.getByText(/appears to be binary/i)).toBeInTheDocument();
+      expect(screen.getByText(/BIN/)).toBeInTheDocument();
+    });
+
+    it('renders an Office document through Quick Look without reading it as text', async () => {
+      const file = '/cache/qlpreview/ab/Deck.pptx.qlpreview/Preview.html';
+      invoke.mockImplementation((cmd: string) => Promise.resolve(
+        cmd === 'quicklook_preview' ? { file, kind: 'html' } : { path: '/dir', entries: [] },
+      ));
+      focusEntry(entry({ name: 'Deck.pptx', path: '/dir/Deck.pptx', ext: 'pptx' }));
+      render(<PreviewPane />);
+      await settlePreview();
+
+      expect(invoke).not.toHaveBeenCalledWith('read_text_preview', expect.anything());
+      const frame = screen.getByTitle('Preview of Deck.pptx');
+      // Sandboxed: the slides' script may run, but nothing in it reaches the app.
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
     });
 
     it('shows the truncation note for a capped read', async () => {
@@ -524,11 +543,14 @@ describe('PreviewPane', () => {
     });
 
     it('reads a zip as text so the binary card explains it', async () => {
-      invoke.mockResolvedValue(textPreview({ content: '', is_binary: true }));
+      invoke.mockImplementation((cmd: string) => Promise.resolve(
+        cmd === 'quicklook_preview' ? null : textPreview({ content: '', is_binary: true }),
+      ));
       focusEntry(entry({ name: 'a.zip', path: '/dir/a.zip', ext: 'zip' }));
       render(<PreviewPane />);
       await settlePreview();
 
+      await settlePreview();
       expect(invoke).toHaveBeenCalledWith('read_text_preview', { path: '/dir/a.zip' });
       expect(screen.getByText('No preview available')).toBeInTheDocument();
     });

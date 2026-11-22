@@ -175,6 +175,7 @@ pub fn run() {
             speech::transcribe_file,
             // Preview panel
             preview::read_text_preview,
+            preview::quicklook_preview,
             // Editing
             edit::write_text_file,
             // Sidebar locations
