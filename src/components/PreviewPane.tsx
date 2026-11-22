@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { EditorView } from '@codemirror/view';
+import { invoke } from '@tauri-apps/api/core';
+import type { DirListing, FileEntry } from '../types';
 import { useAppStore } from '../store';
 import { previewTarget, isDirty } from '../store/selectors';
 import { useTextPreview } from '../hooks/useTextPreview';
@@ -23,6 +25,43 @@ const CodeView = lazy(() =>
 const MarkdownView = lazy(() =>
   import('./MarkdownView').then(m => ({ default: m.MarkdownView }))
 );
+
+/**
+ * What a folder holds: item count (one shallow listing) and, once the
+ * details view's size walk has reached it, the recursive size.
+ */
+function FolderSummary({ entry }: { entry: FileEntry }) {
+  const size = useAppStore(s => s.folderSizes[entry.path]);
+  const showHidden = useAppStore(s => s.showHidden);
+  const [count, setCount] = useState<number | 'error' | null>(null);
+
+  useEffect(() => {
+    let dead = false;
+    setCount(null);
+    try {
+      invoke<DirListing>('list_directory', { path: entry.path, showHidden })
+        .then(l => { if (!dead) setCount(l.entries.length); })
+        .catch(() => { if (!dead) setCount('error'); });
+    } catch {
+      setCount('error');
+    }
+    return () => { dead = true; };
+  }, [entry.path, showHidden]);
+
+  let hint = 'Folder';
+  if (count === 'error') hint = "Folder · can't read its contents";
+  else if (count !== null) {
+    hint = count === 0 ? 'Empty folder' : `${count} item${count === 1 ? '' : 's'}`;
+    if (count > 0 && size != null) hint += ` · ${formatSize(size, false)}`;
+  }
+  return (
+    <div className="preview-empty">
+      <FileIcon type="folder" size={48} />
+      <div className="preview-empty-title">{entry.name}</div>
+      <div className="preview-empty-hint">{hint}</div>
+    </div>
+  );
+}
 
 /**
  * The docked preview panel.
@@ -216,13 +255,7 @@ export function PreviewPane() {
           </div>
         )}
 
-        {target?.is_dir && (
-          <div className="preview-empty">
-            <FileIcon type="folder" size={34} />
-            <div className="preview-empty-title">{target.name}</div>
-            <div className="preview-empty-hint">Folder</div>
-          </div>
-        )}
+        {target?.is_dir && <FolderSummary key={target.path} entry={target} />}
 
         {target && !target.is_dir && isMedia && (
           <MediaView entry={target} kind={kind as 'image' | 'video' | 'audio' | 'pdf'} />

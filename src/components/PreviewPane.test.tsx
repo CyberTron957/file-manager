@@ -121,12 +121,22 @@ describe('PreviewPane', () => {
   });
 
   it('labels a folder instead of sizing it and does not fetch content', () => {
+    invoke.mockReturnValue(new Promise(() => {}));
     focusEntry(entry({ name: 'src', path: '/dir/src', is_dir: true, ext: '' }));
     render(<PreviewPane />);
 
     expect(screen.getAllByText('Folder').length).toBeGreaterThan(0);
     expect(screen.queryByText(/KB/)).not.toBeInTheDocument();
-    expect(invoke).not.toHaveBeenCalled();
+    // Only a shallow listing for the item count — never a content read.
+    expect(invoke.mock.calls.map(c => c[0])).toEqual(['list_directory']);
+  });
+
+  it('summarizes a folder with its item count', async () => {
+    invoke.mockResolvedValue({ path: '/dir/src', entries: [entry(), entry({ path: '/dir/src/b' })] });
+    focusEntry(entry({ name: 'src', path: '/dir/src', is_dir: true, ext: '' }));
+    render(<PreviewPane />);
+
+    expect(await screen.findByText('2 items')).toBeInTheDocument();
   });
 
   it('exposes the full path as the title tooltip', () => {
