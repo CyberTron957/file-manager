@@ -355,3 +355,24 @@ export function friendlyOpenError(path: string, err: unknown, isSymlink = false)
   }
   return `Can't open ${q}: ${raw}`;
 }
+
+/**
+ * Shorten a file name in the middle so the start *and* the extension stay
+ * visible ("Quarterly rep…finance.docx"), like Finder's icon labels.
+ */
+export function middleEllipsis(name: string, max: number): string {
+  if (name.length <= max) return name;
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 && name.length - dot <= 8 ? name.slice(dot) : '';
+  const stem = name.slice(0, name.length - ext.length);
+  const room = Math.max(2, max - ext.length - 1);
+  const head = Math.ceil(room * 0.6);
+  const tail = room - head;
+  return stem.slice(0, head) + '…' + (tail > 0 ? stem.slice(-tail) : '') + ext;
+}
+
+/** Roughly how many characters fit on the two lines of an icon label. */
+export function iconLabelBudget(cellWidth: number): number {
+  const perLine = Math.max(6, Math.floor((cellWidth - 18) / 6.4));
+  return perLine * 2 - 1;
+}

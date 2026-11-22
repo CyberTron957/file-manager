@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   formatSize, formatDate, joinPath, pathParts, sortEntries, getFileType, uniqueName,
-  isArchiveName, archiveSplit, groupEntries, gitBadge, iconCellGeometry, friendlyOpenError,
+  isArchiveName, archiveSplit, groupEntries, gitBadge, iconCellGeometry, friendlyOpenError, middleEllipsis, iconLabelBudget,
 } from './utils';
 import type { FileEntry } from './types';
 
@@ -344,5 +344,26 @@ describe('friendlyOpenError', () => {
     expect(friendlyOpenError('/a/n.txt', 'Path is not a directory: /a/n.txt'))
       .toBe("Can't open “n.txt”: it isn't a folder.");
     expect(friendlyOpenError('/a/x', 'disk on fire')).toBe("Can't open “x”: disk on fire");
+  });
+});
+
+describe('middleEllipsis', () => {
+  it('leaves names that fit alone', () => {
+    expect(middleEllipsis('notes.txt', 20)).toBe('notes.txt');
+  });
+  it('keeps the start and the extension', () => {
+    const out = middleEllipsis('Quarterly report FINAL (v3) - reviewed by legal.docx', 22);
+    expect(out.length).toBe(22);
+    expect(out.startsWith('Quarterly')).toBe(true);
+    expect(out.endsWith('.docx')).toBe(true);
+    expect(out).toContain('…');
+  });
+  it('treats a long suffix as part of the name, not an extension', () => {
+    const out = middleEllipsis('archive.thisisnotanextension', 12);
+    expect(out.length).toBe(12);
+    expect(out).toContain('…');
+  });
+  it('budgets more characters for wider cells', () => {
+    expect(iconLabelBudget(160)).toBeGreaterThan(iconLabelBudget(90));
   });
 });

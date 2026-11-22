@@ -1,8 +1,9 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from '../store';
-import { formatSize, formatDate, sortEntries, getFileType, groupEntries, gitBadge, iconCellGeometry } from '../utils';
+import { formatSize, formatDate, sortEntries, getFileType, groupEntries, gitBadge, iconCellGeometry, middleEllipsis, iconLabelBudget } from '../utils';
 import type { FileTypeClass } from '../utils';
 import { FileIcon } from './FileIcon';
 import { thumbable, useThumb } from '../thumbs';
@@ -287,6 +288,16 @@ const GroupHeader = memo(function GroupHeader({ label, count }: { label: string;
 /** A unit of the details view's virtual space — a row or a group header. */
 type VisualRow = { kind: 'header'; label: string; count: number } | { kind: 'row'; entry: FileEntry };
 
+/**
+ * Let a long label wrap after separators ("IMG_0042.HEIC." / "jpg") instead
+ * of mid-word ("IMG_0042.HEI" / "C.jpg"): a <wbr> after each . _ - space.
+ */
+function breakable(name: string): ReactNode {
+  const parts = name.split(/(?<=[._\-\s])/);
+  if (parts.length < 2) return name;
+  return parts.map((p, i) => <Fragment key={i}>{p}{i < parts.length - 1 && <wbr />}</Fragment>);
+}
+
 const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
   const st = useCellState(entry.path);
   const iconSize = useAppStore(s => s.iconSize);
@@ -306,7 +317,7 @@ const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
       {st.renaming ? (
         <RenameInput entry={entry} onCommit={n => h.onRenameCommit(entry, n)} onCancel={h.onRenameCancel} />
       ) : (
-        <div className="icon-item-label">{entry.name}</div>
+        <div className="icon-item-label">{breakable(middleEllipsis(entry.name, iconLabelBudget(iconCellGeometry(iconSize).minW)))}</div>
       )}
       <GitMark entry={entry} gitXy={st.gitXy} gitDirty={st.gitDirty} />
     </div>
