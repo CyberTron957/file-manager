@@ -260,7 +260,7 @@ pub(crate) fn folder_sizes_sync(
             // symlink_metadata doesn't follow links, so a linked dir (whose
             // file_type is_symlink, not is_dir) is skipped like the full walk.
             let Ok(ft) = fs::symlink_metadata(p).map(|m| m.file_type()) else { continue };
-            if !ft.is_dir() {
+            if !ft.is_dir() || fs::read_dir(p).is_err() {
                 continue;
             }
             match dir_size_cancellable(p, cancel) {
@@ -278,7 +278,9 @@ pub(crate) fn folder_sizes_sync(
         // Skip symlinks: file_type doesn't follow them, and a linked dir
         // could point anywhere.
         let Ok(ft) = entry.file_type() else { continue };
-        if ft.is_dir() {
+        // A child we can't even open has an unknown size, not "0 B": leave
+        // it out so the listing shows "—" for it.
+        if ft.is_dir() && fs::read_dir(entry.path()).is_ok() {
             let p = entry.path();
             match dir_size_cancellable(&p, cancel) {
                 Some(sz) => sizes.push((p.to_string_lossy().to_string(), sz)),
@@ -663,6 +665,27 @@ mod tests {
         .unwrap();
         assert!(sizes.iter().any(|(p, sz)| p.ends_with("/readable") && *sz == 5000));
         assert!(sizes.iter().any(|(p, sz)| p.ends_with("/locked") && *sz == 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_sizes_sync_omits_a_child_it_cannot_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("open")).unwrap();
+        fs::create_dir_all(dir.path().join("locked")).unwrap();
+        fs::write(dir.path().join("locked/x.bin"), vec![0u8; 100]).unwrap();
+        fs::set_permissions(dir.path().join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let all = folder_sizes_sync(dir.path(), None, &cancel).unwrap();
+        let locked = dir.path().join("locked").to_string_lossy().to_string();
+        let only = folder_sizes_sync(dir.path(), Some(vec![locked]), &cancel).unwrap();
+
+        fs::set_permissions(dir.path().join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(all.iter().any(|(p, sz)| p.ends_with("/open") && *sz == 0));
+        assert!(!all.iter().any(|(p, _)| p.ends_with("/locked")));
+        assert!(only.is_empty());
     }
 
     #[test]
