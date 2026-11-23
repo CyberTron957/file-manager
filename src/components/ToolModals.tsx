@@ -1384,8 +1384,9 @@ function ArchiveInfoModal({ path, onClose }: { path: string; onClose: () => void
 // ── Duplicates ──────────────────────────────────────────────
 
 export function DuplicatesModal() {
-  const { dupesOpen, dupesScanning, dupeGroups, dupeChecked, setDupeChecked, trashDupes, closeDupes } =
-    useAppStore();
+  const {
+    dupesOpen, dupesScanning, dupesTrashing, dupeGroups, dupeChecked, setDupeChecked, trashDupes, closeDupes,
+  } = useAppStore();
 
   if (!dupesOpen) return null;
 
@@ -1434,13 +1435,15 @@ export function DuplicatesModal() {
             <span className="tool-hint">{dupeChecked.size} selected · {formatSize(totalWaste, false)}</span>
           )}
           <button className="btn btn-ghost" onClick={closeDupes}>Close</button>
-          <button
-            className="btn btn-primary danger"
-            disabled={!dupeChecked.size}
-            onClick={() => void trashDupes()}
-          >
-            Move to Trash
-          </button>
+          {dupeGroups.length > 0 && (
+            <button
+              className="btn btn-primary danger"
+              disabled={!dupeChecked.size || dupesTrashing}
+              onClick={() => void trashDupes()}
+            >
+              {dupesTrashing ? 'Moving…' : 'Move to Trash'}
+            </button>
+          )}
         </div>
       </div>
     </div>

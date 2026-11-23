@@ -59,6 +59,8 @@ export interface ToolsSlice {
 
   dupesOpen: boolean;
   dupesScanning: boolean;
+  /** A Move to Trash is in flight — the button is locked so a second click can't resend the same paths. */
+  dupesTrashing: boolean;
   dupeGroups: DuplicateGroup[];
   dupeChecked: Set<string>;
 
@@ -176,6 +178,7 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
     toolModal: null,
     dupesOpen: false,
     dupesScanning: false,
+    dupesTrashing: false,
     dupeGroups: [],
     dupeChecked: new Set(),
 
@@ -565,9 +568,10 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
     setDupeChecked: (checked) => set({ dupeChecked: checked }),
 
     trashDupes: async () => {
-      const { dupeChecked } = get();
+      const { dupeChecked, dupesTrashing } = get();
       const paths = [...dupeChecked];
-      if (!paths.length) return;
+      if (!paths.length || dupesTrashing) return;
+      set({ dupesTrashing: true });
       try {
         const trashed: [string, string][] = await invoke('trash_items', { paths });
         if (trashed.length) {
@@ -575,16 +579,27 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
           void get().refreshJournal();
         }
         const trashedSet = new Set(trashed.map(([o]) => o));
+        const groups = get().dupeGroups
+          .map(g => ({ ...g, paths: g.paths.filter(p => !trashedSet.has(p)) }))
+          .filter(g => g.paths.length > 1);
         set(s => ({
-          dupeGroups: s.dupeGroups
-            .map(g => ({ ...g, paths: g.paths.filter(p => !trashedSet.has(p)) }))
-            .filter(g => g.paths.length > 1),
+          dupeGroups: groups,
           dupeChecked: new Set([...s.dupeChecked].filter(p => !trashedSet.has(p))),
         }));
+        // Nothing left to clean up: the job is done, so the window goes away
+        // instead of sitting there with a dead Move to Trash button.
+        if (!groups.length) get().closeDupes();
         await get().refresh();
-        get().addToast(`Moved ${trashed.length} duplicate${trashed.length !== 1 ? 's' : ''} to Trash`, 'success');
+        const failed = paths.length - trashed.length;
+        get().addToast(
+          `Moved ${trashed.length} duplicate${trashed.length !== 1 ? 's' : ''} to Trash` +
+            (failed ? ` · ${failed} couldn't be moved` : ''),
+          failed ? 'error' : 'success',
+        );
       } catch (e) {
         get().addToast(`Delete failed: ${String(e)}`, 'error');
+      } finally {
+        set({ dupesTrashing: false });
       }
     },
 
