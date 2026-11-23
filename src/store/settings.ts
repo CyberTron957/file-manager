@@ -99,6 +99,10 @@ export function loadSettings(): PersistedSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      // The compact list view no longer has a toolbar button; a window saved
+      // in it reopens in the columns view rather than in a mode with no way
+      // back.
+      viewMode: parsed.viewMode === 'icons' ? 'icons' : 'details',
       groupBy: ['none', 'kind', 'date', 'size', 'name'].includes(parsed.groupBy)
         ? parsed.groupBy
         : 'none',
