@@ -885,6 +885,65 @@ input {
   background: var(--bg-base);
 }
 
+/* ── Preview zoom ──
+ * Each format zooms the way it can:
+ *  - images: sized in MediaView (fitted size × zoom), sharp at any zoom;
+ *  - PDFs: WebKit's viewer ignores CSS zoom, so it is scaled by a transform
+ *    inside a sizer of the zoomed size (PdfEmbed);
+ *  - Office/iWork frames: laid out smaller and scaled up (DocumentView);
+ *  - Markdown: CSS zoom (it reflows);
+ *  - code: a bigger font — CodeMirror maps clicks with its own measurements.
+ * Zoomed content starts at the top-left so none of it is out of reach;
+ * `margin: auto` still centers it while it fits. */
+.preview-body.is-zoomed .preview-media {
+  overflow: auto;
+  justify-content: flex-start;
+  align-items: flex-start;
+}
+.pdf-sizer {
+  position: relative;
+  flex-shrink: 0;
+  width: calc(100% * var(--pz, 1));
+  height: calc(100% * var(--pz, 1));
+  margin: auto;
+}
+.pdf-sizer > .preview-pdf {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(100% / var(--pz, 1));
+  height: calc(100% / var(--pz, 1));
+  transform: scale(var(--pz, 1));
+  transform-origin: 0 0;
+}
+.preview-body.is-zoomed .preview-markdown { zoom: var(--pz); }
+.preview-body.is-zoomed .cm-editor { font-size: calc(12px * var(--pz)) !important; }
+
+.preview-zoom {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: var(--chrome-hover, rgba(127, 127, 127, 0.1));
+}
+.preview-zoom-btn,
+.preview-zoom-level {
+  height: 20px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.preview-zoom-btn { width: 20px; font-size: 14px; line-height: 1; }
+.preview-zoom-level { min-width: 40px; padding: 0 2px; }
+.preview-zoom-btn:hover:not(:disabled),
+.preview-zoom-level:hover { color: var(--text-primary); background: var(--chrome-hover, rgba(127, 127, 127, 0.15)); }
+.preview-zoom-btn:disabled { opacity: 0.35; cursor: default; }
+
 /* A checkerboard reads transparency honestly instead of implying a white bg —
    but only for formats that can have it; behind an opaque JPEG it's noise. */
 .preview-media-image {

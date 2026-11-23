@@ -64,6 +64,31 @@ function FolderSummary({ entry }: { entry: FileEntry }) {
   );
 }
 
+/** Zoom stops, as fractions of the fitted size — the same ladder as Preview. */
+const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+const ZOOM_MIN = ZOOM_STEPS[0];
+const ZOOM_MAX = ZOOM_STEPS[ZOOM_STEPS.length - 1];
+
+function stepZoom(z: number, dir: 1 | -1): number {
+  if (dir > 0) return ZOOM_STEPS.find(s => s > z + 0.001) ?? ZOOM_MAX;
+  return [...ZOOM_STEPS].reverse().find(s => s < z - 0.001) ?? ZOOM_MIN;
+}
+
+const clampZoom = (z: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
+
+export interface PreviewPaneProps {
+  /** What the × button does; defaults to closing Quick Look in this window. */
+  onClose?: () => void;
+  /**
+   * The pane fills its own window: ⌘+ / ⌘− / ⌘0 zoom (in a file window those
+   * keys size the icons), and the header leaves room for the window buttons
+   * and drags the window.
+   */
+  standalone?: boolean;
+  /** Header press on empty space — the standalone window starts a move. */
+  onHeaderDrag?: (e: React.MouseEvent) => void;
+}
+
 /**
  * The docked preview panel.
  *
@@ -72,7 +97,7 @@ function FolderSummary({ entry }: { entry: FileEntry }) {
  * else goes through the text reader, which decides between source and a
  * "binary file" card.
  */
-export function PreviewPane() {
+export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: PreviewPaneProps = {}) {
   // `previewTarget` returns an entry already held in `entries`, so the
   // reference is stable between renders and this selector will not loop.
   const target = useAppStore(previewTarget);
@@ -153,9 +178,68 @@ export function PreviewPane() {
     return true;
   };
 
+  // ── Zoom ────────────────────────────────────────────────
+  // 1 = fitted. Every file opens fitted, as in Finder's Quick Look.
+  const [zoom, setZoom] = useState(1);
+  useEffect(() => { setZoom(1); }, [target?.path]);
+  const zoomable = Boolean(target) && !target!.is_dir && kind !== 'video' && kind !== 'audio' &&
+    (isMedia || kind === 'document' || (status === 'ready' && data !== null));
+  const zoomBy = useCallback((dir: 1 | -1) => setZoom(z => stepZoom(z, dir)), []);
+  // CodeMirror caches line heights; a font-size change needs a re-measure.
+  useEffect(() => { viewRef.current?.requestMeasure(); }, [zoom]);
+
+  useEffect(() => {
+    if (!standalone || !zoomable) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === '=' || e.key === '+') zoomBy(1);
+      else if (e.key === '-' || e.key === '_') zoomBy(-1);
+      else if (e.key === '0') setZoom(1);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [standalone, zoomable, zoomBy]);
+
+  // Trackpad pinch: WebKit's gesture events, and ctrl+wheel (how a pinch
+  // arrives in other engines and from some mice).
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el || !zoomable) return;
+    let start = 1;
+    const onStart = (e: Event) => { e.preventDefault(); setZoom(z => (start = z)); };
+    const onChange = (e: Event) => {
+      e.preventDefault();
+      const scale = (e as unknown as { scale: number }).scale;
+      if (scale > 0) setZoom(clampZoom(start * scale));
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      setZoom(z => clampZoom(z * Math.exp(-e.deltaY / 100)));
+    };
+    el.addEventListener('gesturestart', onStart);
+    el.addEventListener('gesturechange', onChange);
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('gesturestart', onStart);
+      el.removeEventListener('gesturechange', onChange);
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [zoomable]);
+  const zoomed = zoomable && Math.abs(zoom - 1) > 0.001;
+
   return (
-    <aside className="preview-pane" aria-label="Preview">
-      <div className="preview-header">
+    <aside className={`preview-pane${standalone ? ' is-standalone' : ''}`} aria-label="Preview">
+      <div
+        className="preview-header"
+        onMouseDown={e => {
+          if (e.button !== 0 || (e.target as HTMLElement).closest('button, input, a')) return;
+          onHeaderDrag?.(e);
+        }}
+      >
         {target ? (
           <>
             <span className="preview-icon">
@@ -231,9 +315,34 @@ export function PreviewPane() {
           </>
         )}
 
+        {zoomable && (
+          <div className="preview-zoom" role="group" aria-label="Zoom">
+            <button
+              className="preview-zoom-btn"
+              onClick={() => zoomBy(-1)}
+              disabled={zoom <= ZOOM_MIN + 0.001}
+              title={standalone ? 'Zoom out (⌘−)' : 'Zoom out'}
+              aria-label="Zoom out"
+            >−</button>
+            <button
+              className="preview-zoom-level"
+              onClick={() => setZoom(1)}
+              title={standalone ? 'Fit (⌘0)' : 'Fit'}
+              aria-label={`Zoom ${Math.round(zoom * 100)}%, click to fit`}
+            >{Math.round(zoom * 100)}%</button>
+            <button
+              className="preview-zoom-btn"
+              onClick={() => zoomBy(1)}
+              disabled={zoom >= ZOOM_MAX - 0.001}
+              title={standalone ? 'Zoom in (⌘+)' : 'Zoom in'}
+              aria-label="Zoom in"
+            >+</button>
+          </div>
+        )}
+
         <button
           className="preview-close"
-          onClick={togglePreview}
+          onClick={onClose ?? togglePreview}
           title="Close preview (Space)"
           aria-label="Close preview"
         >
@@ -245,7 +354,11 @@ export function PreviewPane() {
 
       <ConflictBanner path={previewPath} />
 
-      <div className="preview-body">
+      <div
+        ref={bodyRef}
+        className={`preview-body${zoomed ? ' is-zoomed' : ''}`}
+        style={zoomed ? { ['--pz' as string]: zoom } : undefined}
+      >
         {!target && (
           <div className="preview-empty">
             <svg width="34" height="34" viewBox="0 0 24 24" fill="currentColor" opacity="0.35">
@@ -259,7 +372,11 @@ export function PreviewPane() {
         {target?.is_dir && <FolderSummary key={target.path} entry={target} />}
 
         {target && !target.is_dir && isMedia && (
-          <MediaView entry={target} kind={kind as 'image' | 'video' | 'audio' | 'pdf'} />
+          <MediaView
+            entry={target}
+            kind={kind as 'image' | 'video' | 'audio' | 'pdf'}
+            zoom={zoomed ? zoom : 1}
+          />
         )}
 
         {target && !target.is_dir && !isMedia && status === 'loading' && (
@@ -276,12 +393,12 @@ export function PreviewPane() {
         )}
 
         {target && !target.is_dir && kind === 'document' && (
-          <DocumentView entry={target} />
+          <DocumentView entry={target} zoom={zoomed ? zoom : 1} />
         )}
 
         {/* Binary to the text reader — Quick Look may still know the format. */}
         {target && !target.is_dir && !isMedia && status === 'ready' && data?.is_binary && (
-          <DocumentView entry={target} />
+          <DocumentView entry={target} zoom={zoomed ? zoom : 1} />
         )}
 
         {isText && markdownRendered && (

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import type { FileEntry } from '../types';
 import type { PreviewKind } from '../preview/kind';
@@ -22,6 +22,51 @@ function assetUrl(path: string): string | null {
 interface MediaViewProps {
   entry: FileEntry;
   kind: Exclude<PreviewKind, 'text' | 'markdown'>;
+  /** Image zoom, relative to the fitted size (1 = fit). */
+  zoom?: number;
+}
+
+/**
+ * An image at `zoom` × its fitted size. Fitted = as large as fits the pane
+ * but never above the image's own pixel size (small icons stay crisp);
+ * zooming then scales from there in real pixels, so the pane scrolls over
+ * an enlarged image instead of a blurry stretched one.
+ */
+function ZoomableImage({ url, alt, zoom, onError }: {
+  url: string; alt: string; zoom: number; onError: () => void;
+}) {
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [box, setBox] = useState<{ w: number; h: number } | null>(null);
+  const ro = useRef<ResizeObserver | null>(null);
+  const boxRef = useCallback((el: HTMLElement | null) => {
+    ro.current?.disconnect();
+    ro.current = null;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    ro.current = new ResizeObserver(([e]) => {
+      const { width: w, height: h } = e.contentRect;
+      setBox(prev => (prev && prev.w === w && prev.h === h ? prev : { w, h }));
+    });
+    ro.current.observe(el.parentElement ?? el);
+  }, []);
+  useEffect(() => () => ro.current?.disconnect(), []);
+  useEffect(() => { setNatural(null); }, [url]);
+
+  let size: { width: number; height: number } | undefined;
+  if (natural && box && natural.w > 0 && natural.h > 0) {
+    const fit = Math.min(1, box.w / natural.w, box.h / natural.h);
+    size = { width: natural.w * fit * zoom, height: natural.h * fit * zoom };
+  }
+  return (
+    <img
+      ref={boxRef}
+      src={url}
+      alt={alt}
+      className="preview-image"
+      style={size ? { ...size, maxWidth: 'none', maxHeight: 'none', flexShrink: 0, margin: 'auto' } : undefined}
+      onLoad={e => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+      onError={onError}
+    />
+  );
 }
 
 /**
@@ -32,7 +77,7 @@ interface MediaViewProps {
 /** Formats that can carry transparency — only these get the checkerboard. */
 const ALPHA_EXTS = new Set(['png', 'gif', 'webp', 'svg', 'ico', 'tif', 'tiff', 'avif', 'heic', 'heif', 'bmp']);
 
-export function MediaView({ entry, kind }: MediaViewProps) {
+export function MediaView({ entry, kind, zoom = 1 }: MediaViewProps) {
   // Archive members aren't real files — `asset:` can't serve them. Extract
   // the member to a temp file first, then point the WebView at that. `null`
   // is "still resolving"; a failed extract leaves the path as-is so the
@@ -82,12 +127,7 @@ export function MediaView({ entry, kind }: MediaViewProps) {
   if (kind === 'image') {
     return (
       <div className={`preview-media preview-media-image${ALPHA_EXTS.has(entry.ext) ? ' has-alpha' : ''}`}>
-        <img
-          src={url}
-          alt={entry.name}
-          className="preview-image"
-          onError={() => setFailed(true)}
-        />
+        <ZoomableImage url={url} alt={entry.name} zoom={zoom} onError={() => setFailed(true)} />
       </div>
     );
   }
@@ -147,11 +187,17 @@ let pdfMounts = 0;
  */
 export function PdfEmbed({ url }: { url: string }) {
   const [nonce] = useState(() => ++pdfMounts);
+  // The sizer gives zoom (--pz, set by the preview) its scroll area: WebKit's
+  // PDF viewer ignores CSS zoom and a wider box just recentres the pages,
+  // but a scale transform does enlarge them, and the sizer grows by the same
+  // factor so the pane can scroll over the result.
   return (
-    <embed
-      className="preview-pdf"
-      src={`${url}${url.includes('?') ? '&' : '?'}v=${nonce}`}
-      type="application/pdf"
-    />
+    <div className="pdf-sizer">
+      <embed
+        className="preview-pdf"
+        src={`${url}${url.includes('?') ? '&' : '?'}v=${nonce}`}
+        type="application/pdf"
+      />
+    </div>
   );
 }

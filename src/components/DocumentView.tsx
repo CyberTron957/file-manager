@@ -77,7 +77,7 @@ export function dirAwareAssetUrl(path: string): string | null {
  * knows many formats this app doesn't. When it has nothing either, the
  * familiar "No preview available" card is shown.
  */
-export function DocumentView({ entry }: { entry: FileEntry }) {
+export function DocumentView({ entry, zoom = 1 }: { entry: FileEntry; zoom?: number }) {
   const [state, setState] = useState<State>({ status: 'loading' });
   const [boxRef, box] = useBoxSize();
 
@@ -134,15 +134,19 @@ export function DocumentView({ entry }: { entry: FileEntry }) {
   // HTML (and plain text). Sandboxed without same-origin: spreadsheet
   // previews need their sheet-tab script, but nothing in the frame may reach
   // the app.
-  const scale = SLIDE_EXTS.has(entry.ext.toLowerCase()) && box && box.w < SLIDE_PAGE_W
+  const fit = SLIDE_EXTS.has(entry.ext.toLowerCase()) && box && box.w < SLIDE_PAGE_W
     ? box.w / SLIDE_PAGE_W
     : 1;
+  // Zoom works like a browser's: the frame is laid out smaller and scaled
+  // up to fill the pane, so text grows and the document scrolls inside its
+  // own frame. (CSS zoom would only resize the frame, not what's in it.)
+  const scale = fit * zoom;
   return (
     <div className="preview-media preview-media-doc" ref={boxRef}>
       <iframe
         key={url}
         className="preview-doc-frame"
-        style={scale < 1 && box ? {
+        style={scale !== 1 && box ? {
           width: box.w / scale,
           height: box.h / scale,
           transform: `scale(${scale})`,

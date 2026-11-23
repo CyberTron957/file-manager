@@ -685,3 +685,77 @@ describe('PreviewPane', () => {
     });
   });
 });
+
+describe('zoom', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    invoke.mockResolvedValue(textPreview());
+  });
+
+  const level = () => screen.getByRole('button', { name: /^Zoom \d+%/ });
+
+  it('steps through zoom levels and back to fit', async () => {
+    focusEntry(entry({ name: 'doc.pdf', path: '/dir/doc.pdf', ext: 'pdf' }));
+    const { container } = render(<PreviewPane />);
+    await settlePreview();
+
+    expect(level()).toHaveTextContent('100%');
+    act(() => { screen.getByRole('button', { name: 'Zoom in' }).click(); });
+    act(() => { screen.getByRole('button', { name: 'Zoom in' }).click(); });
+    expect(level()).toHaveTextContent('125%');
+    const body = container.querySelector('.preview-body') as HTMLElement;
+    expect(body).toHaveClass('is-zoomed');
+    expect(body.style.getPropertyValue('--pz')).toBe('1.25');
+
+    act(() => { level().click(); });
+    expect(level()).toHaveTextContent('100%');
+    expect(body).not.toHaveClass('is-zoomed');
+  });
+
+  it('opens each file fitted', async () => {
+    const a = entry({ name: 'a.pdf', path: '/dir/a.pdf', ext: 'pdf' });
+    const b = entry({ name: 'b.pdf', path: '/dir/b.pdf', ext: 'pdf' });
+    useAppStore.setState({ entries: [a, b], selected: new Set([a.path]), cursorPath: a.path });
+    render(<PreviewPane />);
+    await settlePreview();
+    act(() => { screen.getByRole('button', { name: 'Zoom in' }).click(); });
+    expect(level()).toHaveTextContent('110%');
+
+    act(() => { useAppStore.setState({ selected: new Set([b.path]), cursorPath: b.path }); });
+    await settlePreview();
+    expect(level()).toHaveTextContent('100%');
+  });
+
+  it('takes ⌘+ / ⌘− / ⌘0 only in its own window', async () => {
+    focusEntry(entry({ name: 'doc.pdf', path: '/dir/doc.pdf', ext: 'pdf' }));
+    const { unmount } = render(<PreviewPane />);
+    await settlePreview();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '=', metaKey: true })); });
+    expect(level()).toHaveTextContent('100%'); // ⌘+ sizes icons in a file window
+    unmount();
+
+    render(<PreviewPane standalone />);
+    await settlePreview();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '=', metaKey: true })); });
+    expect(level()).toHaveTextContent('110%');
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', metaKey: true })); });
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', metaKey: true })); });
+    expect(level()).toHaveTextContent('90%');
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', metaKey: true })); });
+    expect(level()).toHaveTextContent('100%');
+  });
+
+  it('offers no zoom for audio, video or folders', async () => {
+    for (const e of [
+      entry({ name: 'clip.mp4', path: '/dir/clip.mp4', ext: 'mp4' }),
+      entry({ name: 'song.mp3', path: '/dir/song.mp3', ext: 'mp3' }),
+      entry({ name: 'sub', path: '/dir/sub', ext: '', is_dir: true }),
+    ]) {
+      focusEntry(e);
+      const { unmount } = render(<PreviewPane />);
+      await settlePreview();
+      expect(screen.queryByRole('group', { name: 'Zoom' })).toBeNull();
+      unmount();
+    }
+  });
+});
