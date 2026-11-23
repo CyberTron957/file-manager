@@ -657,12 +657,38 @@ describe('view settings', () => {
   });
 
   it('persists view changes to localStorage', () => {
+    useAppStore.setState({ currentPath: '/dir' });
     useAppStore.getState().setViewMode('icons');
     useAppStore.getState().setSortCol('modified');
 
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY)!);
     expect(saved.viewMode).toBe('icons');
-    expect(saved.sortCol).toBe('modified');
+    expect(saved.folderSorts['/dir']).toEqual({ col: 'modified', dir: 'asc' });
+  });
+
+  it('remembers each folder\'s sort and restores it on return', () => {
+    const st = () => useAppStore.getState();
+    useAppStore.setState({ currentPath: '/downloads' });
+    st().setSortCol('added');
+    st().setSortCol('added'); // newest first
+    expect(st()).toMatchObject({ sortCol: 'added', sortDir: 'desc' });
+
+    // A folder never sorted gets the default, not the last folder's sort.
+    useAppStore.setState({ currentPath: '/documents' });
+    expect(st()).toMatchObject({ sortCol: 'name', sortDir: 'asc' });
+    st().setSortCol('size');
+
+    useAppStore.setState({ currentPath: '/downloads' });
+    expect(st()).toMatchObject({ sortCol: 'added', sortDir: 'desc' });
+    useAppStore.setState({ currentPath: '/documents' });
+    expect(st()).toMatchObject({ sortCol: 'size', sortDir: 'asc' });
+  });
+
+  it('turns the old global sort into the default for unsorted folders', () => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ sortCol: 'modified', sortDir: 'desc' }));
+    expect(loadSettings()).toMatchObject({
+      defaultSortCol: 'modified', defaultSortDir: 'desc', folderSorts: {},
+    });
   });
 
   it('clamps column widths into a usable range', () => {

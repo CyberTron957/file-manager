@@ -86,6 +86,8 @@ fn make_entry(name: String, path: String, is_dir: bool, size: u64, modified: u64
         is_dir,
         size,
         modified,
+        created: modified,
+        added: 0,
         ext,
         is_hidden: false,
         is_symlink: false,

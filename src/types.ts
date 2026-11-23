@@ -4,6 +4,10 @@ export interface FileEntry {
   is_dir: boolean;
   size: number;
   modified: number;
+  /** Birth time; 0 or absent when unknown. */
+  created?: number;
+  /** Finder's "Date Added" — when it arrived in its folder; 0 or absent when unknown. */
+  added?: number;
   ext: string;
   is_hidden: boolean;
   is_symlink: boolean;
@@ -31,7 +35,11 @@ export interface ItemInfo {
   ext: string;
 }
 
-export type SortCol = 'name' | 'size' | 'modified' | 'kind';
+export type SortCol = 'name' | 'size' | 'modified' | 'created' | 'added' | 'kind';
+/** The sort columns that are dates — the date column shows whichever is active. */
+export type DateField = 'modified' | 'created' | 'added';
+/** A folder's remembered sort. */
+export interface FolderSort { col: SortCol; dir: SortDir; }
 export type SortDir = 'asc' | 'desc';
 export type ViewMode = 'details' | 'icons' | 'list';
 /** How much room rows, the sidebar and the window footer take up. */

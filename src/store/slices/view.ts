@@ -1,8 +1,9 @@
-import type { Density, GroupBy, SortCol, ViewMode, ColumnWidths } from '../../types';
+import type { Density, FolderSort, GroupBy, SortCol, SortDir, ViewMode, ColumnWidths } from '../../types';
 import type { SliceCreator } from '../types';
 import {
   loadSettings, persistSettings,
   DEFAULT_COLUMN_WIDTHS, clampPreviewWidth, clampIconSize,
+  MAX_FOLDER_SORTS,
 } from '../settings';
 
 /** Keeps a resized column usable — narrow enough to shrink, wide enough to read. */
@@ -12,9 +13,14 @@ const MAX_COL_W = 500;
 export interface ViewSlice {
   viewMode: ViewMode;
   density: Density;
+  /** The current folder's sort (its own, or the default). */
   sortCol: SortCol;
-  sortDir: 'asc' | 'desc';
+  sortDir: SortDir;
+  defaultSortCol: SortCol;
+  defaultSortDir: SortDir;
+  folderSorts: Record<string, FolderSort>;
   showHidden: boolean;
+
   foldersFirst: boolean;
   groupBy: GroupBy;
   columnWidths: ColumnWidths;
@@ -23,7 +29,13 @@ export interface ViewSlice {
   previewWidth: number;
   iconSize: number;
 
-  setSortCol: (col: SortCol) => void;
+  /**
+   * Sorts the current folder by `col` and remembers it for that folder.
+   * Without `dir`, the active column flips and a new column starts ascending.
+   */
+  setSortCol: (col: SortCol, dir?: SortDir) => void;
+  /** Re-reads the remembered sort for the folder now shown. */
+  applyFolderSort: () => void;
   setViewMode: (mode: ViewMode) => void;
   setDensity: (density: Density) => void;
   setSearchQuery: (q: string) => void;
@@ -54,8 +66,11 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
   return {
     viewMode: initial.viewMode,
     density: initial.density,
-    sortCol: initial.sortCol,
-    sortDir: initial.sortDir,
+    sortCol: initial.defaultSortCol,
+    sortDir: initial.defaultSortDir,
+    defaultSortCol: initial.defaultSortCol,
+    defaultSortDir: initial.defaultSortDir,
+    folderSorts: initial.folderSorts,
     showHidden: initial.showHidden,
     foldersFirst: initial.foldersFirst,
     groupBy: initial.groupBy,
@@ -65,14 +80,28 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
     previewWidth: initial.previewWidth,
     iconSize: initial.iconSize,
 
-    // Clicking the active column flips direction; a new column starts ascending.
-    setSortCol: (col) => {
-      const { sortCol, sortDir } = get();
-      set(sortCol === col
-        ? { sortDir: sortDir === 'asc' ? 'desc' : 'asc' }
-        : { sortCol: col, sortDir: 'asc' }
-      );
+    setSortCol: (col, dir) => {
+      const { sortCol, sortDir, currentPath, folderSorts } = get();
+      const nextDir: SortDir = dir ?? (sortCol === col ? (sortDir === 'asc' ? 'desc' : 'asc') : 'asc');
+      if (!currentPath) {
+        set({ sortCol: col, sortDir: nextDir });
+        return;
+      }
+      // Re-insert so key order tracks recency; the oldest fall off the front.
+      const { [currentPath]: _, ...rest } = folderSorts;
+      const next: Record<string, FolderSort> = { ...rest, [currentPath]: { col, dir: nextDir } };
+      const keys = Object.keys(next);
+      for (const k of keys.slice(0, Math.max(0, keys.length - MAX_FOLDER_SORTS))) delete next[k];
+      set({ sortCol: col, sortDir: nextDir, folderSorts: next });
       persistSettings(get());
+    },
+
+    applyFolderSort: () => {
+      const { currentPath, folderSorts, defaultSortCol, defaultSortDir, sortCol, sortDir } = get();
+      const fs = folderSorts[currentPath];
+      const col = fs?.col ?? defaultSortCol;
+      const dir = fs?.dir ?? defaultSortDir;
+      if (col !== sortCol || dir !== sortDir) set({ sortCol: col, sortDir: dir });
     },
 
     setViewMode: (mode) => {

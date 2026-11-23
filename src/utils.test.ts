@@ -250,6 +250,29 @@ describe('isArchiveName / archiveSplit', () => {
   });
 });
 
+describe('date sorts', () => {
+  const mk = (name: string, over: Partial<FileEntry>): FileEntry => ({
+    name, path: `/d/${name}`, is_dir: false, size: 1, modified: 100,
+    ext: 'txt', is_hidden: false, is_symlink: false, ...over,
+  });
+
+  it('sorts by created and added, falling back when a date is missing', () => {
+    const a = mk('a', { created: 300, added: 50 });
+    const b = mk('b', { created: 200, added: 0 });   // no added → created (200)
+    const c = mk('c', { modified: 250 });            // neither → modified (250)
+    expect(sortEntries([a, b, c], 'created', 'asc').map(e => e.name)).toEqual(['b', 'c', 'a']);
+    expect(sortEntries([a, b, c], 'added', 'asc').map(e => e.name)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('groups by the date the folder is sorted by', () => {
+    const now = new Date(2026, 10, 23, 12).getTime();
+    const today = now / 1000;
+    const e = mk('x', { modified: today - 40 * 86400, added: today });
+    expect(groupEntries([e], 'date', now, 'modified')[0].label).not.toBe('Today');
+    expect(groupEntries([e], 'date', now, 'added')[0].label).toBe('Today');
+  });
+});
+
 describe('groupEntries', () => {
   const mk = (name: string, over: Partial<FileEntry> = {}): FileEntry => ({
     name, path: `/d/${name}`, is_dir: false, size: 10, modified: 0,

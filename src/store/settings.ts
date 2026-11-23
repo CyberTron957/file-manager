@@ -1,4 +1,4 @@
-import type { AgentProfile, Density, GroupBy, SortCol, SortDir, ViewMode, ColumnWidths } from '../types';
+import type { AgentProfile, Density, FolderSort, GroupBy, SortCol, SortDir, ViewMode, ColumnWidths } from '../types';
 
 export const SETTINGS_KEY = 'filemanager_settings';
 export const LOCATIONS_KEY = 'filemanager_custom_locations';
@@ -7,8 +7,11 @@ export const LOCATIONS_KEY = 'filemanager_custom_locations';
 export interface PersistedSettings {
   viewMode: ViewMode;
   density: Density;
-  sortCol: SortCol;
-  sortDir: SortDir;
+  /** The sort a folder gets until you sort it yourself. */
+  defaultSortCol: SortCol;
+  defaultSortDir: SortDir;
+  /** Each folder's own sort, by path — most recently changed last. */
+  folderSorts: Record<string, FolderSort>;
   showHidden: boolean;
   foldersFirst: boolean;
   groupBy: GroupBy;
@@ -60,8 +63,9 @@ export function clampPreviewWidth(w: number): number {
 export const DEFAULT_SETTINGS: PersistedSettings = {
   viewMode: 'details',
   density: 'compact',
-  sortCol: 'name',
-  sortDir: 'asc',
+  defaultSortCol: 'name',
+  defaultSortDir: 'asc',
+  folderSorts: {},
   showHidden: false,
   foldersFirst: true,
   groupBy: 'none',
@@ -88,6 +92,25 @@ function sanitizeProfiles(value: unknown): AgentProfile[] {
   return clean;
 }
 
+const SORT_COLS: SortCol[] = ['name', 'size', 'modified', 'created', 'added', 'kind'];
+
+function validSortCol(v: unknown): SortCol | null {
+  return SORT_COLS.includes(v as SortCol) ? (v as SortCol) : null;
+}
+
+/** Remembered folder sorts beyond this drop the least recently changed. */
+export const MAX_FOLDER_SORTS = 500;
+
+function sanitizeFolderSorts(v: unknown): Record<string, FolderSort> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const out: Record<string, FolderSort> = {};
+  for (const [path, fs] of Object.entries(v as Record<string, any>)) {
+    const col = validSortCol(fs?.col);
+    if (col) out[path] = { col, dir: fs.dir === 'desc' ? 'desc' : 'asc' };
+  }
+  return out;
+}
+
 /**
  * Reads persisted settings, falling back to defaults for anything missing or
  * corrupt. Merging per-key rather than trusting the blob means a settings file
@@ -106,6 +129,11 @@ export function loadSettings(): PersistedSettings {
       // back.
       viewMode: parsed.viewMode === 'icons' ? 'icons' : 'details',
       density: parsed.density === 'comfortable' ? 'comfortable' : 'compact',
+      // Before sorts were per folder there was one global sort: it becomes
+      // the default for folders you haven't sorted.
+      defaultSortCol: validSortCol(parsed.defaultSortCol ?? parsed.sortCol) ?? 'name',
+      defaultSortDir: (parsed.defaultSortDir ?? parsed.sortDir) === 'desc' ? 'desc' : 'asc',
+      folderSorts: sanitizeFolderSorts(parsed.folderSorts),
       groupBy: ['none', 'kind', 'date', 'size', 'name'].includes(parsed.groupBy)
         ? parsed.groupBy
         : 'none',
@@ -129,8 +157,9 @@ export function persistSettings(s: PersistedSettings): void {
   const payload: PersistedSettings = {
     viewMode: s.viewMode,
     density: s.density,
-    sortCol: s.sortCol,
-    sortDir: s.sortDir,
+    defaultSortCol: s.defaultSortCol,
+    defaultSortDir: s.defaultSortDir,
+    folderSorts: s.folderSorts,
     showHidden: s.showHidden,
     foldersFirst: s.foldersFirst,
     groupBy: s.groupBy,

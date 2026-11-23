@@ -30,6 +30,12 @@ export const useAppStore = create<AppState>()((...a) => ({
   ...createToolsSlice(...a),
 }));
 
+// Sorts belong to folders: whenever the shown folder changes (navigation,
+// back/forward, switching tabs), its remembered sort comes back.
+useAppStore.subscribe((s, prev) => {
+  if (s.currentPath !== prev.currentPath) s.applyFolderSort();
+});
+
 export type { AppState } from './types';
 export type { ClipboardEntry } from './slices/clipboard';
 export type { DropTarget } from './slices/dnd';

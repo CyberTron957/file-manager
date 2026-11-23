@@ -1,4 +1,4 @@
-import type { FileEntry, GroupBy, SortCol, SortDir } from './types';
+import type { DateField, FileEntry, GroupBy, SortCol, SortDir } from './types';
 
 // ── Formatting ──────────────────────────────────────────────
 export function formatSize(bytes: number, isDir: boolean): string {
@@ -63,6 +63,22 @@ export function uniqueName(name: string, entries: FileEntry[]): string {
 /** Natural sort so "file10" comes after "file9", like Finder. */
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
+/**
+ * The timestamp a date column or date group uses. Missing birth / added
+ * times (archives, some network volumes) fall back to the next best date
+ * so those rows still sort sensibly instead of piling up at 1970.
+ */
+export function entryDate(e: FileEntry, field: DateField): number {
+  if (field === 'added') return e.added || e.created || e.modified;
+  if (field === 'created') return e.created || e.modified;
+  return e.modified;
+}
+
+/** The date a sort column implies; non-date sorts show Date Modified. */
+export function dateFieldFor(col: SortCol): DateField {
+  return col === 'created' || col === 'added' ? col : 'modified';
+}
+
 export function sortEntries(
   entries: FileEntry[],
   col: SortCol,
@@ -78,8 +94,8 @@ export function sortEntries(
       cmp = collator.compare(a.name, b.name);
     } else if (col === 'size') {
       cmp = a.size - b.size;
-    } else if (col === 'modified') {
-      cmp = a.modified - b.modified;
+    } else if (col === 'modified' || col === 'created' || col === 'added') {
+      cmp = entryDate(a, col) - entryDate(b, col);
     } else if (col === 'kind') {
       cmp = collator.compare(getFileType(a), getFileType(b));
       if (cmp === 0) cmp = collator.compare(a.ext, b.ext);
@@ -246,7 +262,7 @@ const SIZE_ORDER = ['Folders', 'Empty', 'Under 1 MB', 'Under 100 MB', 'Under 1 G
  * importance, recency, size) rather than alphabetical.
  */
 export function groupEntries(
-  entries: FileEntry[], groupBy: GroupBy, now: number = Date.now(),
+  entries: FileEntry[], groupBy: GroupBy, now: number = Date.now(), dateField: DateField = 'modified',
 ): EntryGroup[] {
   if (groupBy === 'none') return [{ label: '', entries }];
 
@@ -257,7 +273,7 @@ export function groupEntries(
   const keyOf = (e: FileEntry): string => {
     switch (groupBy) {
       case 'kind': return KIND_LABEL[getFileType(e)];
-      case 'date': return dateGroupLabel(e.modified, now);
+      case 'date': return dateGroupLabel(entryDate(e, dateField), now);
       case 'size': return sizeGroupLabel(e);
       case 'name': return nameGroupLabel(e.name);
       default: return '';
@@ -274,7 +290,7 @@ export function groupEntries(
     }
     bucket.push(e);
     if (groupBy === 'date') {
-      bucketMax.set(key, Math.max(bucketMax.get(key) ?? 0, e.modified));
+      bucketMax.set(key, Math.max(bucketMax.get(key) ?? 0, entryDate(e, dateField)));
     }
   }
 

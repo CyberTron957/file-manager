@@ -11,6 +11,13 @@ pub struct FileEntry {
     pub is_dir: bool,
     pub size: u64,
     pub modified: u64,
+    /// Birth time (Unix seconds); 0 when the filesystem doesn't keep one.
+    #[serde(default)]
+    pub created: u64,
+    /// When the item arrived in its folder — Finder's "Date Added". 0 when
+    /// unknown (the frontend falls back to `created`).
+    #[serde(default)]
+    pub added: u64,
     pub ext: String,
     pub is_hidden: bool,
     pub is_symlink: bool,

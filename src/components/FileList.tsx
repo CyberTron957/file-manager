@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from '../store';
-import { formatSize, formatDate, sortEntries, getFileType, groupEntries, gitBadge, iconCellGeometry, middleEllipsis, iconLabelBudget } from '../utils';
+import { formatSize, formatDate, sortEntries, getFileType, groupEntries, entryDate, dateFieldFor, gitBadge, iconCellGeometry, middleEllipsis, iconLabelBudget } from '../utils';
 import type { FileTypeClass } from '../utils';
 import { FileIcon } from './FileIcon';
 import { thumbable, useThumb } from '../thumbs';
@@ -23,7 +23,7 @@ function ThumbCell({ entry, type, size }: { entry: FileEntry; type: FileTypeClas
 }
 import { armRowDrag, currentModifiers, dropPointToClient, pinDroppedPaths, refreshDropInset, samePaths } from '../dnd';
 import type { DropTarget } from '../store/slices/dnd';
-import type { FileEntry, SortCol } from '../types';
+import type { DateField, FileEntry, SortCol } from '../types';
 
 // Geometry constants. These must stay in sync with index.css — the
 // virtualizer computes positions arithmetically rather than measuring, so a
@@ -32,6 +32,9 @@ import type { FileEntry, SortCol } from '../types';
 // --icon-cell-h, so only the fixed values below live here.
 // .file-row height / --row-h, per density (see styles/density.css).
 const ROW_H = { compact: 24, comfortable: 30 } as const;
+
+/** The date column's title follows the date the folder is sorted by. */
+const DATE_HEADERS: Record<DateField, string> = { modified: 'Modified', created: 'Created', added: 'Date Added' };
 const LIST_ROW_H = 24;   // .list-item height
 const ICON_GAP = 4;
 const ICON_PAD = 12;
@@ -181,7 +184,9 @@ function useCellState(path: string) {
   const gitXy = useAppStore(s => s.gitStatus[path]);
   const gitDirty = useAppStore(s => s.gitDirtyDirs.has(path));
   const dirSize = useAppStore(s => s.folderSizes[path]);
-  return { selected, isCut, renaming, isCursor, gitXy, gitDirty, dirSize };
+  // The date column shows whichever date the folder is sorted by.
+  const dateField = useAppStore(s => dateFieldFor(s.sortCol));
+  return { selected, isCut, renaming, isCursor, gitXy, gitDirty, dirSize, dateField };
 }
 
 function sizeText(entry: FileEntry, dirSize: number | undefined): string {
@@ -200,23 +205,25 @@ const KIND_WORDS: Record<FileTypeClass, string> = {
 };
 
 /** What VoiceOver reads for a row: name, kind, size and date in one phrase. */
-function rowLabel(entry: FileEntry, dirSize: number | undefined, isCut: boolean): string {
+const DATE_WORDS: Record<DateField, string> = { modified: 'modified', created: 'created', added: 'added' };
+
+function rowLabel(entry: FileEntry, dirSize: number | undefined, isCut: boolean, dateField: DateField = 'modified'): string {
   const parts = [entry.name, KIND_WORDS[getFileType(entry)]];
   const size = sizeText(entry, dirSize);
   if (size !== '—') parts.push(size);
-  parts.push(`modified ${formatDate(entry.modified)}`);
+  parts.push(`${DATE_WORDS[dateField]} ${formatDate(entryDate(entry, dateField))}`);
   if (entry.is_symlink) parts.push('alias');
   if (isCut) parts.push('cut');
   return parts.join(', ');
 }
 
 /** ARIA props shared by every row flavour — they're options in a listbox. */
-function rowAria(entry: FileEntry, st: { selected: boolean; isCut: boolean; dirSize?: number }) {
+function rowAria(entry: FileEntry, st: { selected: boolean; isCut: boolean; dirSize?: number; dateField?: DateField }) {
   return {
     id: rowId(entry.path),
     role: 'option' as const,
     'aria-selected': st.selected,
-    'aria-label': rowLabel(entry, st.dirSize, st.isCut),
+    'aria-label': rowLabel(entry, st.dirSize, st.isCut, st.dateField),
   };
 }
 
@@ -270,7 +277,7 @@ const DetailsRow = memo(function DetailsRow({ entry, isDropTarget, h }: CellProp
         <GitMark entry={entry} gitXy={st.gitXy} gitDirty={st.gitDirty} />
       </div>
       <div className="file-meta-cell">{sizeText(entry, st.dirSize)}</div>
-      <div className="file-meta-cell">{formatDate(entry.modified)}</div>
+      <div className="file-meta-cell">{formatDate(entryDate(entry, st.dateField))}</div>
     </div>
   );
 });
@@ -455,12 +462,12 @@ export function FileList() {
   const visualRows = useMemo<VisualRow[]>(() => {
     if (!grouped) return [];
     const rows: VisualRow[] = [];
-    for (const g of groupEntries(displayEntries, groupBy)) {
+    for (const g of groupEntries(displayEntries, groupBy, Date.now(), dateFieldFor(sortCol))) {
       rows.push({ kind: 'header', label: g.label, count: g.entries.length });
       for (const e of g.entries) rows.push({ kind: 'row', entry: e });
     }
     return rows;
-  }, [grouped, displayEntries, groupBy]);
+  }, [grouped, displayEntries, groupBy, sortCol]);
   const visualRowsRef = useRef(visualRows);
   visualRowsRef.current = visualRows;
 
@@ -1148,7 +1155,8 @@ export function FileList() {
     const sizes = useAppStore.getState().folderSizes;
     let widest = 0;
     for (const e of list) {
-      const text = col === 'size' ? sizeText(e, sizes[e.path]) : formatDate(e.modified);
+      const field = dateFieldFor(useAppStore.getState().sortCol);
+      const text = col === 'size' ? sizeText(e, sizes[e.path]) : formatDate(entryDate(e, field));
       const w = measureText(text, font);
       if (w > widest) widest = w;
     }
@@ -1193,7 +1201,8 @@ export function FileList() {
             onAutoFit={() => autoFit('size')}
           />
           <SortHeader
-            col="modified" label="Modified" active={sortCol === 'modified'} dir={sortDir}
+            col={dateFieldFor(sortCol)} label={DATE_HEADERS[dateFieldFor(sortCol)]}
+            active={sortCol === dateFieldFor(sortCol)} dir={sortDir}
             onSort={setSortCol} resizable
             onResize={e => resizeCol('modified', e)}
             onAutoFit={() => autoFit('modified')}

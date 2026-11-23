@@ -54,12 +54,15 @@ pub fn get_file_entry(path: &Path) -> Option<FileEntry> {
 
     let is_dir = real_meta.is_dir();
     let size = if is_dir { 0 } else { real_meta.len() };
-    let modified = real_meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = |t: io::Result<std::time::SystemTime>| {
+        t.ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    };
+    let modified = secs(real_meta.modified());
+    let created = secs(real_meta.created());
+    let added = date_added(path);
 
     // Lowercased so the frontend's extension→type map can be keyed consistently.
     let ext = if is_dir {
@@ -77,6 +80,8 @@ pub fn get_file_entry(path: &Path) -> Option<FileEntry> {
         is_dir,
         size,
         modified,
+        created,
+        added,
         ext,
         is_hidden: path
             .file_name()
@@ -84,6 +89,49 @@ pub fn get_file_entry(path: &Path) -> Option<FileEntry> {
             .unwrap_or(false),
         is_symlink,
     })
+}
+
+/// Finder's "Date Added": when the item was moved or copied into its current
+/// folder (APFS/HFS+ keep it as `ATTR_CMN_ADDEDTIME`). 0 when the volume
+/// doesn't record it.
+#[cfg(target_os = "macos")]
+pub fn date_added(path: &Path) -> u64 {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return 0 };
+    let mut list = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_ADDEDTIME,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    // u32 length, then the timespec (only present when the volume has it).
+    let mut buf = [0u8; 4 + std::mem::size_of::<libc::timespec>()];
+    let rc = unsafe {
+        libc::getattrlist(
+            c.as_ptr(),
+            &mut list as *mut _ as *mut libc::c_void,
+            buf.as_mut_ptr() as *mut libc::c_void,
+            buf.len(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return 0;
+    }
+    let len = u32::from_ne_bytes(buf[..4].try_into().unwrap()) as usize;
+    if len < buf.len() {
+        return 0;
+    }
+    let ts: libc::timespec = unsafe { std::ptr::read_unaligned(buf[4..].as_ptr() as *const _) };
+    ts.tv_sec.max(0) as u64
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn date_added(_path: &Path) -> u64 {
+    0
 }
 
 pub fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
@@ -223,6 +271,24 @@ mod tests {
 
     fn touch(dir: &Path, name: &str) {
         File::create(dir.join(name)).expect("create fixture file");
+    }
+
+    // ── get_file_entry dates ───────────────────────────────
+
+    #[test]
+    fn entry_reports_created_and_added_dates() {
+        let dir = tempdir().unwrap();
+        touch(dir.path(), "a.txt");
+        let e = get_file_entry(&dir.path().join("a.txt")).unwrap();
+        let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert!(e.created > 0 && e.created <= now + 1, "created = {}", e.created);
+        #[cfg(target_os = "macos")]
+        assert!(e.added > 0 && e.added <= now + 1, "added = {}", e.added);
+    }
+
+    #[test]
+    fn date_added_is_zero_for_missing_paths() {
+        assert_eq!(date_added(Path::new("/definitely/not/here")), 0);
     }
 
     // ── unique_dest ────────────────────────────────────────

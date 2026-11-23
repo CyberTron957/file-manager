@@ -237,8 +237,10 @@ export function ContextMenu() {
   const SORT_OPTIONS: { col: SortCol; label: string }[] = [
     { col: 'name', label: 'Name' },
     { col: 'kind', label: 'Kind' },
-    { col: 'size', label: 'Size' },
+    { col: 'added', label: 'Date Added' },
     { col: 'modified', label: 'Date Modified' },
+    { col: 'created', label: 'Date Created' },
+    { col: 'size', label: 'Size' },
   ];
 
   const GROUP_OPTIONS: { key: GroupBy; label: string }[] = [
