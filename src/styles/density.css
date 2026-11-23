@@ -1,0 +1,61 @@
+/*
+ * Compact layout (the default; "Compact layout" in the folder's right-click
+ * menu turns it off). Loaded after glass.css so it can tighten the glass
+ * theme's roomier sidebar.
+ *
+ * Text and icons keep their size — only the air around them shrinks.
+ * The file list's virtualizer mirrors --row-h in JS (ROW_H in FileList.tsx),
+ * so the two must change together.
+ */
+:root[data-density='compact'] {
+  --row-h:       24px;
+  /* The path rides in the status bar, so the path bar is gone. */
+  --pathbar-h:   0px;
+}
+
+/* ── File list ───────────────────────────────── */
+[data-density='compact'] .file-list-header {
+  height: 24px;
+}
+
+/* ── Sidebar ─────────────────────────────────── */
+[data-density='compact'] .sidebar {
+  padding-top: 0;
+}
+[data-density='compact'] .sidebar-section {
+  margin-bottom: 2px;
+}
+[data-density='compact'] .sidebar-label {
+  padding: 10px 18px 3px;
+}
+[data-density='compact'] .sidebar-item {
+  margin: 0 8px;
+  padding: 3px 10px;
+  border-radius: 8px;
+}
+
+/* ── One footer line: path left, counts right ── */
+[data-density='compact'] .status-bar {
+  justify-content: flex-start;
+  padding: 0 18px 0 8px;
+}
+.status-crumbs {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  margin-right: 12px;
+  overflow: hidden;
+}
+.status-crumbs .breadcrumb-item {
+  padding: 2px 6px;
+}
+[data-density='compact'] .status-bar .status-text {
+  flex-shrink: 0;
+}
+/* On the glass, crumbs use secondary text (as in the path bar) so they stay
+   legible whatever the wallpaper is doing. */
+.status-crumbs .breadcrumb-item.bc-root,
+.status-crumbs .breadcrumb-sep {
+  color: var(--text-secondary);
+}

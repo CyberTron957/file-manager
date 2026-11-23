@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { formatSize } from '../utils';
 import { ICON_SIZE_MIN, ICON_SIZE_MAX } from '../store/settings';
+import { Breadcrumbs } from './PathBar';
 
 /** Selections larger than this aren't worth a recursive size scan. */
 const SIZE_SCAN_LIMIT = 25;
@@ -23,6 +24,8 @@ export function StatusBar() {
   const viewMode = useAppStore(s => s.viewMode);
   const iconSize = useAppStore(s => s.iconSize);
   const setIconSize = useAppStore(s => s.setIconSize);
+  // Compact layout: one footer line — path on the left, counts on the right.
+  const compact = useAppStore(s => s.density === 'compact');
 
   const [selSize, setSelSize] = useState<number | null>(null);
   const [sizePending, setSizePending] = useState(false);
@@ -109,6 +112,11 @@ export function StatusBar() {
 
   return (
     <div className="status-bar">
+      {compact && (
+        <nav className="status-crumbs" aria-label="Path">
+          <Breadcrumbs />
+        </nav>
+      )}
       <span className="status-text">{statusText}</span>
 
       {leadJob && (
@@ -120,7 +128,7 @@ export function StatusBar() {
         </span>
       )}
 
-      <span className="status-spacer" />
+      {!compact && <span className="status-spacer" />}
       {viewMode === 'icons' && (
         <span className="status-icon-size" title="Icon size">
           <svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">

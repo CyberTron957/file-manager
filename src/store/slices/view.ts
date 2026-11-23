@@ -1,4 +1,4 @@
-import type { GroupBy, SortCol, ViewMode, ColumnWidths } from '../../types';
+import type { Density, GroupBy, SortCol, ViewMode, ColumnWidths } from '../../types';
 import type { SliceCreator } from '../types';
 import {
   loadSettings, persistSettings,
@@ -11,6 +11,7 @@ const MAX_COL_W = 500;
 
 export interface ViewSlice {
   viewMode: ViewMode;
+  density: Density;
   sortCol: SortCol;
   sortDir: 'asc' | 'desc';
   showHidden: boolean;
@@ -24,6 +25,7 @@ export interface ViewSlice {
 
   setSortCol: (col: SortCol) => void;
   setViewMode: (mode: ViewMode) => void;
+  setDensity: (density: Density) => void;
   setSearchQuery: (q: string) => void;
   toggleHidden: () => Promise<void>;
   toggleFoldersFirst: () => void;
@@ -37,11 +39,21 @@ export interface ViewSlice {
   setIconSize: (size: number) => void;
 }
 
+/**
+ * Density is a stylesheet concern (row, sidebar and footer sizes all hang off
+ * `data-density` on the root), so it's mirrored onto <html> as it changes.
+ */
+function applyDensity(density: Density) {
+  if (typeof document !== 'undefined') document.documentElement.dataset.density = density;
+}
+
 export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
   const initial = loadSettings();
+  applyDensity(initial.density);
 
   return {
     viewMode: initial.viewMode,
+    density: initial.density,
     sortCol: initial.sortCol,
     sortDir: initial.sortDir,
     showHidden: initial.showHidden,
@@ -69,6 +81,12 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
       // The Size column only exists in details view — loadFolderSizes starts
       // the walk on entry and cancels it (and its bookkeeping) on the way out.
       void get().loadFolderSizes(get().currentPath);
+    },
+
+    setDensity: (density) => {
+      applyDensity(density);
+      set({ density });
+      persistSettings(get());
     },
 
     setSearchQuery: (q) => set({ searchQuery: q }),

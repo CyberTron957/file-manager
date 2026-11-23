@@ -98,7 +98,7 @@ export function ContextMenu() {
     clipboard,
     openSelected, openInTerminal, copySelected, cutSelected, paste,
     trashSelected, setRenaming, openProperties, pinToSidebar, currentPath,
-    sortCol, sortDir, setSortCol, foldersFirst, toggleFoldersFirst,
+    sortCol, sortDir, setSortCol, foldersFirst, toggleFoldersFirst, density, setDensity,
     viewMode, resetColumnWidths,
     extractArchive, newTab, groupBy, setGroupBy,
     agentProfiles, launchAgent, profileInstalled,
@@ -755,6 +755,14 @@ export function ContextMenu() {
               ))}
             </>
           )}
+
+          <div
+            className="ctx-item"
+            onClick={action(() => setDensity(density === 'compact' ? 'comfortable' : 'compact'))}
+          >
+            <span className="ctx-item-icon">{density === 'compact' && <Check />}</span>
+            Compact layout
+          </div>
 
           {viewMode === 'details' && (
             <>

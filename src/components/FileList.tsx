@@ -30,7 +30,8 @@ import type { FileEntry, SortCol } from '../types';
 // mismatch would show up as drift while scrolling. Icon cells are derived
 // from the user's iconSize via iconCellGeometry() and pushed to CSS as
 // --icon-cell-h, so only the fixed values below live here.
-const ROW_H = 30;        // .file-row height / --row-h
+// .file-row height / --row-h, per density (see styles/density.css).
+const ROW_H = { compact: 24, comfortable: 30 } as const;
 const LIST_ROW_H = 24;   // .list-item height
 const ICON_GAP = 4;
 const ICON_PAD = 12;
@@ -492,7 +493,8 @@ export function FileList() {
   const icon = iconCellGeometry(iconSize);
   // Icons pitch includes the grid's row gap — the cells are icon.h tall but
   // each row occupies icon.h + ICON_GAP of scroll space.
-  const cellH = isIcons ? icon.h + ICON_GAP : viewMode === 'list' ? LIST_ROW_H : ROW_H;
+  const density = useAppStore(s => s.density);
+  const cellH = isIcons ? icon.h + ICON_GAP : viewMode === 'list' ? LIST_ROW_H : ROW_H[density];
   const topPad = isIcons ? ICON_PAD : 0;
   const perRow = isIcons
     ? Math.max(1, Math.floor((vp.width - ICON_PAD * 2 + ICON_GAP) / (icon.minW + ICON_GAP)))

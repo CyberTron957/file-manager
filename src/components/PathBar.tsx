@@ -11,6 +11,18 @@ import { pathParts } from '../utils';
  * ellipsis — the current folder at the end never does.
  */
 export function PathBar() {
+  // In the compact layout the crumbs ride in the status bar instead.
+  const compact = useAppStore(s => s.density === 'compact');
+  if (compact) return null;
+  return (
+    <nav className="path-bar" aria-label="Path">
+      <Breadcrumbs />
+    </nav>
+  );
+}
+
+/** The crumb trail itself, shared by the path bar and the compact status bar. */
+export function Breadcrumbs() {
   const currentPath = useAppStore(s => s.currentPath);
   const dropTarget = useAppStore(s => s.dropTarget);
   const navigate = useAppStore(s => s.navigate);
@@ -19,44 +31,42 @@ export function PathBar() {
   const isDrop = (p: string) => dropTarget?.kind === 'dir' && dropTarget.path === p;
 
   return (
-    <nav className="path-bar" aria-label="Path">
-      <ol className="breadcrumbs">
-        <li className="breadcrumb">
-          <button
-            type="button"
-            className={`breadcrumb-item bc-root${isDrop('/') ? ' drop-target' : ''}`}
-            data-drop-path="/"
-            title="Macintosh HD"
-            aria-label="Macintosh HD"
-            aria-current={parts.length === 0 ? 'page' : undefined}
-            onClick={() => navigate('/')}
-          >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style={{ display: 'block' }} aria-hidden="true">
-              <path d="M20 18c0 1.1-.9 2-2 2H6c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2h12c1.1 0 2 .9 2 2v12zM13 5l-2 2H5v2h14V7h-6z"/>
-            </svg>
-          </button>
-        </li>
-        {parts.map((part, i) => {
-          const partPath = '/' + parts.slice(0, i + 1).join('/');
-          const last = i === parts.length - 1;
-          return (
-            // Only long names give up space; "tmp" or "Users" stay whole.
-            <li key={i} className={`breadcrumb${last ? ' current' : part.length > 10 ? ' long' : ''}`}>
-              <span className="breadcrumb-sep" aria-hidden="true">›</span>
-              <button
-                type="button"
-                className={`breadcrumb-item${isDrop(partPath) ? ' drop-target' : ''}`}
-                data-drop-path={partPath}
-                title={partPath}
-                aria-current={last ? 'page' : undefined}
-                onClick={() => navigate(partPath)}
-              >
-                {part}
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-    </nav>
+    <ol className="breadcrumbs">
+      <li className="breadcrumb">
+        <button
+          type="button"
+          className={`breadcrumb-item bc-root${isDrop('/') ? ' drop-target' : ''}`}
+          data-drop-path="/"
+          title="Macintosh HD"
+          aria-label="Macintosh HD"
+          aria-current={parts.length === 0 ? 'page' : undefined}
+          onClick={() => navigate('/')}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style={{ display: 'block' }} aria-hidden="true">
+            <path d="M20 18c0 1.1-.9 2-2 2H6c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2h12c1.1 0 2 .9 2 2v12zM13 5l-2 2H5v2h14V7h-6z"/>
+          </svg>
+        </button>
+      </li>
+      {parts.map((part, i) => {
+        const partPath = '/' + parts.slice(0, i + 1).join('/');
+        const last = i === parts.length - 1;
+        return (
+          // Only long names give up space; "tmp" or "Users" stay whole.
+          <li key={i} className={`breadcrumb${last ? ' current' : part.length > 10 ? ' long' : ''}`}>
+            <span className="breadcrumb-sep" aria-hidden="true">›</span>
+            <button
+              type="button"
+              className={`breadcrumb-item${isDrop(partPath) ? ' drop-target' : ''}`}
+              data-drop-path={partPath}
+              title={partPath}
+              aria-current={last ? 'page' : undefined}
+              onClick={() => navigate(partPath)}
+            >
+              {part}
+            </button>
+          </li>
+        );
+      })}
+    </ol>
   );
 }

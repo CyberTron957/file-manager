@@ -1,4 +1,4 @@
-import type { AgentProfile, GroupBy, SortCol, SortDir, ViewMode, ColumnWidths } from '../types';
+import type { AgentProfile, Density, GroupBy, SortCol, SortDir, ViewMode, ColumnWidths } from '../types';
 
 export const SETTINGS_KEY = 'filemanager_settings';
 export const LOCATIONS_KEY = 'filemanager_custom_locations';
@@ -6,6 +6,7 @@ export const LOCATIONS_KEY = 'filemanager_custom_locations';
 /** The subset of store state that survives a restart. */
 export interface PersistedSettings {
   viewMode: ViewMode;
+  density: Density;
   sortCol: SortCol;
   sortDir: SortDir;
   showHidden: boolean;
@@ -58,6 +59,7 @@ export function clampPreviewWidth(w: number): number {
 
 export const DEFAULT_SETTINGS: PersistedSettings = {
   viewMode: 'details',
+  density: 'compact',
   sortCol: 'name',
   sortDir: 'asc',
   showHidden: false,
@@ -103,6 +105,7 @@ export function loadSettings(): PersistedSettings {
       // in it reopens in the columns view rather than in a mode with no way
       // back.
       viewMode: parsed.viewMode === 'icons' ? 'icons' : 'details',
+      density: parsed.density === 'comfortable' ? 'comfortable' : 'compact',
       groupBy: ['none', 'kind', 'date', 'size', 'name'].includes(parsed.groupBy)
         ? parsed.groupBy
         : 'none',
@@ -125,6 +128,7 @@ export function loadSettings(): PersistedSettings {
 export function persistSettings(s: PersistedSettings): void {
   const payload: PersistedSettings = {
     viewMode: s.viewMode,
+    density: s.density,
     sortCol: s.sortCol,
     sortDir: s.sortDir,
     showHidden: s.showHidden,

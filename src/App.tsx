@@ -28,6 +28,8 @@ import './styles/index.css';
 const SIDEBAR_W_MIN = 140;
 const SIDEBAR_W_MAX = 380;
 const SIDEBAR_W_DEFAULT = 220;
+/** The compact layout's sidebar: the labels have room to spare at 200. */
+const SIDEBAR_W_COMPACT = 200;
 
 /** The file list never shrinks below this, however wide the preview is dragged. */
 const LIST_W_FLOOR = 260;
@@ -138,7 +140,11 @@ export default function App() {
     initTabs, initTransfers, loadLaunchInfo,
   } = useAppStore();
 
-  const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_W_DEFAULT);
+  const density = useAppStore(s => s.density);
+  const sidebarDefault = density === 'compact' ? SIDEBAR_W_COMPACT : SIDEBAR_W_DEFAULT;
+  const [sidebarWidth, setSidebarWidth] = useState(sidebarDefault);
+  // Switching layouts resets the sidebar to that layout's width.
+  useEffect(() => setSidebarWidth(sidebarDefault), [sidebarDefault]);
   const [newItemModal, setNewItemModal] = useState<'folder' | 'file' | null>(null);
   const [closePrompt, setClosePrompt] = useState<string[] | null>(null);
 
@@ -147,7 +153,7 @@ export default function App() {
     min: SIDEBAR_W_MIN,
     max: SIDEBAR_W_MAX,
     onChange: setSidebarWidth,
-    resetTo: SIDEBAR_W_DEFAULT,
+    resetTo: sidebarDefault,
     label: 'Resize sidebar',
   });
 

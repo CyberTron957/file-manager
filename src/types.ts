@@ -34,6 +34,8 @@ export interface ItemInfo {
 export type SortCol = 'name' | 'size' | 'modified' | 'kind';
 export type SortDir = 'asc' | 'desc';
 export type ViewMode = 'details' | 'icons' | 'list';
+/** How much room rows, the sidebar and the window footer take up. */
+export type Density = 'compact' | 'comfortable';
 
 export interface ColumnWidths {
   size: number;
