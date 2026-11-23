@@ -184,17 +184,25 @@ export interface EntryGroup {
 
 const DAY_MS = 86_400_000;
 
+/**
+ * Days between two local calendar dates — "today" is the date on the wall
+ * clock, not the last 24 hours. Counted on UTC day numbers of the local
+ * Y/M/D, so a daylight-saving change can't make a day 23 or 25 hours long.
+ */
+function calendarDayIndex(d: Date): number {
+  return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY_MS);
+}
+
 function dateGroupLabel(modified: number, now: number): string {
   if (!modified) return 'No Date';
-  const age = now - modified * 1000;
-  const days = Math.floor(age / DAY_MS);
-  if (age >= 0) {
-    if (days <= 0) return 'Today';
-    if (days === 1) return 'Yesterday';
-    if (days <= 7) return 'Last 7 Days';
-    if (days <= 30) return 'Last 30 Days';
-  }
   const d = new Date(modified * 1000);
+  const daysAgo = calendarDayIndex(new Date(now)) - calendarDayIndex(d);
+  if (daysAgo >= 0) {
+    if (daysAgo === 0) return 'Today';
+    if (daysAgo === 1) return 'Yesterday';
+    if (daysAgo <= 7) return 'Last 7 Days';
+    if (daysAgo <= 30) return 'Last 30 Days';
+  }
   return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 }
 
@@ -237,10 +245,11 @@ const SIZE_ORDER = ['Folders', 'Empty', 'Under 1 MB', 'Under 100 MB', 'Under 1 G
  * user's existing sort inside each bucket; bucket order is semantic (kind
  * importance, recency, size) rather than alphabetical.
  */
-export function groupEntries(entries: FileEntry[], groupBy: GroupBy): EntryGroup[] {
+export function groupEntries(
+  entries: FileEntry[], groupBy: GroupBy, now: number = Date.now(),
+): EntryGroup[] {
   if (groupBy === 'none') return [{ label: '', entries }];
 
-  const now = Date.now();
   const buckets = new Map<string, FileEntry[]>();
   const bucketMax = new Map<string, number>();
   const order: string[] = [];

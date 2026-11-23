@@ -287,6 +287,25 @@ describe('groupEntries', () => {
     expect(out[1].label).toBe('Over 1 GB');
   });
 
+  it('buckets dates by calendar day, not by the last 24 hours', () => {
+    // 09:00 local; a file from 23:00 the night before is "Yesterday" even
+    // though it is only ten hours old.
+    const now = new Date(2026, 10, 23, 9, 0).getTime();
+    const at = (y: number, m: number, d: number, h: number) => new Date(y, m, d, h).getTime() / 1000;
+    const out = groupEntries([
+      mk('early', { modified: at(2026, 10, 23, 0) }),
+      mk('lastNight', { modified: at(2026, 10, 22, 23) }),
+      mk('sixDays', { modified: at(2026, 10, 17, 12) }),
+      mk('old', { modified: at(2026, 8, 1, 12) }),
+    ], 'date', now);
+    const label = (n: string) => out.find(g => g.entries.some(e => e.name === n))!.label;
+    expect(label('early')).toBe('Today');
+    expect(label('lastNight')).toBe('Yesterday');
+    expect(label('sixDays')).toBe('Last 7 Days');
+    expect(label('old')).toBe('September 2026');
+    expect(out.map(g => g.label)).toEqual(['Today', 'Yesterday', 'Last 7 Days', 'September 2026']);
+  });
+
   it('keeps the incoming order inside each bucket', () => {
     const out = groupEntries([mk('b.txt'), mk('a.txt'), mk('c.png')], 'kind');
     const docs = out.find(g => g.label === 'Documents')!;
