@@ -11,6 +11,19 @@ import './styles/glass.css';
 // After glass: the compact layout tightens its sizes.
 import './styles/density.css';
 
+/*
+ * Right-clicks the app doesn't answer with its own menu get nothing — not
+ * WebKit's page menu (Reload, Back, …). Text fields and selected text keep
+ * the system's Cut/Copy/Paste/Look Up menu.
+ */
+document.addEventListener('contextmenu', e => {
+  if (e.defaultPrevented) return;
+  const t = e.target as Element | null;
+  if (t?.closest?.('input, textarea, [contenteditable=""], [contenteditable="true"], .cm-content')) return;
+  if (window.getSelection()?.toString()) return;
+  e.preventDefault();
+});
+
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>

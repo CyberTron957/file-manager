@@ -28,6 +28,9 @@ pub fn spawn_window(app: &AppHandle, dir: Option<&str>) -> Result<(), String> {
         .inner_size(1100.0, 700.0)
         .min_inner_size(700.0, 450.0)
         .center()
+        // No Web Inspector, even in debug builds: it put "Inspect Element"
+        // in every right-click menu the app doesn't draw itself.
+        .devtools(false)
         // Same chrome as the configured main window: the toolbar *is* the
         // title bar (traffic lights centred in it), and the window is a
         // native sidebar-material vibrancy surface that the transparent

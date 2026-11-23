@@ -23,7 +23,8 @@
         "trafficLightPosition": { "x": 20, "y": 24 },
         "transparent": true,
         "windowEffects": { "effects": ["sidebar"], "state": "followsWindowActiveState" },
-        "center": true
+        "center": true,
+        "devtools": false
       }
     ],
     "macOSPrivateApi": true,
