@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { useAppStore } from '../../store';
-import { Field, Modal, ModeTabs, basename, extOf } from './Modal';
+import { Buttons, Field, Modal, ModeTabs, basename, extOf } from './Modal';
 
 /**
  * Data and text dialogs: table preview + convert, validate, word count,
@@ -38,10 +38,12 @@ interface TablePreview { sheets: string[]; header: string[]; rows: string[][]; t
 
 export function DataPreviewModal({ path, onClose }: { path: string; onClose: () => void }) {
   const toolRun = useAppStore(s => s.toolRun);
+  const addToast = useAppStore(s => s.addToast);
   const [sheet, setSheet] = useState(0);
   const [data, setData] = useState<TablePreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
   const ext = extOf(path);
 
   useEffect(() => {
@@ -53,27 +55,55 @@ export function DataPreviewModal({ path, onClose }: { path: string; onClose: () 
   }, [path, sheet]);
 
   const convert = async (to: string) => {
-    setBusy(true);
+    setBusy(to);
     const out = await toolRun('data_convert', { paths: [path], to }, `Converted to ${to.toUpperCase()}`);
-    setBusy(false);
+    setBusy(null);
     if (out) onClose();
   };
 
+  const q = filter.trim().toLowerCase();
+  const rows = data ? data.rows.map((r, i) => [i, r] as const).filter(([, r]) => !q || r.some(c => c.toLowerCase().includes(q))) : [];
+  const copy = () => {
+    if (!data) return;
+    // Tab-separated pastes as cells into Numbers, Excel and Google Sheets.
+    const clean = (c: string) => c.replace(/[\t\n\r]+/g, ' ');
+    const text = [data.header, ...rows.map(([, r]) => data.header.map((_, c) => r[c] ?? ''))].map(r => r.map(clean).join('\t')).join('\n');
+    void navigator.clipboard.writeText(text);
+    addToast(`Copied ${fmtNum(rows.length)} row${rows.length === 1 ? '' : 's'} — paste into a spreadsheet`, 'success');
+  };
+
   return (
-    <Modal title={basename(path)} onClose={onClose} className="data-preview-modal">
+    <Modal
+      title={basename(path)}
+      subtitle={data ? `${fmtNum(data.totalRows)} row${data.totalRows !== 1 ? 's' : ''} × ${data.header.length} column${data.header.length !== 1 ? 's' : ''}${data.totalRows > data.rows.length ? ` · showing the first ${fmtNum(data.rows.length)}` : ''}` : 'Reading…'}
+      onClose={onClose}
+      size="xl"
+      className="data-preview-modal"
+      note={<>Convert saves a copy next to the original{data && data.sheets.length > 1 ? ' (each sheet becomes its own CSV)' : ''}.</>}
+      footer={
+        <>
+          <span className="tool-hint">Convert to</span>
+          {convertTargets(ext).map(([k, label]) => (
+            <button key={k} className="btn btn-ghost" disabled={!!busy || !!err} onClick={() => void convert(k)}>{busy === k ? 'Converting…' : label}</button>
+          ))}
+          <button className="btn btn-primary" onClick={onClose}>Done</button>
+        </>
+      }
+    >
       {err ? (
-        <div className="modal-text hash-miss">{err}</div>
+        <div className="modal-text hash-miss">Couldn't read this file: {err}</div>
       ) : !data ? (
         <div className="modal-text">Reading…</div>
       ) : (
         <>
-          {data.sheets.length > 1 && (
-            <ModeTabs
-              modes={data.sheets.map((s, i) => [String(i), s] as const)}
-              value={String(sheet)}
-              onChange={v => setSheet(Number(v))}
-            />
-          )}
+          <div className="st-row">
+            {data.sheets.length > 1 && (
+              <ModeTabs modes={data.sheets.map((sh, i) => [String(i), sh] as const)} value={String(sheet)} onChange={v => setSheet(Number(v))} />
+            )}
+            <input className="modal-input dp-filter" placeholder="Filter rows…" value={filter} onChange={e => setFilter(e.target.value)} spellCheck={false} aria-label="Filter rows" />
+            {q && <span className="tool-hint">{fmtNum(rows.length)} match{rows.length === 1 ? '' : 'es'}</span>}
+            <button className="btn btn-ghost btn-sm" onClick={copy} disabled={!rows.length} title="Copy as tab-separated text for pasting into a spreadsheet">Copy Table</button>
+          </div>
           <div className="data-table-wrap">
             <table className="data-table">
               <thead>
@@ -83,7 +113,7 @@ export function DataPreviewModal({ path, onClose }: { path: string; onClose: () 
                 </tr>
               </thead>
               <tbody>
-                {data.rows.map((r, i) => (
+                {rows.map(([i, r]) => (
                   <tr key={i}>
                     <td className="data-rownum">{i + 1}</td>
                     {data.header.map((_, c) => <td key={c}>{r[c] ?? ''}</td>)}
@@ -91,20 +121,10 @@ export function DataPreviewModal({ path, onClose }: { path: string; onClose: () 
                 ))}
               </tbody>
             </table>
-          </div>
-          <div className="tool-hint">
-            {fmtNum(data.totalRows)} row{data.totalRows !== 1 ? 's' : ''} × {data.header.length} column{data.header.length !== 1 ? 's' : ''}
-            {data.totalRows > data.rows.length ? ` · showing the first ${fmtNum(data.rows.length)}` : ''}
+            {!rows.length && <div className="pe-empty">{q ? 'No rows match.' : 'This sheet is empty.'}</div>}
           </div>
         </>
       )}
-      <div className="modal-actions">
-        <span className="tool-hint data-convert-label">Convert to</span>
-        {convertTargets(ext).map(([k, label]) => (
-          <button key={k} className="btn btn-ghost" disabled={busy || !!err} onClick={() => void convert(k)}>{label}</button>
-        ))}
-        <button className="btn btn-primary" onClick={onClose}>Done</button>
-      </div>
     </Modal>
   );
 }
@@ -128,21 +148,41 @@ export function ValidateModal({ path, onClose }: { path: string; onClose: () => 
     if (await toolRun('data_format', { path, mode }, verb)) onClose();
   };
 
+  const canFormat = !!res?.ok && STRUCTURED_EXTS.has(ext);
+  const sortable = ext !== 'xml' && ext !== 'plist' && ext !== 'svg';
   return (
-    <Modal title={`Validate ${basename(path)}`} onClose={onClose}>
+    <Modal title="Check Syntax" subtitle={basename(path)} onClose={onClose} size="md"
+      note={canFormat ? 'Format, Minify and Sort Keys save a copy next to the original.' : undefined}
+      footer={
+        <>
+          {canFormat && (
+            <>
+              <button className="btn btn-ghost" onClick={() => void format('pretty')} title="Indent neatly, one item per line">Format</button>
+              <button className="btn btn-ghost" onClick={() => void format('minify')} title="Remove all spacing to make it as small as possible">Minify</button>
+              {sortable && <button className="btn btn-ghost" onClick={() => void format('sort')} title="Put object keys in A–Z order">Sort Keys</button>}
+            </>
+          )}
+          <button className="btn btn-primary" onClick={onClose}>Done</button>
+        </>
+      }>
       {err ? (
         <div className="modal-text hash-miss">{err}</div>
       ) : !res ? (
         <div className="modal-text">Checking…</div>
       ) : res.ok ? (
-        <div className="validate-ok">✓ {res.kind}: {res.message}</div>
+        <div className="validate-card ok">
+          <span className="validate-icon" aria-hidden="true">✓</span>
+          <div><b>Valid {res.kind}</b><div className="tool-hint">{res.message}</div></div>
+        </div>
       ) : (
         <>
-          <div className="validate-bad">
-            ✗ Invalid {res.kind}
-            {res.line != null && <> — line {res.line}{res.column != null ? `, column ${res.column}` : ''}</>}
+          <div className="validate-card bad">
+            <span className="validate-icon" aria-hidden="true">!</span>
+            <div>
+              <b>There's a mistake in this {res.kind}{res.line != null && <> on line {res.line}{res.column != null ? `, column ${res.column}` : ''}</>}</b>
+              <div className="tool-hint">{res.message}</div>
+            </div>
           </div>
-          <div className="modal-text">{res.message}</div>
           {res.excerpt != null && (
             <pre className="validate-excerpt">
               {res.excerpt}
@@ -151,18 +191,6 @@ export function ValidateModal({ path, onClose }: { path: string; onClose: () => 
           )}
         </>
       )}
-      <div className="modal-actions">
-        {res?.ok && STRUCTURED_EXTS.has(ext) && (
-          <>
-            <button className="btn btn-ghost" onClick={() => void format('pretty')}>Format</button>
-            <button className="btn btn-ghost" onClick={() => void format('minify')}>Minify</button>
-            {ext !== 'xml' && ext !== 'plist' && ext !== 'svg' && (
-              <button className="btn btn-ghost" onClick={() => void format('sort')}>Sort Keys</button>
-            )}
-          </>
-        )}
-        <button className="btn btn-primary" onClick={onClose}>Done</button>
-      </div>
     </Modal>
   );
 }
@@ -180,6 +208,8 @@ export function TextStatsModal({ paths, onClose }: { paths: string[]; onClose: (
   const addToast = useAppStore(s => s.addToast);
   const [stats, setStats] = useState<TextStats[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [limit, setLimit] = useState(() => { try { return Number(localStorage.getItem('wc_limit')) || 0; } catch { return 0; } });
+  useEffect(() => { try { localStorage.setItem('wc_limit', String(limit)); } catch { /* storage off */ } }, [limit]);
 
   useEffect(() => {
     invoke<TextStats[]>('text_stats', { paths }).then(setStats).catch(e => setErr(String(e)));
@@ -214,41 +244,60 @@ export function TextStatsModal({ paths, onClose }: { paths: string[]; onClose: (
     </tr>
   );
 
+  const one = ok.length === 1 && stats?.length === 1 ? ok[0] : null;
+  const t = one ?? total;
+  const over = limit > 0 ? t.words - limit : 0;
   return (
-    <Modal title="Word Count" onClose={onClose} wide>
+    <Modal title="Word Count" subtitle={paths.length === 1 ? basename(paths[0]) : `${paths.length} files`} onClose={onClose} size="lg"
+      footer={
+        <>
+          <button className="btn btn-ghost" disabled={!ok.length} onClick={copy}>Copy Counts</button>
+          <button className="btn btn-primary" onClick={onClose}>Done</button>
+        </>
+      }>
       {err ? (
         <div className="modal-text hash-miss">{err}</div>
       ) : !stats ? (
         <div className="modal-text">Counting…</div>
-      ) : ok.length === 1 && stats.length === 1 ? (
-        <div className="stats-big">
-          {([
-            ['Words', ok[0].words], ['Characters', ok[0].characters], ['Without spaces', ok[0].charactersNoSpaces],
-            ['Sentences', ok[0].sentences], ['Paragraphs', ok[0].paragraphs], ['Lines', ok[0].lines],
-          ] as const).map(([k, v]) => (
-            <div key={k} className="stats-cell"><div className="stats-num">{fmtNum(v)}</div><div className="tool-hint">{k}</div></div>
-          ))}
-          <div className="stats-cell"><div className="stats-num">{readingTime(ok[0].readingMinutes)}</div><div className="tool-hint">Reading time</div></div>
-        </div>
       ) : (
-        <div className="data-table-wrap">
-          <table className="data-table stats-table">
-            <thead>
-              <tr><th>File</th><th>Words</th><th>Characters</th><th>No spaces</th><th>Sentences</th><th>Paragraphs</th><th>Reading</th></tr>
-            </thead>
-            <tbody>
-              {stats.map(s => (s.error
-                ? <tr key={s.path}><td className="stats-name">{basename(s.path)}</td><td colSpan={6} className="hash-miss">{s.error}</td></tr>
-                : <Row key={s.path} label={basename(s.path)} s={s} />))}
-              {ok.length > 1 && <Row label="Total" s={total} />}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="stats-big">
+            {([
+              ['Words', fmtNum(t.words)], ['Characters', fmtNum(t.characters)], ['Without spaces', fmtNum(t.charactersNoSpaces)],
+              ['Sentences', fmtNum(t.sentences)], ['Paragraphs', fmtNum(t.paragraphs)], ['Reading time', readingTime(t.readingMinutes)],
+              ['Speaking time', readingTime(t.words / 130)], ['Pages', `≈ ${Math.max(1, Math.round(t.words / 500 * 10) / 10)} single · ${Math.max(1, Math.round(t.words / 250 * 10) / 10)} double`],
+            ] as const).map(([k, v]) => (
+              <div key={k} className="stats-cell"><div className={`stats-num${String(v).length > 12 ? ' small' : ''}`}>{v}</div><div className="tool-hint">{k}</div></div>
+            ))}
+          </div>
+          <div className="st-row wc-limit">
+            <label className="tool-field">Word limit <input className="modal-input tool-num" type="number" min={0} placeholder="e.g. 1500" value={limit || ''} onChange={e => setLimit(Math.max(0, Number(e.target.value) || 0))} /></label>
+            {limit > 0 && (
+              <>
+                <div className="wc-bar" aria-hidden="true"><i style={{ width: `${Math.min(100, (t.words / limit) * 100)}%`, background: over > 0 ? 'var(--danger)' : over > -limit * 0.1 ? '#ff9f0a' : 'var(--accent)' }} /></div>
+                <span className={over > 0 ? 'hash-miss' : 'tool-hint'}>{over > 0 ? `${fmtNum(over)} over` : `${fmtNum(-over)} to go`}</span>
+              </>
+            )}
+          </div>
+          {!one && (
+            <div className="data-table-wrap">
+              <table className="data-table stats-table">
+                <thead>
+                  <tr><th>File</th><th>Words</th><th>Characters</th><th>No spaces</th><th>Sentences</th><th>Paragraphs</th><th>Reading</th></tr>
+                </thead>
+                <tbody>
+                  {stats.map(s => (s.error
+                    ? <tr key={s.path}><td className="stats-name">{basename(s.path)}</td><td colSpan={6} className="hash-miss">{s.error}</td></tr>
+                    : <Row key={s.path} label={basename(s.path)} s={s} />))}
+                  {ok.length > 1 && <Row label="Total" s={total} />}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {stats.length === 1 && stats[0].error && <div className="modal-text hash-miss">{stats[0].error}</div>}
+          <div className="tool-hint">Pages assume 12 pt text: about 500 words single-spaced, 250 double-spaced. Speaking time assumes 130 words a minute.</div>
+        </>
       )}
-      <div className="modal-actions">
-        <button className="btn btn-ghost" disabled={!ok.length} onClick={copy}>Copy</button>
-        <button className="btn btn-primary" onClick={onClose}>Done</button>
-      </div>
     </Modal>
   );
 }
@@ -263,7 +312,6 @@ const ENCODINGS: [string, string][] = [
   ['windows-1251', 'Cyrillic (Windows-1251)'], ['shift_jis', 'Japanese (Shift JIS)'], ['euc-jp', 'Japanese (EUC-JP)'],
   ['gbk', 'Chinese Simplified (GBK)'], ['gb18030', 'Chinese (GB18030)'], ['big5', 'Chinese Traditional (Big5)'], ['euc-kr', 'Korean (EUC-KR)'],
 ];
-const ENDINGS: [string, string][] = [['', 'Keep'], ['lf', 'LF — macOS / Linux'], ['crlf', 'CRLF — Windows'], ['cr', 'CR — classic Mac']];
 const ENDING_NAMES: Record<string, string> = { lf: 'LF (macOS/Linux)', crlf: 'CRLF (Windows)', cr: 'CR (classic Mac)', mixed: 'mixed', none: 'single line' };
 
 export function TextEncodingModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
@@ -293,43 +341,41 @@ export function TextEncodingModal({ paths, onClose }: { paths: string[]; onClose
   };
 
   return (
-    <Modal title={paths.length > 1 ? `Text Encoding — ${paths.length} files` : `Text Encoding — ${basename(paths[0])}`} onClose={onClose}>
+    <Modal title="Text Encoding & Line Endings" subtitle={paths.length > 1 ? `${paths.length} files` : basename(paths[0])} onClose={onClose} size="md"
+      note={<>Saves {paths.length > 1 ? 'copies' : 'a copy'} like <b>“{basename(paths[0]).replace(/(\.[^.]+)?$/, ` (${(target === 'utf-8-bom' ? 'utf-8' : target).toUpperCase()})$1`)}”</b> next to the original</>}
+      footer={<Buttons onClose={onClose} busy={busy} busyLabel="Converting…" disabled={!!err || !!info?.binary} label={paths.length > 1 ? `Convert ${paths.length} Files` : 'Save Copy'} onRun={() => void run()} />}>
       {err ? (
         <div className="modal-text hash-miss">{err}</div>
       ) : info?.binary ? (
         <div className="modal-text hash-miss">This isn’t a text file.</div>
       ) : info ? (
-        <div className="modal-text">
-          {paths.length > 1 ? 'First file: ' : ''}
-          <b>{info.encoding}</b>{info.bom ? ' with BOM' : ''} · {ENDING_NAMES[info.lineEndings] ?? info.lineEndings} line endings · {fmtNum(info.lines)} lines
+        <div className="it-result">
+          {paths.length > 1 ? 'First file is ' : 'Now: '}<b>{info.encoding}</b>{info.bom ? ' with BOM' : ''} · {ENDING_NAMES[info.lineEndings] ?? info.lineEndings} line endings · {fmtNum(info.lines)} lines
         </div>
       ) : (
         <div className="modal-text">Reading…</div>
       )}
-      <div className="tool-col">
-        <Field label="Save as">
-          <select className="profile-terminal" value={target} onChange={e => setTarget(e.target.value)}>
-            {ENCODINGS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      <Field label="Save as" stack>
+        <div className="chip-row" style={{ margin: 0 }}>
+          {ENCODINGS.slice(0, 4).map(([k, l]) => <button key={k} className={`chip${target === k ? ' active' : ''}`} onClick={() => setTarget(k)}>{l}</button>)}
+          <select className="profile-terminal" value={ENCODINGS.slice(0, 4).some(([k]) => k === target) ? '' : target} onChange={e => e.target.value && setTarget(e.target.value)} aria-label="Other encodings">
+            <option value="">Other…</option>
+            {ENCODINGS.slice(4).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
-        </Field>
-        <Field label="Line endings">
-          <select className="profile-terminal" value={endings} onChange={e => setEndings(e.target.value)}>
-            {ENDINGS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-          </select>
-        </Field>
-        <Field label="Read as" hint="Change this if the text shows up garbled (wrong detection).">
+        </div>
+      </Field>
+      <Field label="Line endings" stack>
+        <ModeTabs modes={[['', 'Keep'], ['lf', 'macOS / Linux (LF)'], ['crlf', 'Windows (CRLF)']] as const} value={endings as '' | 'lf' | 'crlf'} onChange={setEndings} />
+      </Field>
+      <details className="tool-details">
+        <summary>Text looks garbled?</summary>
+        <Field label="Read the file as" hint="Pick the encoding it was really written in if the detection guessed wrong." stack>
           <select className="profile-terminal" value={from} onChange={e => setFrom(e.target.value)}>
             <option value="">Detected{info && !info.binary ? ` (${info.encoding})` : ''}</option>
             {ENCODINGS.filter(([k]) => k !== 'utf-8-bom').map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </Field>
-      </div>
-      <div className="modal-actions">
-        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || !!err || !!info?.binary} onClick={() => void run()}>
-          {busy ? 'Converting…' : 'Save Copy'}
-        </button>
-      </div>
+      </details>
     </Modal>
   );
 }
@@ -355,21 +401,26 @@ export function ReplaceModal({ paths, onClose }: { paths: string[]; onClose: () 
   const [err, setErr] = useState<string | null>(null);
 
   const spec = { find, replace, regex, caseSensitive, wholeWord, extensions: exts, includeHidden: hidden };
-  // Any change to the search invalidates the preview.
-  useEffect(() => { setPreview(null); setErr(null); }, [find, replace, regex, caseSensitive, wholeWord, exts, hidden]);
+  const [searching, setSearching] = useState(false);
+  const seq = useRef(0);
 
-  const runPreview = async () => {
-    setBusy(true);
+  // Results follow the search as you type (debounced); stale answers are dropped.
+  useEffect(() => {
     setErr(null);
-    try {
-      const r = await invoke<ReplaceResult>('replace_in_files', { paths, spec, apply: false, only: null });
-      setPreview(r);
-      setUnchecked(new Set());
-    } catch (e) {
-      setErr(String(e));
-    }
-    setBusy(false);
-  };
+    if (!find) { setPreview(null); return; }
+    const my = ++seq.current;
+    const t = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const r = await invoke<ReplaceResult>('replace_in_files', { paths, spec, apply: false, only: null });
+        if (my === seq.current) { setPreview(r); setUnchecked(new Set()); }
+      } catch (e) {
+        if (my === seq.current) { setPreview(null); setErr(String(e)); }
+      }
+      if (my === seq.current) setSearching(false);
+    }, 350);
+    return () => clearTimeout(t);
+  }, [find, replace, regex, caseSensitive, wholeWord, exts, hidden]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const chosen = preview ? preview.files.filter(f => !unchecked.has(f.path)) : [];
 
@@ -397,68 +448,75 @@ export function ReplaceModal({ paths, onClose }: { paths: string[]; onClose: () 
     return n;
   });
 
-  const where = paths.length === 1 ? `“${basename(paths[0])}”` : `${paths.length} items`;
+  const where = paths.length === 1 ? basename(paths[0]) : `${paths.length} items`;
+  const nChosen = chosen.reduce((a, f) => a + f.count, 0);
   return (
-    <Modal title={`Find & Replace in ${where}`} onClose={onClose} className="replace-modal">
-      <div className="tool-col">
-        <input className="modal-input" placeholder="Find" value={find} onChange={e => setFind(e.target.value)} autoFocus spellCheck={false}
-          onKeyDown={e => { if (e.key === 'Enter' && find) void runPreview(); }} />
-        <input className="modal-input" placeholder="Replace with" value={replace} onChange={e => setReplace(e.target.value)} spellCheck={false}
-          onKeyDown={e => { if (e.key === 'Enter' && find) void runPreview(); }} />
-        <div className="tool-fields">
-          <label className="tool-check"><input type="checkbox" checked={caseSensitive} onChange={e => setCase(e.target.checked)} />Match case</label>
-          <label className="tool-check"><input type="checkbox" checked={wholeWord} onChange={e => setWhole(e.target.checked)} />Whole words</label>
-          <label className="tool-check"><input type="checkbox" checked={regex} onChange={e => setRegex(e.target.checked)} />Regular expression</label>
-          <label className="tool-check"><input type="checkbox" checked={hidden} onChange={e => setHidden(e.target.checked)} />Hidden files</label>
-        </div>
-        <Field label="Only files ending in" hint={regex ? 'Use $1, $2… in the replacement for captured groups.' : undefined}>
-          <input className="modal-input" placeholder="any text file — or e.g. md, txt, html" value={exts} onChange={e => setExts(e.target.value)} spellCheck={false} />
-        </Field>
+    <Modal title="Find & Replace in Files" subtitle={`in ${where}`} onClose={onClose} size="lg" className="replace-modal"
+      note={preview && preview.total > 0 ? 'Changes the files in place. ⌘Z (Undo) puts them back.' : 'Searches every text file inside, including subfolders.'}
+      footer={<Buttons onClose={onClose} busy={busy} busyLabel="Replacing…" disabled={!preview || !chosen.length || searching}
+        label={chosen.length ? `Replace ${fmtNum(nChosen)} in ${chosen.length} File${chosen.length !== 1 ? 's' : ''}` : 'Replace'} onRun={() => void apply()} />}>
+      <div className="rp-fields">
+        <input className="modal-input" placeholder="Find" value={find} onChange={e => setFind(e.target.value)} autoFocus spellCheck={false} aria-label="Find" />
+        <input className="modal-input" placeholder="Replace with (leave empty to delete)" value={replace} onChange={e => setReplace(e.target.value)} spellCheck={false} aria-label="Replace with" />
       </div>
+      <div className="st-row">
+        <label className="tool-check"><input type="checkbox" checked={caseSensitive} onChange={e => setCase(e.target.checked)} />Match case</label>
+        <label className="tool-check"><input type="checkbox" checked={wholeWord} onChange={e => setWhole(e.target.checked)} />Whole words</label>
+        <label className="tool-check"><input type="checkbox" checked={regex} onChange={e => setRegex(e.target.checked)} />Pattern (regex)</label>
+        <label className="tool-check"><input type="checkbox" checked={hidden} onChange={e => setHidden(e.target.checked)} />Hidden files</label>
+        <input className="modal-input rp-exts" placeholder="Only: md, txt…" value={exts} onChange={e => setExts(e.target.value)} spellCheck={false} aria-label="Only files ending in" title="Only files with these extensions (comma separated). Empty = every text file." />
+      </div>
+      {regex && <div className="tool-hint">Use $1, $2… in the replacement for the parts in (brackets).</div>}
       {err && <div className="modal-text hash-miss">{err}</div>}
-      {preview && (
-        <>
-          <div className="tool-hint">
+      <div className="rp-status" aria-live="polite">
+        {!find ? 'Type what to look for.' : searching && !preview ? 'Searching…' : preview ? (
+          <>
             {preview.total === 0
               ? `No matches in ${fmtNum(preview.scanned)} file${preview.scanned !== 1 ? 's' : ''}.`
               : `${fmtNum(preview.total)} match${preview.total !== 1 ? 'es' : ''} in ${preview.files.length} of ${fmtNum(preview.scanned)} files.`}
-            {preview.skipped > 0 && ` ${preview.skipped} binary, non-UTF-8 or very large file${preview.skipped !== 1 ? 's' : ''} skipped.`}
+            {preview.skipped > 0 && ` ${preview.skipped} binary or very large file${preview.skipped !== 1 ? 's' : ''} skipped.`}
             {preview.truncated && ' Stopped after 20,000 files.'}
-          </div>
-          {preview.files.length > 0 && (
-            <div className="replace-results">
-              {preview.files.map(f => (
-                <div key={f.path} className="replace-file">
-                  <label className="replace-file-head">
-                    <input type="checkbox" checked={!unchecked.has(f.path)} onChange={() => toggle(f.path)} />
-                    <span className="replace-file-name" title={f.path}>{relTo(paths, f.path)}</span>
-                    <span className="tool-hint">{f.count}</span>
-                  </label>
-                  {f.hits.map((h, i) => (
-                    <div key={i} className="replace-hit">
-                      <span className="replace-line">{h.line}</span>
-                      <span className="replace-before">{h.before}</span>
-                      <span className="replace-after">{h.after}</span>
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-      <div className="modal-actions">
-        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        {!preview ? (
-          <button className="btn btn-primary" disabled={busy || !find} onClick={() => void runPreview()}>{busy ? 'Searching…' : 'Find'}</button>
-        ) : (
-          <button className="btn btn-primary" disabled={busy || chosen.length === 0} onClick={() => void apply()}>
-            {busy ? 'Replacing…' : `Replace in ${chosen.length} File${chosen.length !== 1 ? 's' : ''}`}
-          </button>
-        )}
+            {searching && ' Updating…'}
+          </>
+        ) : null}
       </div>
+      {preview && preview.files.length > 0 && (
+        <div className="replace-results">
+          {preview.files.map(f => (
+            <div key={f.path} className={`replace-file${unchecked.has(f.path) ? ' off' : ''}`}>
+              <label className="replace-file-head">
+                <input type="checkbox" checked={!unchecked.has(f.path)} onChange={() => toggle(f.path)} />
+                <span className="replace-file-name" title={f.path}>{relTo(paths, f.path)}</span>
+                <span className="rp-count">{f.count}</span>
+              </label>
+              {f.hits.map((h, i) => {
+                const [pre, del, ins, post] = lineDiff(h.before, h.after);
+                return (
+                  <div key={i} className="replace-hit">
+                    <span className="replace-line">{h.line}</span>
+                    <span className="rp-diff">{pre}<del>{del}</del><ins>{ins}</ins>{post}</span>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
     </Modal>
   );
+}
+
+/** before/after → [common start, removed, added, common end] (trimmed for display). */
+export function lineDiff(a: string, b: string): [string, string, string, string] {
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  let j = 0;
+  while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  let pre = a.slice(0, i);
+  let post = a.slice(a.length - j);
+  if (pre.length > 50) pre = `…${pre.slice(-50)}`;
+  if (post.length > 60) post = `${post.slice(0, 60)}…`;
+  return [pre.trimStart(), a.slice(i, a.length - j), b.slice(i, b.length - j), post.trimEnd()];
 }
 
 /** A result path shown relative to the folder that was searched. */
