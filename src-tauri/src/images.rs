@@ -64,14 +64,95 @@ fn convert_one(
 
 // ── Metadata stripping via ImageIO (macOS) ─────────────────
 
+/// Keys that say who made a picture, where, when or with what.
+#[cfg(target_os = "macos")]
+fn is_personal_key(key: &str) -> bool {
+    // Whole groups: location, captions/credits, and camera makers' private tags.
+    if ["{GPS}", "{IPTC}", "{ExifAux}", "{Maker"].iter().any(|g| key.starts_with(g)) {
+        return true;
+    }
+    const TAGS: [&str; 19] = [
+        "Make", "Model", "Artist", "Copyright", "Software", "HostComputer", "DateTime", "ImageDescription",
+        "DateTimeOriginal", "DateTimeDigitized", "BodySerialNumber", "CameraOwnerName", "LensMake", "LensModel",
+        "LensSerialNumber", "UserComment", "OffsetTime", "OffsetTimeOriginal", "OffsetTimeDigitized",
+    ];
+    let tag = key.rsplit(' ').next().unwrap_or(key);
+    (key.starts_with("{TIFF}") || key.starts_with("{Exif}")) && TAGS.contains(&tag)
+}
+
+/// An image's own metadata (EXIF, GPS, TIFF, IPTC…) read straight from the
+/// file with ImageIO, flattened to ("{GPS} Latitude", "37.77") pairs. Unlike
+/// Spotlight this works for files that were never indexed.
+#[cfg(target_os = "macos")]
+pub(crate) fn image_properties(path: &Path) -> Option<Vec<(String, String)>> {
+    use objc2::rc::{autoreleasepool, Retained};
+    use objc2::runtime::AnyObject;
+    use objc2::msg_send;
+    use objc2_core_foundation::CFURL;
+    use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
+    use objc2_image_io::CGImageSource;
+
+    fn walk(prefix: &str, dict: &NSDictionary<NSString, AnyObject>, out: &mut Vec<(String, String)>) {
+        for key in dict.allKeys().iter() {
+            let Some(value) = dict.objectForKey(&key) else { continue };
+            let name = if prefix.is_empty() { key.to_string() } else { format!("{prefix} {key}") };
+            if let Some(sub) = value.downcast_ref::<NSDictionary>() {
+                // SAFETY: ImageIO property dictionaries are keyed by strings.
+                let sub: &NSDictionary<NSString, AnyObject> = unsafe { &*(sub as *const NSDictionary as *const NSDictionary<NSString, AnyObject>) };
+                walk(&name, sub, out);
+            } else if let Some(arr) = value.downcast_ref::<NSArray>() {
+                let parts: Vec<String> = arr.iter().map(|v| {
+                    let d: Retained<NSString> = unsafe { msg_send![&*v, description] };
+                    d.to_string()
+                }).collect();
+                out.push((name, parts.join(", ")));
+            } else {
+                let d: Retained<NSString> = unsafe { msg_send![&*value, description] };
+                out.push((name, d.to_string()));
+            }
+        }
+    }
+
+    autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let cf: &CFURL = unsafe { &*(&*url as *const NSURL as *const CFURL) };
+        let source = unsafe { CGImageSource::with_url(cf, None) }?;
+        if unsafe { source.count() } == 0 {
+            return None;
+        }
+        let props = unsafe { source.properties_at_index(0, None) }?;
+        // CFDictionary is toll-free bridged to NSDictionary.
+        let dict: &NSDictionary<NSString, AnyObject> = unsafe { &*(&*props as *const _ as *const NSDictionary<NSString, AnyObject>) };
+        let mut out = Vec::new();
+        walk("", dict, &mut out);
+        out.sort();
+        Some(out)
+    })
+}
+
+/// The personal entries left in an image, e.g. ["{GPS} Latitude", "{TIFF} Make"].
+#[cfg(target_os = "macos")]
+pub(crate) fn personal_metadata(path: &Path) -> Vec<String> {
+    image_properties(path)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, _)| k)
+        .filter(|k| is_personal_key(k))
+        .collect()
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn strip_in_place(src: &Path, dest: &Path) -> Result<(), String> {
     use objc2::rc::autoreleasepool;
-    use objc2_core_foundation::CFURL;
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL};
     use objc2_foundation::{NSString, NSURL};
-    use objc2_image_io::{CGImageDestination, CGImageSource};
+    use objc2_image_io::{
+        kCGImageDestinationLossyCompressionQuality, kCGImageDestinationMergeMetadata, kCGImageDestinationMetadata,
+        kCGImageDestinationOrientation, kCGImageMetadataShouldExcludeGPS, kCGImageMetadataShouldExcludeXMP,
+        kCGImagePropertyOrientation, CGImageDestination, CGImageSource, CGMutableImageMetadata,
+    };
 
-    autoreleasepool(|_| {
+    let result = autoreleasepool(|_| -> Result<(), String> {
         let in_url = NSURL::fileURLWithPath(&NSString::from_str(&src.to_string_lossy()));
         let out_url = NSURL::fileURLWithPath(&NSString::from_str(&dest.to_string_lossy()));
         // NSURL is toll-free bridged to CFURL.
@@ -82,19 +163,62 @@ pub(crate) fn strip_in_place(src: &Path, dest: &Path) -> Result<(), String> {
             .ok_or_else(|| format!("cannot read \"{}\"", src.display()))?;
         let uti = unsafe { source.r#type() }
             .ok_or_else(|| "cannot determine image type".to_string())?;
-        let count = unsafe { source.count() };
-        let dst = unsafe { CGImageDestination::with_url(out_cf, &uti, count.max(1), None) }
+        let count = unsafe { source.count() }.max(1);
+
+        // Which way up the picture is isn't personal, and dropping it
+        // would show portrait photos sideways.
+        let orientation = unsafe { source.properties_at_index(0, None) }
+            .and_then(|p| {
+                let p: CFRetained<CFDictionary<CFString, CFType>> = unsafe { CFRetained::cast_unchecked(p) };
+                p.get(unsafe { kCGImagePropertyOrientation })
+            })
+            .and_then(|v| v.downcast_ref::<CFNumber>().and_then(|n| n.as_i32()))
+            .unwrap_or(1);
+        let orient = CFNumber::new_i32(orientation);
+
+        // 1. Lossless: copy the encoded image as is, with its metadata
+        //    replaced by an empty set (nil properties would keep it all).
+        let empty = unsafe { CGMutableImageMetadata::new() };
+        let keys: [&CFString; 5] = unsafe {
+            [kCGImageDestinationMetadata, kCGImageDestinationMergeMetadata, kCGImageMetadataShouldExcludeGPS,
+             kCGImageMetadataShouldExcludeXMP, kCGImageDestinationOrientation]
+        };
+        let vals: [&CFType; 5] = [empty.as_ref(), CFBoolean::new(false).as_ref(), CFBoolean::new(true).as_ref(),
+            CFBoolean::new(true).as_ref(), orient.as_ref()];
+        let opts = CFDictionary::<CFString, CFType>::from_slices(&keys, &vals);
+        let copied = unsafe { CGImageDestination::with_url(out_cf, &uti, count, None) }
+            .map(|dst| unsafe { dst.copy_image_source(&source, Some(opts.as_ref()), std::ptr::null_mut()) })
+            .unwrap_or(false);
+        if copied && personal_metadata(dest).is_empty() {
+            return Ok(());
+        }
+
+        // 2. Formats ImageIO can't copy losslessly, or metadata that
+        //    survived: decode the pixels and write a fresh file. A decoded
+        //    CGImage carries no metadata at all.
+        let dst = unsafe { CGImageDestination::with_url(out_cf, &uti, count, None) }
             .ok_or_else(|| format!("cannot write \"{}\"", dest.display()))?;
-        for i in 0..count.max(1) {
-            // No properties dict → no EXIF/GPS/IPTC carried over.
-            unsafe { dst.add_image_from_source(&source, i, None) };
+        let quality = CFNumber::new_f64(0.95);
+        let fkeys: [&CFString; 2] = unsafe { [kCGImagePropertyOrientation, kCGImageDestinationLossyCompressionQuality] };
+        let fvals: [&CFType; 2] = [orient.as_ref(), quality.as_ref()];
+        let frame_opts = CFDictionary::<CFString, CFType>::from_slices(&fkeys, &fvals);
+        for i in 0..count {
+            let img = unsafe { source.image_at_index(i, None) }
+                .ok_or_else(|| format!("cannot decode \"{}\"", src.display()))?;
+            unsafe { dst.add_image(&img, Some(frame_opts.as_ref())) };
         }
-        if unsafe { dst.finalize() } {
-            Ok(())
-        } else {
-            Err(format!("could not write \"{}\"", dest.display()))
+        if !unsafe { dst.finalize() } {
+            return Err(format!("could not write \"{}\"", dest.display()));
         }
-    })
+        Ok(())
+    });
+    result?;
+    let left = personal_metadata(dest);
+    if !left.is_empty() {
+        let _ = std::fs::remove_file(dest);
+        return Err(format!("couldn't remove {} from the copy", left.join(", ")));
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -760,6 +884,61 @@ pub fn qr_preview(text: String) -> Result<String, String> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    /// A JPEG carrying a GPS position and camera details, written with ImageIO.
+    #[cfg(target_os = "macos")]
+    fn jpeg_with_gps(dir: &std::path::Path) -> std::path::PathBuf {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2_core_foundation::{CFDictionary, CFString, CFURL};
+        use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
+        use objc2_image_io::{CGImageDestination, CGImageSource};
+
+        let png = dir.join("src.png");
+        image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 40, 40, 255])).save(&png).unwrap();
+        let url = |p: &std::path::Path| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+        let in_url = url(&png);
+        let in_cf: &CFURL = unsafe { &*(&*in_url as *const NSURL as *const CFURL) };
+        let src = unsafe { CGImageSource::with_url(in_cf, None) }.unwrap();
+        let img = unsafe { src.image_at_index(0, None) }.unwrap();
+        let out = dir.join("gps photo.jpg");
+        let out_url = url(&out);
+        let out_cf: &CFURL = unsafe { &*(&*out_url as *const NSURL as *const CFURL) };
+        let dst = unsafe { CGImageDestination::with_url(out_cf, &CFString::from_static_str("public.jpeg"), 1, None) }.unwrap();
+        let k = |v: &str| NSString::from_str(v);
+        let sv = |v: &str| -> Retained<AnyObject> { NSString::from_str(v).into() };
+        let nv = |v: f64| -> Retained<AnyObject> { NSNumber::new_f64(v).into() };
+        let (lat, latr, lon, lonr) = (k("Latitude"), k("LatitudeRef"), k("Longitude"), k("LongitudeRef"));
+        let gps = NSDictionary::from_slices(&[&*lat, &*latr, &*lon, &*lonr], &[&*nv(37.775), &*sv("N"), &*nv(122.42), &*sv("W")]);
+        let (make, model, artist) = (k("Make"), k("Model"), k("Artist"));
+        let tiff = NSDictionary::from_slices(&[&*make, &*model, &*artist], &[&*sv("Apple"), &*sv("iPhone 15 Pro"), &*sv("Someone")]);
+        let gps_any: Retained<AnyObject> = gps.into();
+        let tiff_any: Retained<AnyObject> = tiff.into();
+        let (gk, tk) = (k("{GPS}"), k("{TIFF}"));
+        let props = NSDictionary::from_slices(&[&*gk, &*tk], &[&*gps_any, &*tiff_any]);
+        let cfp: &CFDictionary = unsafe { &*(&*props as *const _ as *const CFDictionary) };
+        unsafe { dst.add_image(&img, Some(cfp)) };
+        assert!(unsafe { dst.finalize() });
+        out
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clean_copy_removes_gps_and_camera_details() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = jpeg_with_gps(dir.path());
+        let before = personal_metadata(&src);
+        assert!(before.iter().any(|k| k.starts_with("{GPS}")), "fixture must carry GPS: {before:?}");
+        assert!(before.iter().any(|k| k.contains("Make")), "{before:?}");
+        // Hidden Details reads these straight from the file.
+        assert!(image_properties(&src).unwrap().iter().any(|(k, v)| k == "{TIFF} Model" && v == "iPhone 15 Pro"));
+
+        let dest = dir.path().join("gps photo clean.jpg");
+        strip_in_place(&src, &dest).unwrap();
+        assert_eq!(personal_metadata(&dest), Vec::<String>::new());
+        let img = image::open(&dest).unwrap();
+        assert_eq!((img.width(), img.height()), (40, 30));
+    }
 
     fn fixture_png(dir: &Path, w: u32, h: u32, alpha: bool) -> PathBuf {
         let mut img = image::RgbaImage::new(w, h);

@@ -152,15 +152,58 @@ fn file_meta(path: &Path) -> Result<Vec<MetaGroup>, String> {
         basic.push(("Owner".to_string(), format!("{}:{}", md.uid(), md.gid())));
     }
 
-    let mut groups = vec![
-        MetaGroup { group: "File".to_string(), items: basic },
-        MetaGroup { group: "Content".to_string(), items: mdls_items(path) },
-    ];
+    let mut groups = vec![MetaGroup { group: "File".to_string(), items: basic }];
+    // Pictures: read EXIF/GPS/TIFF/IPTC from the file itself. Spotlight
+    // (below) knows nothing about files it hasn't indexed, which made a
+    // photo full of GPS data look clean.
+    groups.extend(image_groups(path));
+    groups.push(MetaGroup { group: "Content".to_string(), items: mdls_items(path) });
     let xa = xattr_items(path);
     if !xa.is_empty() {
         groups.push(MetaGroup { group: "Extended attributes".to_string(), items: xa });
     }
     Ok(groups)
+}
+
+/// An image's embedded metadata, split into readable groups with the most
+/// personal (location) first.
+#[cfg(target_os = "macos")]
+fn image_groups(path: &Path) -> Vec<MetaGroup> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !IMG_EXTS.contains(&ext.as_str()) {
+        return Vec::new();
+    }
+    let Some(props) = crate::images::image_properties(path) else { return Vec::new() };
+    const GROUPS: [(&str, &str); 6] = [
+        ("{GPS}", "Location"), ("{TIFF}", "Camera"), ("{ExifAux}", "Lens"), ("{Exif}", "Photo"),
+        ("{IPTC}", "Captions & credits"), ("", "Image"),
+    ];
+    let mut out: Vec<MetaGroup> = Vec::new();
+    for (prefix, title) in GROUPS {
+        let items: Vec<(String, String)> = props
+            .iter()
+            .filter(|(k, _)| {
+                if prefix.is_empty() { !k.starts_with('{') } else { k.starts_with(prefix) && !(prefix == "{Exif}" && k.starts_with("{ExifAux}")) }
+            })
+            .map(|(k, v)| (k.strip_prefix(prefix).unwrap_or(k).trim().to_string(), v.clone()))
+            .collect();
+        if !items.is_empty() {
+            out.push(MetaGroup { group: title.to_string(), items });
+        }
+    }
+    // Camera makers' private blocks ({MakerApple}…): just say they're there.
+    let makers: Vec<(String, String)> = props.iter().filter(|(k, _)| k.starts_with("{Maker"))
+        .map(|(k, _)| k.split('}').next().unwrap_or(k).trim_start_matches("{Maker").to_string())
+        .fold(Vec::new(), |mut acc, m| { if !acc.iter().any(|(a, _)| a == &m) { acc.push((m, "private camera data".into())); } acc });
+    if !makers.is_empty() {
+        out.push(MetaGroup { group: "Maker notes".to_string(), items: makers });
+    }
+    out
+}
+
+#[cfg(not(target_os = "macos"))]
+fn image_groups(_path: &Path) -> Vec<MetaGroup> {
+    Vec::new()
 }
 
 /// Produce a cleaned copy: strips xattrs on any file and rewrites image

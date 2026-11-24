@@ -512,7 +512,11 @@ export function TranscribeModal({ path, onClose }: { path: string; onClose: () =
 
 // ── Metadata ────────────────────────────────────────────────
 
-const PERSONAL = /gps|latitude|longitude|location|altitude|author|creator|artist|copyright|serial|camera|make|model|lens|software|comment|keywords|where ?from|wherefroms/i;
+const PERSONAL = /gps|latitude|longitude|location|altitude|author|creator|artist|copyright|serial|camera|make|model|lens|software|comment|keywords|where ?froms?|datetimeoriginal|owner ?name/i;
+/** Every location entry is personal; elsewhere go by the key, minus look-alikes such as "ColorModel". */
+const isPersonal = (group: string, key: string) =>
+  group === 'Location' || group === 'Captions & credits' || group === 'Maker notes'
+  || (PERSONAL.test(key) && !/colou?r ?model|profile|pixel/i.test(key));
 /** Raw bytes decoded as text: control characters or replacement marks. */
 const looksBinary = (v: string) => /[\u0000-\u0008\u000E-\u001F\uFFFD]/.test(v);
 
@@ -536,7 +540,7 @@ export function MetaModal({ path, onClose }: { path: string; onClose: () => void
   const shown = (groups ?? []).map(g => ({
     ...g, items: g.items.filter(([k, v]) => !needle || k.toLowerCase().includes(needle) || v.toLowerCase().includes(needle)),
   })).filter(g => g.items.length || !needle);
-  const personal = (groups ?? []).flatMap(g => g.items).filter(([k]) => PERSONAL.test(k)).length;
+  const personal = (groups ?? []).flatMap(g => g.items.filter(([k]) => isPersonal(g.group, k))).length;
   const asText = (groups ?? []).map(g => `${g.group}\n${g.items.map(([k, v]) => `  ${k}: ${v}`).join('\n')}`).join('\n\n');
   const clean = async () => { setBusy(true); if (await sanitizeFile(path)) onClose(); setBusy(false); };
 
@@ -558,7 +562,7 @@ export function MetaModal({ path, onClose }: { path: string; onClose: () => void
             <div key={g.group} className="md-group">
               <div className="md-group-title">{g.group}<span>{g.items.length || ''}</span></div>
               {g.items.length === 0 ? <div className="md-row md-none">Nothing here</div> : g.items.map(([k, v]) => (
-                <div key={k} className={`md-row${PERSONAL.test(k) ? ' personal' : ''}`}>
+                <div key={k} className={`md-row${isPersonal(g.group, k) ? ' personal' : ''}`}>
                   <span className="md-key">{k}</span>
                   <span className="md-val" title={looksBinary(v) ? undefined : v}>{looksBinary(v) ? <i className="md-none">binary data</i> : v}</span>
                   <button className="md-copy" onClick={() => copy(v, `Copied ${k}`)} aria-label={`Copy ${k}`} title="Copy">⧉</button>

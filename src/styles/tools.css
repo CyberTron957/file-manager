@@ -806,3 +806,7 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 .wf-step:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .du-path { text-align: left; }
 .img-editor-out { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Cards in a scrolling dialog body keep their height instead of being squashed
+   (overflow: hidden lets flex items shrink below their content). The diff view
+   is the one block meant to shrink and scroll inside. */
+.ft-modal .tool-body > :not(.cd-list) { flex-shrink: 0; }
