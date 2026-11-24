@@ -124,3 +124,46 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 .img-editor-text::placeholder { color: rgba(255,255,255,0.7); font-weight: 400; }
 .img-editor-size { display: flex; align-items: center; gap: 6px; }
 .img-editor-foot .tool-num { width: 76px; }
+
+/* ── PDF tools ─────────────────────────────────────────── */
+.hf-row { flex-wrap: nowrap; }
+.hf-row .modal-input { flex: 1; min-width: 0; }
+.hf-label { width: 48px; flex-shrink: 0; font-size: 12px; color: var(--text-muted); }
+
+.modal.pdf-sign-modal { width: min(900px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
+.sign-layout { display: flex; gap: 16px; min-height: 0; flex: 1; overflow: hidden; }
+.sign-left { width: 300px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+.sign-pad {
+  width: 100%; aspect-ratio: 900 / 260; border-radius: 8px; cursor: crosshair; touch-action: none;
+  background: #fff; border: 1px dashed var(--border-strong);
+}
+.sign-typed { font-size: 30px; height: 64px; background: #fff; }
+.sign-saved { display: flex; align-items: center; gap: 8px; padding: 8px; background: #fff; border-radius: 8px; }
+.sign-saved img { max-width: 220px; max-height: 70px; }
+.sign-page-wrap { flex: 1; min-width: 0; overflow: auto; display: flex; justify-content: center; align-items: flex-start; }
+.sign-page { position: relative; max-width: 100%; box-shadow: var(--shadow-lg); user-select: none; }
+.sign-page > img { display: block; max-width: 100%; max-height: calc(100vh - 220px); }
+.sign-box {
+  position: absolute; border: 1.5px dashed var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
+  cursor: move; display: flex; align-items: center; justify-content: center; touch-action: none;
+}
+.sign-box img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.sign-box span { font-size: 11px; color: var(--accent); pointer-events: none; }
+.sign-handle {
+  position: absolute; right: -6px; bottom: -6px; width: 12px; height: 12px; border-radius: 3px;
+  background: var(--accent); cursor: nwse-resize;
+}
+@media (max-width: 720px) { .sign-layout { flex-direction: column; overflow-y: auto; } .sign-left { width: auto; } }
+
+.crop-layout { display: flex; gap: 14px; align-items: flex-start; }
+.crop-fields { display: flex; flex-direction: column; gap: 6px; }
+.crop-preview { position: relative; max-width: 180px; box-shadow: var(--shadow-lg); }
+.crop-preview img { display: block; max-width: 180px; max-height: 240px; }
+.crop-keep { position: absolute; outline: 2px solid var(--accent); box-shadow: 0 0 0 999px rgba(0,0,0,0.45); }
+.crop-preview { overflow: hidden; }
+
+.form-fields { display: flex; flex-direction: column; gap: 6px; max-height: 52vh; overflow-y: auto; padding-right: 4px; }
+.form-field { display: grid; grid-template-columns: minmax(120px, 34%) 1fr auto; align-items: center; gap: 8px; font-size: 12px; }
+.form-field.readonly { opacity: 0.55; }
+.form-field-name { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.form-field input[type="checkbox"], .form-field input[type="radio"] { justify-self: start; accent-color: var(--accent); }

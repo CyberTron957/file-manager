@@ -34,6 +34,12 @@ const I = {
   stitch: 'M3 5v14h8V5H3zm10 0v14h8V5h-8z',
   qr: 'M3 11h8V3H3v8zm2-6h4v4H5V5zM3 21h8v-8H3v8zm2-6h4v4H5v-4zM13 3v8h8V3h-8zm6 6h-4V5h4v4zm-6 4h2v2h-2zm2 2h2v2h-2zm-2 2h2v2h-2zm4 0h2v2h-2zm2-2h2v2h-2zm0-4h2v2h-2zm-4 0h2v2h-2zm4 6h2v2h-2z',
   code: 'M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0l4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z',
+  sign: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM21 19H11v2h10v-2z',
+  form: 'M19 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2zm-9 14H6v-2h4v2zm0-4H6v-2h4v2zm0-4H6V7h4v2zm8 8h-6v-2h6v2zm0-4h-6v-2h6v2zm0-4h-6V7h6v2z',
+  number: 'M10 4h2v16h-2zM4 8h4V6H2v2h2zm16 0V6h-6v2h4v2h-4v2h6v-6zm-8 8H6v2h6zM2 18h2v-2H2z',
+  lock: 'M18 8h-1V6A5 5 0 007 6v2H6a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V10a2 2 0 00-2-2zM9 6a3 3 0 016 0v2H9V6zm3 11a2 2 0 110-4 2 2 0 010 4z',
+  gray: 'M12 2a10 10 0 100 20 10 10 0 000-20zm1 17.93V4.07A8 8 0 0113 19.93z',
+  flatten: 'M4 18h16v2H4zm0-5h16v2H4zm0-5h16v2H4zm0-5h16v2H4z',
 };
 
 function Icon({ d }: { d: string }) {
@@ -66,8 +72,8 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
   close: () => void;
 }) {
   const {
-    openToolModal, pdfMerge, pdfRotate, pdfToImages, imagesToPdf, ocrExtract, ocrSearchable,
-    removeBackground, ensureMediaTools, sanitizeFile, addToast,
+    openToolModal, pdfMerge, pdfRotate, imagesToPdf, ocrExtract, ocrSearchable,
+    removeBackground, ensureMediaTools, sanitizeFile, addToast, toolRun,
   } = useAppStore();
   const act = (fn: () => void) => () => { fn(); close(); };
 
@@ -124,19 +130,35 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
           <Item icon={I.doc} onClick={act(() => void pdfMerge(pdfs.map(e => e.path)))}>Merge {pdfs.length} PDFs</Item>
         </>
       )}
-      {allPdfs && pdfs.length === 1 && (
-        <>
-          <Label>PDF</Label>
-          <Item icon={I.extract} onClick={act(() => openToolModal({ kind: 'pdfExtract', path: pdfs[0].path }))}>Extract Pages…</Item>
-          <Item icon={I.rotate} onClick={act(() => void pdfRotate(pdfs[0].path, 90))}>Rotate 90°</Item>
-          <Item icon={I.compress} onClick={act(() => openToolModal({ kind: 'pdfCompress', path: pdfs[0].path }))}>Compress PDF…</Item>
-          <Item icon={I.image} onClick={act(() => void pdfToImages(pdfs[0].path, 'png'))}>Pages → PNG Images</Item>
-          <Item icon={I.grid} onClick={act(() => openToolModal({ kind: 'pdfOrganize', path: pdfs[0].path }))}>Organize Pages…</Item>
-          <Item icon={I.redact} onClick={act(() => openToolModal({ kind: 'pdfRedact', path: pdfs[0].path }))}>Redact…</Item>
-          <Item icon={I.search} onClick={act(() => void ocrSearchable(pdfs[0].path))}>Make Searchable (OCR)</Item>
-          <Item icon={I.text} onClick={act(() => void ocrExtract(pdfs[0].path))}>Extract Text (OCR)</Item>
-        </>
-      )}
+      {allPdfs && pdfs.length === 1 && (() => {
+        const p = pdfs[0].path;
+        const run = (cmd: string, args: Record<string, unknown>, verb: string) => act(() => void toolRun(cmd, { path: p, ...args }, verb));
+        return (
+          <>
+            <Label>PDF pages</Label>
+            <Item icon={I.extract} onClick={act(() => openToolModal({ kind: 'pdfExtract', path: p }))}>Extract Pages…</Item>
+            <Item icon={I.stitch} onClick={act(() => openToolModal({ kind: 'pdfSplit', path: p }))}>Split…</Item>
+            <Item icon={I.grid} onClick={act(() => openToolModal({ kind: 'pdfOrganize', path: p }))}>Organize Pages…</Item>
+            <Item icon={I.rotate} onClick={act(() => void pdfRotate(p, 90))}>Rotate 90°</Item>
+            <Item icon={I.crop} onClick={act(() => openToolModal({ kind: 'pdfCrop', path: p }))}>Crop Margins…</Item>
+            <Label>PDF edit</Label>
+            <Item icon={I.sign} onClick={act(() => openToolModal({ kind: 'pdfSign', path: p }))}>Sign…</Item>
+            <Item icon={I.form} onClick={act(() => openToolModal({ kind: 'pdfForm', path: p }))}>Fill Form…</Item>
+            <Item icon={I.number} onClick={act(() => openToolModal({ kind: 'pdfStamp', path: p, mode: 'numbers' }))}>Page Numbers, Watermark…</Item>
+            <Item icon={I.redact} onClick={act(() => openToolModal({ kind: 'pdfRedact', path: p }))}>Redact…</Item>
+            <Item icon={I.lock} onClick={act(() => openToolModal({ kind: 'pdfPassword', path: p }))}>Password…</Item>
+            <Label>PDF convert</Label>
+            <Item icon={I.compress} onClick={act(() => openToolModal({ kind: 'pdfCompress', path: p }))}>Compress…</Item>
+            <Item icon={I.image} onClick={act(() => openToolModal({ kind: 'pdfImages', path: p }))}>Export Pages as Images…</Item>
+            <Item icon={I.doc} onClick={run('pdf_export_text', { format: 'docx' }, 'Converted to Word')}>Convert to Word (.docx)</Item>
+            <Item icon={I.text} onClick={run('pdf_export_text', { format: 'txt' }, 'Saved text of')}>Save Text (.txt)</Item>
+            <Item icon={I.gray} onClick={run('pdf_grayscale', {}, 'Made grayscale copy of')}>Convert to Grayscale</Item>
+            <Item icon={I.flatten} onClick={run('pdf_flatten', {}, 'Flattened')}>Flatten</Item>
+            <Item icon={I.search} onClick={act(() => void ocrSearchable(p))}>Make Searchable (OCR)</Item>
+            <Item icon={I.text} onClick={act(() => void ocrExtract(p))}>Extract Text (OCR)</Item>
+          </>
+        );
+      })()}
 
       {/* ── Video & audio ── */}
       {one && MEDIA_EXTS.has(one.ext) && (

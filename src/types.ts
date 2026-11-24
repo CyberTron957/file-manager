@@ -336,4 +336,11 @@ export type ToolModal =
   | { kind: 'imageEdit'; path: string }
   | { kind: 'stitch'; paths: string[] }
   | { kind: 'qrNew'; dir: string }
-  | { kind: 'qrRead'; path: string; codes: string[] };
+  | { kind: 'qrRead'; path: string; codes: string[] }
+  | { kind: 'pdfSplit'; path: string }
+  | { kind: 'pdfPassword'; path: string }
+  | { kind: 'pdfStamp'; path: string; mode?: 'numbers' | 'watermark' | 'header' }
+  | { kind: 'pdfSign'; path: string }
+  | { kind: 'pdfImages'; path: string }
+  | { kind: 'pdfCrop'; path: string }
+  | { kind: 'pdfForm'; path: string };

@@ -203,7 +203,7 @@ mod imp {
     }
 
     /// Render each page to PNG or JPEG files next to the source.
-    pub fn pages_to_images(path: &Path, format: &str, dest_for: &Path) -> Result<Vec<PathBuf>, String> {
+    pub fn pages_to_images(path: &Path, format: &str, dest_for: &Path, dpi: f64, quality: f64, only: Option<&[usize]>) -> Result<Vec<PathBuf>, String> {
         autoreleasepool(|_| {
             let doc = open_doc(path)?;
             let jpeg = matches!(format, "jpeg" | "jpg");
@@ -211,10 +211,15 @@ mod imp {
             let dir = dest_for.to_path_buf();
             let stem = crate::pdf::stem_of(path);
             for i in 0..unsafe { doc.pageCount() } {
+                if let Some(list) = only {
+                    if !list.contains(&i) {
+                        continue;
+                    }
+                }
                 let page = unsafe { doc.pageAtIndex(i) }
                     .ok_or_else(|| format!("missing page {}", i + 1))?;
-                let (w, h) = page_px(&page, 150.0);
-                let data = render_page(&page, w, h, jpeg.then_some(0.9))?;
+                let (w, h) = page_px(&page, dpi);
+                let data = render_page(&page, w, h, jpeg.then_some(quality))?;
                 let ext = if jpeg { "jpg" } else { "png" };
                 let dest = crate::util::unique_dest(
                     &dir,
@@ -465,7 +470,7 @@ mod imp {
     pub fn extract(_p: &Path, _i: &[usize], _d: &Path) -> Result<PathBuf, String> { unsupported() }
     pub fn rotate(_p: &Path, _deg: i64, _d: &Path) -> Result<PathBuf, String> { unsupported() }
     pub fn compress(_p: &Path, _dpi: u32, _q: f32, _d: &Path) -> Result<PathBuf, String> { unsupported() }
-    pub fn pages_to_images(_p: &Path, _f: &str, _d: &Path) -> Result<Vec<PathBuf>, String> { unsupported() }
+    pub fn pages_to_images(_p: &Path, _f: &str, _d: &Path, _dpi: f64, _q: f64, _o: Option<&[usize]>) -> Result<Vec<PathBuf>, String> { unsupported() }
     pub fn images_to_pdf(_p: &[String], _d: &Path) -> Result<PathBuf, String> { unsupported() }
     pub fn organize(_p: &Path, _o: &[usize], _r: &[(usize, i64)], _i: Option<(&Path, usize, &[usize])>, _d: &Path) -> Result<PathBuf, String> { unsupported() }
     pub fn text_of(_p: &Path) -> Result<String, String> { unsupported() }
@@ -504,6 +509,20 @@ fn auto_terms(text: &str) -> Vec<String> {
 /// Plain-text extraction for `docs.rs` (PDF text layer).
 pub fn doc_text(path: &Path) -> Result<String, String> {
     imp::text_of(path)
+}
+
+pub(crate) fn parse_ranges_pub(spec: &str, pages: usize) -> Result<Vec<usize>, String> {
+    parse_ranges(spec, pages)
+}
+pub(crate) fn page_count_pub(path: &Path) -> Result<usize, String> {
+    imp::page_count(path)
+}
+pub(crate) fn extract_pub(path: &Path, idxs: &[usize], dest: &Path) -> Result<PathBuf, String> {
+    imp::extract(path, idxs, dest)
+}
+#[allow(dead_code)]
+pub(crate) fn images_to_pdf_pub(paths: &[String], dest: &Path) -> Result<PathBuf, String> {
+    imp::images_to_pdf(paths, dest)
 }
 
 /// Single image → one-page PDF, for `docs.rs` conversion routing.
@@ -733,11 +752,28 @@ pub async fn pdf_redact(
 }
 
 #[tauri::command]
-pub async fn pdf_to_images(path: String, format: String) -> Result<Vec<String>, String> {
+pub async fn pdf_to_images(
+    path: String,
+    format: String,
+    dpi: Option<f64>,
+    quality: Option<f64>,
+    pages: Option<String>,
+) -> Result<Vec<String>, String> {
     blocking(move || {
         let src = Path::new(&path);
         let dir = src.parent().ok_or_else(|| "no parent dir".to_string())?;
-        imp::pages_to_images(src, &format, dir)
+        let only = match pages.as_deref().map(str::trim) {
+            Some(spec) if !spec.is_empty() => Some(parse_ranges(spec, imp::page_count(src)?)?),
+            _ => None,
+        };
+        imp::pages_to_images(
+            src,
+            &format,
+            dir,
+            dpi.unwrap_or(150.0).clamp(36.0, 600.0),
+            quality.unwrap_or(0.9).clamp(0.1, 1.0),
+            only.as_deref(),
+        )
             .map(|v| v.iter().map(|p| p.to_string_lossy().to_string()).collect())
     })
     .await

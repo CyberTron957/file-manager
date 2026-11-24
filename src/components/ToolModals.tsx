@@ -5,6 +5,7 @@ import { formatSize } from '../utils';
 import { Modal } from './tools/Modal';
 import { ImageEditor } from './tools/ImageEditor';
 import { ImageToolsModal, QrNewModal, QrReadModal, StitchModal } from './tools/ImageTools';
+import { PdfCropModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
 import type { ArchiveAnalysis, DocDiff, HashEntry, MediaInfo, MetaGroup, RenamePreviewItem, RenameRule } from '../types';
 
 const basename = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
@@ -1382,5 +1383,12 @@ export function ToolModals() {
     case 'stitch': return <StitchModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'qrNew': return <QrNewModal dir={toolModal.dir} onClose={closeToolModal} />;
     case 'qrRead': return <QrReadModal path={toolModal.path} codes={toolModal.codes} onClose={closeToolModal} />;
+    case 'pdfSplit': return <PdfSplitModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'pdfPassword': return <PdfPasswordModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'pdfStamp': return <PdfStampModal path={toolModal.path} initial={toolModal.mode} onClose={closeToolModal} />;
+    case 'pdfSign': return <PdfSignModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'pdfImages': return <PdfImagesModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'pdfCrop': return <PdfCropModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'pdfForm': return <PdfFormModal path={toolModal.path} onClose={closeToolModal} />;
   }
 }

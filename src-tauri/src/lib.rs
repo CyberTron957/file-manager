@@ -14,6 +14,7 @@ mod media;
 mod meta;
 mod models;
 mod pdf;
+mod pdftools;
 mod rename;
 mod security;
 mod speech;
@@ -133,6 +134,19 @@ pub fn run() {
             pdf::pdf_redact,
             pdf::pdf_to_images,
             pdf::images_to_pdf,
+            pdftools::pdf_info,
+            pdftools::pdf_split,
+            pdftools::pdf_protect,
+            pdftools::pdf_unlock,
+            pdftools::pdf_stamp,
+            pdftools::pdf_sign,
+            pdftools::pdf_flatten,
+            pdftools::pdf_grayscale,
+            pdftools::pdf_page_image,
+            pdftools::pdf_crop,
+            pdftools::pdf_export_text,
+            pdftools::pdf_form_fields,
+            pdftools::pdf_form_fill,
             images::image_convert,
             images::image_compress,
             images::image_strip_metadata,
