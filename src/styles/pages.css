@@ -270,3 +270,4 @@
 .st-page { box-shadow: var(--shadow-lg); border-radius: 3px; }
 .sign-saved .btn-ghost { color: #333; background: rgba(0, 0, 0, 0.06); }
 .sign-saved .btn-ghost:hover { background: rgba(0, 0, 0, 0.12); }
+.pg-hint { font-size: 11.5px; color: var(--text-muted); margin-top: 6px; }

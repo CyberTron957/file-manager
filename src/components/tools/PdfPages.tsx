@@ -283,6 +283,9 @@ export function PagePicker({ path, count, value, onChange, thumb = 92, single, m
           );
         })}
       </div>
+      <div className="pg-hint">
+        {single ? 'Click a page to choose it.' : 'Click pages to pick them, Shift-click for a run, or drag across.'} Double-click a page, or hover and click the magnifier, to see it bigger.
+      </div>
       {zoom !== null && (
         <PageZoom path={path} page={zoom} count={count} index={zoom} onIndex={setZoom} onClose={() => { setFocus(zoom); setZoom(null); }}
           selected={value.has(zoom)} onToggle={() => set(zoom, single ? true : !value.has(zoom))} single={single} />

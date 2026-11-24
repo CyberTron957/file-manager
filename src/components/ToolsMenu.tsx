@@ -203,7 +203,7 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
           <Item icon={I.doc} onClick={act(() => openToolModal({ kind: 'toPdf', paths: convertible.map(e => e.path) }))}>Convert to PDF</Item>
         </>
       )}
-      {files.length === 2 && selEntries.length === 2 && (
+      {files.length === 2 && selEntries.length === 2 && files.every(e => e.ext === 'pdf' || DOC_EXTS.has(e.ext) || TEXT_EXTS.has(e.ext)) && (
         <Item icon={I.compare} onClick={act(() => openToolModal({ kind: 'compare', paths: [files[0].path, files[1].path] }))}>Compare Documents…</Item>
       )}
 

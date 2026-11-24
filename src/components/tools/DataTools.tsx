@@ -74,8 +74,8 @@ export function DataPreviewModal({ path, onClose }: { path: string; onClose: () 
 
   return (
     <Modal
-      title={basename(path)}
-      subtitle={data ? `${fmtNum(data.totalRows)} row${data.totalRows !== 1 ? 's' : ''} × ${data.header.length} column${data.header.length !== 1 ? 's' : ''}${data.totalRows > data.rows.length ? ` · showing the first ${fmtNum(data.rows.length)}` : ''}` : 'Reading…'}
+      title="Preview Table"
+      subtitle={data ? `${basename(path)} · ${fmtNum(data.totalRows)} row${data.totalRows !== 1 ? 's' : ''} × ${data.header.length} column${data.header.length !== 1 ? 's' : ''}${data.totalRows > data.rows.length ? ` · showing the first ${fmtNum(data.rows.length)}` : ''}` : `${basename(path)} · reading…`}
       onClose={onClose}
       size="xl"
       className="data-preview-modal"
