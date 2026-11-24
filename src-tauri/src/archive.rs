@@ -91,6 +91,7 @@ fn make_entry(name: String, path: String, is_dir: bool, size: u64, modified: u64
         ext,
         is_hidden: false,
         is_symlink: false,
+        tags: Vec::new(),
     }
 }
 
@@ -374,14 +375,96 @@ fn compress_items_sync(
     Ok(out.to_string_lossy().to_string())
 }
 
+/// Base name for an archive of `paths`.
+fn archive_base(paths: &[String]) -> String {
+    if paths.len() == 1 {
+        Path::new(&paths[0]).file_stem().unwrap_or_default().to_string_lossy().to_string()
+    } else {
+        "Archive".to_string()
+    }
+}
+
+/// .tar.gz — what Linux/servers expect. No password support in the format.
+fn compress_tar_gz(paths: &[String], dest_dir: &Path, level: Option<i64>) -> Result<String, String> {
+    let out = crate::util::unique_dest(dest_dir, &format!("{}.tar.gz", archive_base(paths)));
+    let file = fs::File::create(&out).map_err(|e| e.to_string())?;
+    let lvl = level.map(|l| flate2::Compression::new(l.clamp(1, 9) as u32)).unwrap_or_default();
+    let mut tb = tar::Builder::new(flate2::write::GzEncoder::new(file, lvl));
+    tb.follow_symlinks(false);
+    let res = (|| -> Result<(), String> {
+        for p in paths {
+            let src = Path::new(p);
+            let name = src.file_name().ok_or("bad path")?;
+            if src.is_dir() {
+                tb.append_dir_all(name, src).map_err(|e| e.to_string())?;
+            } else {
+                tb.append_path_with_name(src, name).map_err(|e| e.to_string())?;
+            }
+        }
+        tb.into_inner().and_then(|gz| gz.finish()).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(&out);
+        return Err(e);
+    }
+    Ok(out.to_string_lossy().to_string())
+}
+
+fn push_7z(w: &mut sevenz_rust2::ArchiveWriter<fs::File>, path: &Path, name: String) -> Result<(), String> {
+    let entry = sevenz_rust2::ArchiveEntry::from_path(path, name.clone());
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        w.push_archive_entry::<fs::File>(entry, None).map_err(|e| e.to_string())?;
+        for child in fs::read_dir(path).map_err(|e| e.to_string())?.flatten() {
+            push_7z(w, &child.path(), format!("{name}/{}", child.file_name().to_string_lossy()))?;
+        }
+    } else if meta.is_file() {
+        let f = fs::File::open(path).map_err(|e| e.to_string())?;
+        w.push_archive_entry(entry, Some(f)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// .7z (LZMA2), optionally AES-256 encrypted.
+fn compress_7z(paths: &[String], dest_dir: &Path, password: Option<String>) -> Result<String, String> {
+    let out = crate::util::unique_dest(dest_dir, &format!("{}.7z", archive_base(paths)));
+    let res = (|| -> Result<(), String> {
+        let mut w = sevenz_rust2::ArchiveWriter::create(&out).map_err(|e| e.to_string())?;
+        if let Some(pw) = password.filter(|p| !p.is_empty()) {
+            w.set_content_methods(vec![
+                sevenz_rust2::encoder_options::AesEncoderOptions::new(pw.as_str().into()).into(),
+                sevenz_rust2::EncoderMethod::LZMA2.into(),
+            ]);
+        }
+        for p in paths {
+            let src = Path::new(p);
+            push_7z(&mut w, src, src.file_name().ok_or("bad path")?.to_string_lossy().to_string())?;
+        }
+        w.finish().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(&out);
+        return Err(e);
+    }
+    Ok(out.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub async fn compress_items(
     paths: Vec<String>,
     dest_dir: String,
     level: Option<i64>,
     password: Option<String>,
+    format: Option<String>,
 ) -> Result<String, String> {
-    crate::util::blocking(move || compress_items_sync(&paths, &dest_dir, level, password)).await
+    crate::util::blocking(move || match format.as_deref() {
+        Some("tar.gz") => compress_tar_gz(&paths, Path::new(&dest_dir), level),
+        Some("7z") => compress_7z(&paths, Path::new(&dest_dir), password),
+        _ => compress_items_sync(&paths, &dest_dir, level, password),
+    })
+    .await
 }
 
 // ── Archive analysis ────────────────────────────────────────
@@ -615,6 +698,23 @@ mod tests {
         let (arc, inner) = split_archive_path(&format!("{}/dir/f.txt", s(&zip_path))).unwrap();
         assert_eq!(arc, zip_path);
         assert_eq!(inner, "dir/f.txt");
+    }
+
+    #[test]
+    fn tar_gz_and_7z_archives() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), b"aaa").unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("sub/n.txt"), b"n").unwrap();
+        let paths = vec![s(&dir.path().join("a.txt")), s(&dir.path().join("sub"))];
+        let tgz = compress_tar_gz(&paths, dir.path(), None).unwrap();
+        let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open(&tgz).unwrap()));
+        let names: Vec<String> = ar.entries().unwrap().map(|e| e.unwrap().path().unwrap().to_string_lossy().to_string()).collect();
+        assert!(names.contains(&"a.txt".to_string()) && names.iter().any(|n| n.ends_with("n.txt")), "{names:?}");
+        let z = compress_7z(&paths, dir.path(), Some("pw".into())).unwrap();
+        let out = dir.path().join("x");
+        sevenz_rust2::decompress_file_with_password(&z, &out, "pw".into()).unwrap();
+        assert_eq!(fs::read(out.join("sub/n.txt")).unwrap(), b"n");
     }
 
     #[test]

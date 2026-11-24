@@ -7,6 +7,7 @@ mod commands;
 mod debug;
 mod docs;
 mod dupes;
+mod fstools;
 mod git;
 mod images;
 mod journal;
@@ -112,6 +113,21 @@ pub fn run() {
             archive::extract_archive,
             archive::extract_archive_member,
             archive::analyze_archive,
+            fstools::space_usage,
+            fstools::find_large_old,
+            fstools::organize_folder,
+            fstools::compare_folders,
+            fstools::sync_copy,
+            fstools::export_file_list,
+            fstools::split_file,
+            fstools::join_parts,
+            fstools::make_link,
+            fstools::toggle_tag,
+            fstools::clear_tags,
+            fstools::set_file_dates,
+            fstools::encrypt_to_dmg,
+            fstools::remove_quarantine,
+            fstools::is_quarantined,
             // Git
             git::git_status,
             git::git_log,

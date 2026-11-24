@@ -88,6 +88,7 @@ pub fn get_file_entry(path: &Path) -> Option<FileEntry> {
             .map(|n| n.to_string_lossy().starts_with('.'))
             .unwrap_or(false),
         is_symlink,
+        tags: crate::fstools::read_tags(path),
     })
 }
 

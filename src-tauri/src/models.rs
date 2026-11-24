@@ -21,6 +21,9 @@ pub struct FileEntry {
     pub ext: String,
     pub is_hidden: bool,
     pub is_symlink: bool,
+    /// Finder tag names ("Red", "Work"…); empty when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
