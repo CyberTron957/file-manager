@@ -45,6 +45,29 @@ fn walk_files(root: &Path, out: &mut Vec<(PathBuf, fs::Metadata)>, limit: usize)
     }
 }
 
+// ── Folder picker ───────────────────────────────────────────
+
+/// The system "Choose a Folder" sheet (osascript keeps it off our main
+/// thread). `None` when cancelled.
+#[command]
+pub async fn choose_folder(prompt: Option<String>, start: Option<String>) -> Result<Option<String>, String> {
+    blocking(move || {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut script = format!("POSIX path of (choose folder with prompt \"{}\"", esc(prompt.as_deref().unwrap_or("Choose a folder")));
+        if let Some(st) = start.filter(|s| Path::new(s).is_dir()) {
+            script.push_str(&format!(" default location (POSIX file \"{}\")", esc(&st)));
+        }
+        script.push(')');
+        let out = std::process::Command::new("osascript").args(["-e", &script]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let p = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
+        Ok((!p.is_empty()).then_some(p))
+    })
+    .await
+}
+
 // ── Space usage ─────────────────────────────────────────────
 
 #[derive(Serialize)]

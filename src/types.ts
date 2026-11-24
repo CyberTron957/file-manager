@@ -11,6 +11,8 @@ export interface FileEntry {
   ext: string;
   is_hidden: boolean;
   is_symlink: boolean;
+  /** Finder tags ("Red", "Work"…); absent when none. */
+  tags?: string[];
 }
 
 export interface DirListing {
@@ -344,4 +346,16 @@ export type ToolModal =
   | { kind: 'pdfImages'; path: string }
   | { kind: 'pdfCrop'; path: string }
   | { kind: 'pdfForm'; path: string }
-  | { kind: 'join'; paths: string[] };
+  | { kind: 'join'; paths: string[] }
+  | { kind: 'dataPreview'; path: string }
+  | { kind: 'validate'; path: string }
+  | { kind: 'textStats'; paths: string[] }
+  | { kind: 'textEncoding'; paths: string[] }
+  | { kind: 'replace'; paths: string[] }
+  | { kind: 'spaceUsage'; dir: string }
+  | { kind: 'largeOld'; dir: string }
+  | { kind: 'organize'; dir: string; mode?: 'type' | 'ext' | 'month' | 'year' | 'flatten' }
+  | { kind: 'compareFolders'; left: string; right?: string }
+  | { kind: 'splitFile'; path: string }
+  | { kind: 'fileDates'; paths: string[] }
+  | { kind: 'encryptDmg'; paths: string[] };

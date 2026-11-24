@@ -2,10 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { formatSize } from '../utils';
-import { Modal } from './tools/Modal';
+import { Modal, ModeTabs } from './tools/Modal';
 import { ImageEditor } from './tools/ImageEditor';
 import { ImageToolsModal, QrNewModal, QrReadModal, StitchModal } from './tools/ImageTools';
 import { EditPanel, JoinModal, RingtonePanel, SizePanel, SoundPanel, SubsPanel, Waveform } from './tools/MediaExtras';
+import { DataPreviewModal, ReplaceModal, TextEncodingModal, TextStatsModal, ValidateModal } from './tools/DataTools';
+import { CompareFoldersModal, EncryptDmgModal, FileDatesModal, LargeOldModal, OrganizeModal, SpaceUsageModal, SplitFileModal, useCopyPathShortcut } from './tools/FileTools';
 import { PdfCropModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
 import type { ArchiveAnalysis, DocDiff, HashEntry, MediaInfo, MetaGroup, RenamePreviewItem, RenameRule } from '../types';
 
@@ -1201,6 +1203,7 @@ function SecureDeleteModal({ paths, onClose }: { paths: string[]; onClose: () =>
 function CompressModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const { compressItems, currentPath, entries } = useAppStore();
   const [level, setLevel] = useState('balanced');
+  const [format, setFormat] = useState<'zip' | '7z' | 'tar.gz'>('zip');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -1214,23 +1217,31 @@ function CompressModal({ paths, onClose }: { paths: string[]; onClose: () => voi
   const run = async () => {
     setBusy(true);
     const lvl = level === 'fast' ? 1 : level === 'max' ? 9 : null;
-    await compressItems(paths, currentPath, lvl ?? undefined, password || undefined);
+    // tar.gz has no encryption; the password field is hidden for it.
+    await compressItems(paths, currentPath, lvl ?? undefined, format === 'tar.gz' ? undefined : password || undefined, format);
     setBusy(false);
     onClose();
   };
 
   return (
     <Modal title={`Compress ${paths.length} item${paths.length !== 1 ? 's' : ''}`} onClose={onClose}>
+      <ModeTabs
+        modes={[['zip', 'ZIP — opens anywhere'], ['7z', '7z — smallest'], ['tar.gz', 'tar.gz — Unix']] as const}
+        value={format}
+        onChange={setFormat}
+      />
       <div className="tool-fields">
         <select className="profile-terminal" value={level} onChange={e => setLevel(e.target.value)}>
           <option value="fast">Fast — bigger file</option>
           <option value="balanced">Balanced</option>
           <option value="max">Maximum — slowest</option>
         </select>
-        <input
-          className="modal-input" type="password" placeholder="Password (optional — AES-256)"
-          value={password} onChange={e => setPassword(e.target.value)} spellCheck={false}
-        />
+        {format !== 'tar.gz' && (
+          <input
+            className="modal-input" type="password" placeholder="Password (optional — AES-256)"
+            value={password} onChange={e => setPassword(e.target.value)} spellCheck={false}
+          />
+        )}
       </div>
       {srcTotal > 0 && (
         <div className="modal-text">
@@ -1240,7 +1251,7 @@ function CompressModal({ paths, onClose }: { paths: string[]; onClose: () => voi
       <div className="modal-actions">
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary" disabled={busy} onClick={() => void run()}>
-          {busy ? 'Compressing…' : 'Create .zip'}
+          {busy ? 'Compressing…' : `Create .${format}`}
         </button>
       </div>
     </Modal>
@@ -1382,6 +1393,7 @@ export function DuplicatesModal() {
 export function ToolModals() {
   const toolModal = useAppStore(s => s.toolModal);
   const closeToolModal = useAppStore(s => s.closeToolModal);
+  useCopyPathShortcut();
   if (!toolModal) return null;
   switch (toolModal.kind) {
     case 'rename': return <BatchRenameModal paths={toolModal.paths} onClose={closeToolModal} />;
@@ -1415,5 +1427,17 @@ export function ToolModals() {
     case 'pdfCrop': return <PdfCropModal path={toolModal.path} onClose={closeToolModal} />;
     case 'pdfForm': return <PdfFormModal path={toolModal.path} onClose={closeToolModal} />;
     case 'join': return <JoinModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'dataPreview': return <DataPreviewModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'validate': return <ValidateModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'textStats': return <TextStatsModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'textEncoding': return <TextEncodingModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'replace': return <ReplaceModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'spaceUsage': return <SpaceUsageModal dir={toolModal.dir} onClose={closeToolModal} />;
+    case 'largeOld': return <LargeOldModal dir={toolModal.dir} onClose={closeToolModal} />;
+    case 'organize': return <OrganizeModal dir={toolModal.dir} initial={toolModal.mode} onClose={closeToolModal} />;
+    case 'compareFolders': return <CompareFoldersModal left={toolModal.left} right={toolModal.right} onClose={closeToolModal} />;
+    case 'splitFile': return <SplitFileModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'fileDates': return <FileDatesModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'encryptDmg': return <EncryptDmgModal paths={toolModal.paths} onClose={closeToolModal} />;
   }
 }

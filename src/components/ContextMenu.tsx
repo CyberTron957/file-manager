@@ -6,7 +6,8 @@ import { isArchiveName, archiveSplit } from '../utils';
 import { annotateMenu, useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import type { GroupBy, SortCol } from '../types';
 import { AppIcon, appLabels, useAppsFor } from './OpenWith';
-import { ToolsMenuItems } from './ToolsMenu';
+import { FolderToolsItems, ToolsMenuItems } from './ToolsMenu';
+import { TagRow } from './tools/FileTools';
 
 // Glyphs shared by several rows (Material-style 24×24 paths, like the rest).
 const TERMINAL_ICON = 'M20 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V6a2 2 0 00-2-2zm0 14H4V8h16v10zm-2-1h-6v-2h6v2zM7.5 17l-1.41-1.41L8.67 13l-2.59-2.59L7.5 9l4 4-4 4z';
@@ -373,7 +374,7 @@ export function ContextMenu() {
           )}
 
           {/* ── Local tools — the operations people leave the app for ── */}
-          {!insideArchive && files.length > 0 && (
+          {!insideArchive && selEntries.length > 0 && (
             <>
               <div className="ctx-separator" />
               <Submenu label="Tools" icon={<Icon d={TOOLS_ICON} />}>
@@ -419,6 +420,13 @@ export function ContextMenu() {
               </span>
               Secure Delete…
             </div>
+          )}
+
+          {!insideArchive && selPaths.length > 0 && (
+            <>
+              <div className="ctx-separator" />
+              <TagRow paths={selPaths} close={close} />
+            </>
           )}
 
           <div className="ctx-separator" />
@@ -562,6 +570,19 @@ export function ContextMenu() {
               </span>
               Search Contents…
             </div>
+          )}
+
+          {!insideArchive && (
+            <Submenu label="Folder Tools" icon={<Icon d={TOOLS_ICON} />}>
+              <FolderToolsItems dir={currentPath} close={close} />
+              <div className="ctx-separator" />
+              <div className="ctx-item" role="menuitem" onClick={action(() => openToolModal({ kind: 'qrNew', dir: currentPath }))}>
+                <span className="ctx-item-icon">
+                  <Icon d="M3 11h8V3H3v8zm2-6h4v4H5V5zM3 21h8v-8H3v8zm2-6h4v4H5v-4zM13 3v8h8V3h-8zm6 6h-4V5h4v4zm-6 4h2v2h-2zm2 2h2v2h-2zm-2 2h2v2h-2zm4 0h2v2h-2zm2-2h2v2h-2zm0-4h2v2h-2zm-4 0h2v2h-2zm4 6h2v2h-2z" />
+                </span>
+                New QR Code…
+              </div>
+            </Submenu>
           )}
 
           <div className="ctx-separator" />

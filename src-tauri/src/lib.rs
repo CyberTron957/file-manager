@@ -129,6 +129,7 @@ pub fn run() {
             fstools::encrypt_to_dmg,
             fstools::remove_quarantine,
             fstools::is_quarantined,
+            fstools::choose_folder,
             datatools::data_convert,
             datatools::data_preview,
             datatools::data_format,

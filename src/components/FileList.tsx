@@ -6,6 +6,7 @@ import { useAppStore } from '../store';
 import { formatSize, formatDate, sortEntries, getFileType, groupEntries, entryDate, dateFieldFor, gitBadge, iconCellGeometry, middleEllipsis, iconLabelBudget } from '../utils';
 import type { FileTypeClass } from '../utils';
 import { FileIcon } from './FileIcon';
+import { TagDots } from './tools/FileTools';
 import { thumbable, useThumb } from '../thumbs';
 
 // ── Lazy thumbnails (icon view) ───────────────────────────
@@ -274,6 +275,7 @@ const DetailsRow = memo(function DetailsRow({ entry, isDropTarget, h }: CellProp
           <span className={`file-name-text${st.gitXy ? ' ' + (gitBadge(st.gitXy)?.cls ?? '') : ''}`}>{entry.name}</span>
         )}
         {entry.is_symlink && <span className="file-symlink-badge">→</span>}
+        <TagDots tags={entry.tags} />
         <GitMark entry={entry} gitXy={st.gitXy} gitDirty={st.gitDirty} />
       </div>
       <div className="file-meta-cell">{sizeText(entry, st.dirSize)}</div>
@@ -301,6 +303,7 @@ const ListRow = memo(function ListRow({ entry, isDropTarget, h }: CellProps) {
       ) : (
         <span className="list-item-name">{entry.name}</span>
       )}
+      <TagDots tags={entry.tags} />
       <GitMark entry={entry} gitXy={st.gitXy} gitDirty={st.gitDirty} />
     </div>
   );
@@ -360,7 +363,7 @@ const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
       {st.renaming ? (
         <RenameInput entry={entry} onCommit={n => h.onRenameCommit(entry, n)} onCancel={h.onRenameCancel} />
       ) : (
-        <div className="icon-item-label">{breakable(middleEllipsis(entry.name, iconLabelBudget(iconCellGeometry(iconSize).minW)))}</div>
+        <div className="icon-item-label">{breakable(middleEllipsis(entry.name, iconLabelBudget(iconCellGeometry(iconSize).minW)))}<TagDots tags={entry.tags} /></div>
       )}
       <GitMark entry={entry} gitXy={st.gitXy} gitDirty={st.gitDirty} />
     </div>

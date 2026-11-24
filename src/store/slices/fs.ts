@@ -75,8 +75,12 @@ export interface FsSlice {
   createFile: (name: string) => Promise<void>;
   renameItem: (from: string, newName: string) => Promise<void>;
   trashSelected: () => Promise<void>;
-  /** Compresses the selection (or `paths`) into a .zip in `destDir`. */
-  compressItems: (paths: string[], destDir: string, level?: number, password?: string) => Promise<void>;
+  /** Trash specific paths (undoable); resolves to how many went. */
+  trashPaths: (paths: string[]) => Promise<number>;
+  /** Go to the item's folder and select it. */
+  revealPath: (path: string) => Promise<void>;
+  /** Compresses the selection (or `paths`) into an archive in `destDir` — zip by default, or "7z" / "tar.gz". */
+  compressItems: (paths: string[], destDir: string, level?: number, password?: string, format?: string) => Promise<void>;
   /** Extracts an archive into a sibling folder. */
   extractArchive: (path: string) => Promise<void>;
 }
@@ -375,11 +379,35 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     }
   },
 
-  compressItems: async (paths, destDir, level, password) => {
+  trashPaths: async (paths) => {
+    const { refresh, addToast } = get();
+    if (!paths.length) return 0;
+    try {
+      const trashed: [string, string][] = await invoke('trash_items', { paths });
+      if (trashed.length) fire('journal_record', { op: { kind: 'trash', items: trashed } });
+      void get().refreshJournal();
+      const gone = new Set(trashed.map(([p]) => p));
+      set(s => ({ selected: new Set([...s.selected].filter(p => !gone.has(p))) }));
+      await refresh();
+      addToast(`Moved ${trashed.length} item${trashed.length !== 1 ? 's' : ''} to Trash`, 'success');
+      return trashed.length;
+    } catch (e) {
+      addToast(`Delete failed: ${String(e)}`, 'error');
+      return 0;
+    }
+  },
+
+  revealPath: async (path) => {
+    const parent = path.slice(0, path.lastIndexOf('/')) || '/';
+    if (get().currentPath !== parent && !(await get().navigate(parent))) return;
+    set({ selected: new Set([path]), cursorPath: path, anchorPath: path });
+  },
+
+  compressItems: async (paths, destDir, level, password, format) => {
     const { refresh, addToast } = get();
     if (!paths.length) return;
     try {
-      const out: string = await invoke('compress_items', { paths, destDir, level: level ?? null, password: password ?? null });
+      const out: string = await invoke('compress_items', { paths, destDir, level: level ?? null, password: password ?? null, format: format ?? null });
       fire('journal_record', { op: { kind: 'create', items: [[out, false]] } });
       void get().refreshJournal();
       await refresh();

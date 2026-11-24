@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import type { FileEntry } from '../types';
+import { DATA_EXTS, MD_EXTS, STRUCTURED_EXTS, TEXT_EXTS, VALIDATE_EXTS, WORDCOUNT_EXTS, convertTargets, exportMarkdown } from './tools/DataTools';
+import { copyPaths } from './tools/FileTools';
 
 /**
  * The Tools submenu of the item context menu: the jobs people otherwise
@@ -40,7 +42,22 @@ const I = {
   lock: 'M18 8h-1V6A5 5 0 007 6v2H6a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V10a2 2 0 00-2-2zM9 6a3 3 0 016 0v2H9V6zm3 11a2 2 0 110-4 2 2 0 010 4z',
   gray: 'M12 2a10 10 0 100 20 10 10 0 000-20zm1 17.93V4.07A8 8 0 0113 19.93z',
   flatten: 'M4 18h16v2H4zm0-5h16v2H4zm0-5h16v2H4zm0-5h16v2H4z',
+  table: 'M3 3h18v18H3V3zm2 2v4h6V5H5zm8 0v4h6V5h-6zm-8 6v4h6v-4H5zm8 0v4h6v-4h-6zm-8 6v2h6v-2H5zm8 0v2h6v-2h-6z',
+  check: 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
+  replace: 'M11 6c1.38 0 2.63.56 3.54 1.46L12 10h6V4l-2.05 2.05A6.98 6.98 0 0011 4c-3.53 0-6.43 2.61-6.92 6H6.1A5 5 0 0111 6zm5.64 9.14A6.96 6.96 0 0017.92 12H15.9A5 5 0 0111 16c-1.38 0-2.63-.56-3.54-1.46L10 12H4v6l2.05-2.05A6.98 6.98 0 0011 18c1.55 0 2.98-.51 4.14-1.36L20 21.5l1.5-1.5-4.86-4.86z',
+  pie: 'M11 2v20c-5.07-.5-9-4.79-9-10s3.93-9.5 9-10zm2.03 0v8.99H22c-.47-4.74-4.24-8.52-8.97-8.99zm0 11.01V22c4.74-.47 8.5-4.25 8.97-8.99h-8.97z',
+  sort: 'M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z',
+  link: 'M3.9 12A3.1 3.1 0 017 8.9h4V7H7a5 5 0 000 10h4v-1.9H7A3.1 3.1 0 013.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 010 6.2h-4V17h4a5 5 0 000-10z',
+  clock: 'M12 2a10 10 0 100 20 10 10 0 000-20zm0 18a8 8 0 110-16 8 8 0 010 16zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67V7z',
+  scissors: 'M9.64 7.64A3.99 3.99 0 006 2a4 4 0 100 8c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36A3.99 3.99 0 006 14a4 4 0 100 8 4 4 0 003.64-5.64L12 14l7 7h3v-1L9.64 7.64zM6 8a2 2 0 110-4 2 2 0 010 4zm0 12a2 2 0 110-4 2 2 0 010 4zm6-7.5a.5.5 0 110-1 .5.5 0 010 1zM19 3l-6 6 2 2 7-7V3h-3z',
+  list: 'M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z',
+  copy: 'M16 1H4a2 2 0 00-2 2v14h2V3h12V1zm3 4H8a2 2 0 00-2 2v14a2 2 0 002 2h11a2 2 0 002-2V7a2 2 0 00-2-2zm0 16H8V7h11v14z',
+  unlock: 'M12 17a2 2 0 100-4 2 2 0 000 4zm6-9h-1V6A5 5 0 007.1 5h1.98A3 3 0 0115 6v2H6a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V10a2 2 0 00-2-2zm0 12H6V10h12v10z',
+  big: 'M3 5v14h18V5H3zm16 12H5V7h14v10zM7 9h4v2H7V9zm0 4h10v2H7v-2z',
 };
+
+/** Files whose quarantine flag makes macOS call them "damaged". */
+const QUARANTINE_EXTS = new Set(['app', 'dmg', 'pkg', 'mpkg', 'command', 'sh', 'tool']);
 
 function Icon({ d }: { d: string }) {
   return (
@@ -83,6 +100,9 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
   const convertible = files.filter(e => DOC_EXTS.has(e.ext) || IMG_EXTS.has(e.ext));
   const one = files.length === 1 ? files[0] : null;
   const paths = files.map(e => e.path);
+  const dirs = selEntries.filter(e => e.is_dir);
+  // One item of any kind (file, folder or app bundle).
+  const single = selEntries.length === 1 ? selEntries[0] : null;
 
   const readQr = async (path: string) => {
     try {
@@ -187,8 +207,75 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
         <Item icon={I.compare} onClick={act(() => openToolModal({ kind: 'compare', paths: [files[0].path, files[1].path] }))}>Compare Documents…</Item>
       )}
 
+      {/* ── Data ── */}
+      {files.length > 0 && files.length === selEntries.length && files.every(e => DATA_EXTS.has(e.ext)) && (() => {
+        const targets = convertTargets('').filter(([k]) => files.every(e => convertTargets(e.ext).some(([t]) => t === k)));
+        return (
+          <>
+            <Label>Data</Label>
+            {one && <Item icon={I.table} onClick={act(() => openToolModal({ kind: 'dataPreview', path: one.path }))}>Preview Table…</Item>}
+            {targets.map(([k, label]) => (
+              <Item key={k} icon={I.doc} onClick={act(() => void toolRun('data_convert', { paths, to: k }, `Converted to ${k.toUpperCase()}`, {
+                done: o => (o.length === 1 ? `Saved "${o[0].split('/').pop()}"` : `Saved ${o.length} files`),
+              }))}>Convert to {label}</Item>
+            ))}
+          </>
+        );
+      })()}
+      {one && VALIDATE_EXTS.has(one.ext) && (
+        <>
+          {!DATA_EXTS.has(one.ext) && <Label>Data</Label>}
+          <Item icon={I.check} onClick={act(() => openToolModal({ kind: 'validate', path: one.path }))}>Validate…</Item>
+          {STRUCTURED_EXTS.has(one.ext) && (
+            <>
+              <Item icon={I.code} onClick={act(() => void toolRun('data_format', { path: one.path, mode: 'pretty' }, 'Formatted'))}>Format (Pretty Print)</Item>
+              <Item icon={I.code} onClick={act(() => void toolRun('data_format', { path: one.path, mode: 'minify' }, 'Minified'))}>Minify</Item>
+            </>
+          )}
+        </>
+      )}
+
+      {/* ── Text ── */}
+      {one && MD_EXTS.has(one.ext) && (
+        <>
+          <Label>Markdown</Label>
+          <Item icon={I.doc} onClick={act(() => void exportMarkdown(one.path, 'pdf'))}>Export as PDF</Item>
+          <Item icon={I.doc} onClick={act(() => void exportMarkdown(one.path, 'docx'))}>Export as Word (.docx)</Item>
+          <Item icon={I.code} onClick={act(() => void exportMarkdown(one.path, 'html'))}>Export as Web Page (.html)</Item>
+        </>
+      )}
+      {files.length > 0 && files.length === selEntries.length && files.every(e => WORDCOUNT_EXTS.has(e.ext)) && (
+        <>
+          <Label>Text</Label>
+          <Item icon={I.number} onClick={act(() => openToolModal({ kind: 'textStats', paths }))}>Word Count…</Item>
+          {files.every(e => TEXT_EXTS.has(e.ext)) && (
+            <>
+              <Item icon={I.replace} onClick={act(() => openToolModal({ kind: 'replace', paths }))}>Find &amp; Replace…</Item>
+              <Item icon={I.text} onClick={act(() => openToolModal({ kind: 'textEncoding', paths }))}>Encoding &amp; Line Endings…</Item>
+            </>
+          )}
+        </>
+      )}
+
+      {/* ── Folders ── */}
+      {dirs.length > 0 && dirs.length === selEntries.length && (
+        <>
+          <Label>Folder</Label>
+          {dirs.length === 1 && <FolderToolsItems dir={dirs[0].path} close={close} />}
+          {dirs.length === 2 && (
+            <Item icon={I.compare} onClick={act(() => openToolModal({ kind: 'compareFolders', left: dirs[0].path, right: dirs[1].path }))}>Compare Folders…</Item>
+          )}
+          {dirs.length > 1 && (
+            <Item icon={I.replace} onClick={act(() => openToolModal({ kind: 'replace', paths: dirs.map(d => d.path) }))}>Find &amp; Replace in Files…</Item>
+          )}
+        </>
+      )}
+
       {/* ── Any file ── */}
-      {(selEntries.length > 1 || (singleSelected && !targetIsDir) || one) && <Sep />}
+      <Sep />
+      <Item icon={I.copy} onClick={act(() => void copyPaths(selPaths))}>
+        Copy Path{selPaths.length > 1 ? 's' : ''}<span className="ctx-shortcut">⌥⌘C</span>
+      </Item>
       {selEntries.length > 1 && (
         <Item icon={I.rename} onClick={act(() => openToolModal({ kind: 'rename', paths: selPaths }))}>Batch Rename {selEntries.length} Items…</Item>
       )}
@@ -201,6 +288,55 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
           <Item icon={I.shield} onClick={act(() => void sanitizeFile(one.path))}>Sanitized Copy</Item>
         </>
       )}
+      {single && (
+        <>
+          <Item icon={I.link} onClick={act(() => void toolRun('make_link', { path: single.path, kind: 'alias' }, 'Made alias of'))}>Make Alias</Item>
+          <Item icon={I.link} onClick={act(() => void toolRun('make_link', { path: single.path, kind: 'symlink' }, 'Made symbolic link to'))}>Make Symbolic Link</Item>
+        </>
+      )}
+      <Item icon={I.clock} onClick={act(() => openToolModal({ kind: 'fileDates', paths: selPaths }))}>Change Dates…</Item>
+      <Item icon={I.lock} onClick={act(() => openToolModal({ kind: 'encryptDmg', paths: selPaths }))}>Encrypt to Disk Image…</Item>
+      {one && one.size > 10 * 1024 * 1024 && (
+        <Item icon={I.scissors} onClick={act(() => openToolModal({ kind: 'splitFile', path: one.path }))}>Split into Parts…</Item>
+      )}
+      {one && /^\d{3}$/.test(one.ext) && (
+        <Item icon={I.stitch} onClick={act(() => void toolRun('join_parts', { path: one.path }, 'Joined parts of'))}>Join Parts</Item>
+      )}
+      {selEntries.some(e => QUARANTINE_EXTS.has(e.ext)) && (
+        <Item icon={I.unlock} onClick={act(() => void removeQuarantine(selPaths))}>Fix “App Is Damaged”</Item>
+      )}
     </>
   );
+}
+
+/**
+ * Tools for one folder — shared by a folder's Tools submenu and the
+ * background menu's Folder Tools.
+ */
+export function FolderToolsItems({ dir, close }: { dir: string; close: () => void }) {
+  const { openToolModal, toolRun } = useAppStore();
+  const act = (fn: () => void) => () => { fn(); close(); };
+  const list = (format: 'txt' | 'csv') => act(() => void toolRun('export_file_list', { path: dir, recursive: true, format }, 'Saved file list of'));
+  return (
+    <>
+      <Item icon={I.pie} onClick={act(() => openToolModal({ kind: 'spaceUsage', dir }))}>Space Usage…</Item>
+      <Item icon={I.big} onClick={act(() => openToolModal({ kind: 'largeOld', dir }))}>Large &amp; Old Files…</Item>
+      <Item icon={I.sort} onClick={act(() => openToolModal({ kind: 'organize', dir }))}>Sort into Folders…</Item>
+      <Item icon={I.flatten} onClick={act(() => openToolModal({ kind: 'organize', dir, mode: 'flatten' }))}>Flatten Subfolders…</Item>
+      <Item icon={I.compare} onClick={act(() => openToolModal({ kind: 'compareFolders', left: dir }))}>Compare with…</Item>
+      <Item icon={I.replace} onClick={act(() => openToolModal({ kind: 'replace', paths: [dir] }))}>Find &amp; Replace in Files…</Item>
+      <Item icon={I.list} onClick={list('txt')}>Save File List (.txt)</Item>
+      <Item icon={I.list} onClick={list('csv')}>Save File List with Details (.csv)</Item>
+    </>
+  );
+}
+
+async function removeQuarantine(paths: string[]) {
+  const { addToast } = useAppStore.getState();
+  try {
+    const n = await invoke<number>('remove_quarantine', { paths });
+    addToast(n > 0 ? `Cleared the download warning on ${n} item${n !== 1 ? 's' : ''} — try opening it again` : 'Nothing was quarantined', n > 0 ? 'success' : 'info');
+  } catch (e) {
+    addToast(`Couldn't fix: ${String(e)}`, 'error');
+  }
 }
