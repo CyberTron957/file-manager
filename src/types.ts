@@ -343,4 +343,5 @@ export type ToolModal =
   | { kind: 'pdfSign'; path: string }
   | { kind: 'pdfImages'; path: string }
   | { kind: 'pdfCrop'; path: string }
-  | { kind: 'pdfForm'; path: string };
+  | { kind: 'pdfForm'; path: string }
+  | { kind: 'join'; paths: string[] };

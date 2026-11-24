@@ -169,6 +169,13 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
         </>
       )}
 
+      {files.length > 1 && files.every(e => MEDIA_EXTS.has(e.ext)) && (
+        <>
+          <Label>Video &amp; audio</Label>
+          <Item icon={I.media} onClick={act(() => openToolModal({ kind: 'join', paths }))}>Join {files.length} Files…</Item>
+        </>
+      )}
+
       {/* ── Documents ── */}
       {convertible.length > 0 && convertible.length === files.length && !allPdfs && !allImages && (
         <>

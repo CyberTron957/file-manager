@@ -27,7 +27,8 @@ mod imp {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    type Transcript = Result<String, String>;
+    /// Text plus timed word segments (text, start s, duration s).
+    pub type Transcript = Result<(String, Vec<(String, f64, f64)>), String>;
 
     /// Ask for speech-recognition permission if needed. Blocks on a channel.
     fn ensure_authorized() -> Result<(), String> {
@@ -54,7 +55,7 @@ mod imp {
 
     /// Transcribe `path`. Prefers on-device recognition when the recognizer
     /// supports it (privacy + no network), falling back to server-side.
-    pub fn transcribe(path: &Path) -> Result<String, String> {
+    pub fn transcribe(path: &Path) -> Transcript {
         ensure_authorized()?;
         autoreleasepool(|_| unsafe {
             let recognizer = SFSpeechRecognizer::new();
@@ -82,8 +83,14 @@ mod imp {
                 move |result: *mut SFSpeechRecognitionResult, err: *mut NSError| {
                     if let Some(r) = result.as_ref() {
                         if r.isFinal() {
-                            let text = r.bestTranscription().formattedString().to_string();
-                            let _ = tx.send(Ok(text));
+                            let best = r.bestTranscription();
+                            let text = best.formattedString().to_string();
+                            let segs = best
+                                .segments()
+                                .iter()
+                                .map(|g| (g.substring().to_string(), g.timestamp(), g.duration()))
+                                .collect();
+                            let _ = tx.send(Ok((text, segs)));
                         }
                     }
                     if let Some(e) = err.as_ref() {
@@ -122,29 +129,88 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use std::path::Path;
-    pub fn transcribe(_: &Path) -> Result<String, String> {
+    pub fn transcribe(_: &Path) -> Result<(String, Vec<(String, f64, f64)>), String> {
         Err("transcription is macOS-only".into())
     }
 }
 
 /// Transcribe an audio/video file → text. Writes `<stem> transcript.txt`
 /// next to the source when `save` is true; returns the text either way.
+fn srt_time(t: f64) -> String {
+    let ms = (t.max(0.0) * 1000.0).round() as u64;
+    format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
+}
+
+/// Group timed words into subtitle cues: at most ~7 words / 42 chars /
+/// 4 s each, breaking early on a pause.
+pub(crate) fn to_srt(segs: &[(String, f64, f64)]) -> String {
+    let mut cues: Vec<(f64, f64, String)> = Vec::new();
+    for (word, start, dur) in segs {
+        let end = start + dur;
+        let new_cue = match cues.last() {
+            None => true,
+            Some((s0, e0, text)) => {
+                text.len() + word.len() > 42 || end - s0 > 4.0 || start - e0 > 0.8 || text.split(' ').count() >= 7
+            }
+        };
+        if new_cue {
+            cues.push((*start, end, word.clone()));
+        } else if let Some(c) = cues.last_mut() {
+            c.1 = end;
+            c.2.push(' ');
+            c.2.push_str(word);
+        }
+    }
+    cues.iter()
+        .enumerate()
+        .map(|(i, (a, b, t))| format!("{}\n{} --> {}\n{}\n", i + 1, srt_time(*a), srt_time(b.max(a + 0.5)), t))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Transcribe; `save` writes "<stem> transcript.txt", `format: "srt"`
+/// writes "<stem>.srt" subtitles instead.
 #[command]
-pub async fn transcribe_file(path: String, save: bool) -> Result<String, String> {
+pub async fn transcribe_file(path: String, save: bool, format: Option<String>) -> Result<String, String> {
     let p = PathBuf::from(&path);
     if !p.is_file() {
         return Err("not a file".into());
     }
     blocking(move || {
-        let text = imp::transcribe(&p)?;
+        let (text, segs) = imp::transcribe(&p)?;
+        let dir = p.parent().unwrap_or(&p).to_path_buf();
+        if format.as_deref() == Some("srt") {
+            if segs.is_empty() {
+                return Err("no speech found".into());
+            }
+            let dest = unique_dest(&dir, &format!("{}.srt", stem_of(&p)));
+            std::fs::write(&dest, to_srt(&segs)).map_err(|e| e.to_string())?;
+            return Ok(dest.to_string_lossy().to_string());
+        }
         if save && !text.trim().is_empty() {
-            let dest = unique_dest(
-                p.parent().unwrap_or(&p),
-                &format!("{} transcript.txt", stem_of(&p)),
-            );
+            let dest = unique_dest(&dir, &format!("{} transcript.txt", stem_of(&p)));
             std::fs::write(&dest, &text).map_err(|e| e.to_string())?;
         }
         Ok(text)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn srt_cues() {
+        let segs: Vec<(String, f64, f64)> = ["hello", "there", "how", "are", "you"]
+            .iter()
+            .enumerate()
+            .map(|(i, w)| (w.to_string(), i as f64 * 0.4, 0.3))
+            .collect();
+        let mut more = segs.clone();
+        more.push(("again".into(), 5.0, 0.4));
+        let s = to_srt(&more);
+        assert!(s.starts_with("1\n00:00:00,000 --> 00:00:01,900\nhello there how are you\n"), "{s}");
+        assert!(s.contains("2\n00:00:05,000 --> 00:00:05,500\nagain"), "{s}");
+        assert_eq!(srt_time(3725.5), "01:02:05,500");
+    }
 }

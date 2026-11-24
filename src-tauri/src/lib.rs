@@ -183,6 +183,12 @@ pub fn run() {
             media::media_extract_audio,
             media::video_to_gif,
             media::video_extract_frames,
+            media::media_transform,
+            media::media_compress_to_size,
+            media::media_join,
+            media::media_burn_subtitles,
+            media::media_ringtone,
+            media::media_waveform,
             // Metadata & sharing
             meta::file_metadata,
             meta::sanitize_file,

@@ -167,3 +167,8 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 .form-field.readonly { opacity: 0.55; }
 .form-field-name { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .form-field input[type="checkbox"], .form-field input[type="radio"] { justify-self: start; accent-color: var(--accent); }
+
+/* ── Media ─────────────────────────────────────────────── */
+.waveform { width: 100%; height: 64px; border-radius: 6px; background: var(--bg-base); cursor: ew-resize; touch-action: none; }
+.waveform-empty { height: 64px; display: flex; align-items: center; }
+.join-order { width: auto; }

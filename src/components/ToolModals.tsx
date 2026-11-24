@@ -5,6 +5,7 @@ import { formatSize } from '../utils';
 import { Modal } from './tools/Modal';
 import { ImageEditor } from './tools/ImageEditor';
 import { ImageToolsModal, QrNewModal, QrReadModal, StitchModal } from './tools/ImageTools';
+import { EditPanel, JoinModal, RingtonePanel, SizePanel, SoundPanel, SubsPanel, Waveform } from './tools/MediaExtras';
 import { PdfCropModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
 import type { ArchiveAnalysis, DocDiff, HashEntry, MediaInfo, MetaGroup, RenamePreviewItem, RenameRule } from '../types';
 
@@ -564,6 +565,15 @@ function TranscribeModal({ path, onClose }: { path: string; onClose: () => void 
     }
   };
 
+  const toolRun = useAppStore(st => st.toolRun);
+  const [srtBusy, setSrtBusy] = useState(false);
+  const saveSrt = async () => {
+    setSrtBusy(true);
+    const out = await toolRun('transcribe_file', { path, save: false, format: 'srt' }, 'Saved subtitles for');
+    setSrtBusy(false);
+    if (out) onClose();
+  };
+
   return (
     <Modal title={`Transcribe — ${basename(path)}`} onClose={onClose} wide>
       {busy && <div className="modal-text">Transcribing on-device… (first run may need Speech permission)</div>}
@@ -579,6 +589,7 @@ function TranscribeModal({ path, onClose }: { path: string; onClose: () => void 
               onClick={() => { void navigator.clipboard.writeText(text); addToast('Copied', 'success'); }}>
               Copy
             </button>
+            <button className="btn btn-ghost" disabled={srtBusy} onClick={() => void saveSrt()}>{srtBusy ? 'Timing…' : 'Save Subtitles (.srt)'}</button>
             <button className="btn btn-primary" onClick={() => void saveTxt()}>Save .txt</button>
           </>
         )}
@@ -589,7 +600,7 @@ function TranscribeModal({ path, onClose }: { path: string; onClose: () => void 
 
 // ── Media tools (ffmpeg) ────────────────────────────────────
 
-type MediaTab = 'info' | 'convert' | 'compress' | 'trim' | 'audio' | 'gif' | 'frame';
+type MediaTab = 'info' | 'convert' | 'compress' | 'size' | 'trim' | 'edit' | 'sound' | 'audio' | 'gif' | 'frame' | 'subs' | 'ringtone';
 
 function fmtSecs(s: number): string {
   const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const sec = Math.floor(s % 60);
@@ -626,10 +637,12 @@ function MediaModal({ path, onClose }: { path: string; onClose: () => void }) {
     if (ok) onClose();
   };
 
-  const TABS: [MediaTab, string][] = [
-    ['info', 'Info'], ['convert', 'Convert'], ['compress', 'Compress'],
-    ['trim', 'Trim'], ['audio', 'Audio'], ['gif', 'GIF'], ['frame', 'Frames'],
-  ];
+  const isVideo = !!info && info.width > 0;
+  const TABS: [MediaTab, string][] = ([
+    ['info', 'Info'], ['convert', 'Convert'], ['compress', 'Compress'], ['size', 'Fit size'],
+    ['trim', 'Trim'], ['edit', 'Edit'], ['sound', 'Sound'], ['audio', 'Extract audio'],
+    ['gif', 'GIF'], ['frame', 'Frames'], ['subs', 'Subtitles'], ['ringtone', 'Ringtone'],
+  ] as [MediaTab, string][]).filter(([k]) => isVideo || !['convert', 'compress', 'gif', 'frame', 'subs', 'audio'].includes(k));
 
   return (
     <Modal title={`Media — ${basename(path)}`} onClose={onClose} wide>
@@ -649,12 +662,23 @@ function MediaModal({ path, onClose }: { path: string; onClose: () => void }) {
               <span>{formatSize(info.size, false)}</span>
             </div>
           )}
-          <div className="tool-modes">
+          <div className="tool-modes tool-modes-grid" style={{ gridTemplateColumns: 'repeat(6, 1fr)' }}>
             {TABS.map(([k, label]) => (
               <button key={k} className={`btn btn-ghost tool-mode${tab === k ? ' active' : ''}`}
                 onClick={() => setTab(k)}>{label}</button>
             ))}
           </div>
+
+          {tab === 'size' && <SizePanel path={path} info={info} onDone={onClose} />}
+          {tab === 'edit' && <EditPanel path={path} info={info} onDone={onClose} />}
+          {tab === 'sound' && <SoundPanel path={path} info={info} onDone={onClose} />}
+          {tab === 'subs' && <SubsPanel path={path} onDone={onClose} />}
+          {tab === 'ringtone' && <RingtonePanel path={path} info={info} onDone={onClose} />}
+          {tab === 'trim' && info && info.duration_secs > 0 && info.audio_codec && (
+            <Waveform path={path} duration={info.duration_secs}
+              start={Number(trimStart) || 0} end={Number(trimEnd) || info.duration_secs}
+              onChange={(a, b) => { setTrimStart(a.toFixed(1)); setTrimEnd(b.toFixed(1)); }} />
+          )}
 
           {tab === 'info' && info && (
             <div className="modal-text">
@@ -1390,5 +1414,6 @@ export function ToolModals() {
     case 'pdfImages': return <PdfImagesModal path={toolModal.path} onClose={closeToolModal} />;
     case 'pdfCrop': return <PdfCropModal path={toolModal.path} onClose={closeToolModal} />;
     case 'pdfForm': return <PdfFormModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'join': return <JoinModal paths={toolModal.paths} onClose={closeToolModal} />;
   }
 }
