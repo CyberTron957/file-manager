@@ -51,9 +51,9 @@ function describe(modal: HTMLElement) {
 /** Move focus into the dialog: its first field, else its primary button. */
 function enter(modal: HTMLElement) {
   if (modal.contains(document.activeElement)) return;
-  const field = modal.querySelector<HTMLElement>(
-    'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled])',
-  );
+  // A text field in the dialog's body, not a checkbox in its footer.
+  const fields = 'input:not([disabled]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea:not([disabled]), select:not([disabled])';
+  const field = modal.querySelector<HTMLElement>(`.tool-body :is(${fields})`) ?? modal.querySelector<HTMLElement>(fields);
   const primary = modal.querySelector<HTMLElement>('.btn-primary:not([disabled])');
   (field ?? primary ?? focusables(modal)[0] ?? modal).focus();
 }
@@ -109,6 +109,10 @@ export function useModalFocus() {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         // An open native <select> menu or an IME composition owns Escape.
         if (e.isComposing) return;
+        // A layer open inside the dialog (a page zoom) closes first, and a
+        // dialog that runs its own Escape (the image editor) decides itself:
+        // leave the key to their handlers instead of closing everything.
+        if (modal.querySelector('[data-esc-layer]') || modal.hasAttribute('data-own-escape')) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         // Dialogs close through their backdrop's click handler; one that

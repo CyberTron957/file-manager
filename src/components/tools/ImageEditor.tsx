@@ -416,7 +416,7 @@ export function ImageEditor({ path, onClose }: { path: string; onClose: () => vo
 
   return (
     <div className="modal-backdrop img-editor-backdrop">
-      <div ref={rootRef} className="modal img-editor" role="dialog" aria-modal="true" aria-label={`Edit ${basename(path)}`}
+      <div ref={rootRef} className="modal img-editor" data-own-escape="" role="dialog" aria-modal="true" aria-label={`Edit ${basename(path)}`}
         onKeyDown={e => e.stopPropagation()}>
         <div className="img-editor-bar">
           <div className="img-editor-group" role="toolbar" aria-label="Tools">

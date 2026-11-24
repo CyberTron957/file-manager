@@ -898,11 +898,14 @@ export function PdfFormModal({ path, onClose }: { path: string; onClose: () => v
   const editable = (fields ?? []).filter(f => f.kind !== 'signature');
   const pages = [...new Set(editable.map(f => f.page))].sort((a, b) => a - b);
   const filled = editable.filter(f => (f.kind === 'checkbox' || f.kind === 'radio' ? values[f.id] === 'true' : (values[f.id] ?? '').trim())).length;
+  // Typing can start right away in the first box.
+  const firstText = editable.find(f => !f.readOnly && (f.kind === 'text' || f.kind === 'choice'))?.id;
+  const noFields = !!fields && !editable.length;
   return (
     <Modal title="Fill In Form" subtitle={`${basename(path)}${fields ? ` · ${editable.length} field${editable.length === 1 ? '' : 's'}, ${filled} filled` : ''}`}
       onClose={onClose} size="lg"
-      note={<SavesNote name={outName(path, 'filled', 'pdf')} />}
-      footer={<Buttons onClose={onClose} busy={busy} disabled={!editable.length} label="Save Filled Copy"
+      note={noFields ? undefined : <SavesNote name={outName(path, 'filled', 'pdf')} />}
+      footer={noFields ? <button className="btn btn-primary" onClick={onClose}>OK</button> : <Buttons onClose={onClose} busy={busy} disabled={!editable.length} label="Save Filled Copy"
         extra={<label className="tool-check" style={{ marginRight: 'auto' }}><input type="checkbox" checked={flatten} onChange={e => setFlatten(e.target.checked)} /> Lock answers</label>}
         onRun={() => void run('pdf_form_fill', { path, values, flatten }, 'Filled in')} />}>
       {err && <div className="modal-text">{err}</div>}
@@ -916,10 +919,10 @@ export function PdfFormModal({ path, onClose }: { path: string; onClose: () => v
               <label key={f.id} className={`form-field${f.readOnly ? ' readonly' : ''}`}>
                 <span className="form-field-name" title={f.name}>{pretty(f.name)}{f.kind === 'radio' && f.value ? ` — ${f.value}` : ''}</span>
                 {f.kind === 'text' && (
-                  <input className="modal-input" disabled={f.readOnly} value={values[f.id] ?? ''} onChange={e => setValues({ ...values, [f.id]: e.target.value })} />
+                  <input className="modal-input" disabled={f.readOnly} autoFocus={f.id === firstText} value={values[f.id] ?? ''} onChange={e => setValues({ ...values, [f.id]: e.target.value })} />
                 )}
                 {f.kind === 'choice' && (
-                  <select className="profile-terminal" disabled={f.readOnly} value={values[f.id] ?? ''} onChange={e => setValues({ ...values, [f.id]: e.target.value })}>
+                  <select className="profile-terminal" disabled={f.readOnly} autoFocus={f.id === firstText} value={values[f.id] ?? ''} onChange={e => setValues({ ...values, [f.id]: e.target.value })}>
                     <option value="">Choose…</option>
                     {f.options.map(o => <option key={o} value={o}>{o}</option>)}
                   </select>
