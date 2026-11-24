@@ -5,12 +5,13 @@ import { formatSize } from '../utils';
 import { Modal, ModeTabs } from './tools/Modal';
 import { ImageEditor } from './tools/ImageEditor';
 import { ImageToolsModal, QrNewModal, QrReadModal, StitchModal } from './tools/ImageTools';
-import { EditPanel, JoinModal, RingtonePanel, SizePanel, SoundPanel, SubsPanel, Waveform } from './tools/MediaExtras';
+import { JoinModal } from './tools/MediaExtras';
 import { DataPreviewModal, ReplaceModal, TextEncodingModal, TextStatsModal, ValidateModal } from './tools/DataTools';
 import { CompareFoldersModal, EncryptDmgModal, FileDatesModal, LargeOldModal, OrganizeModal, SpaceUsageModal, SplitFileModal, useCopyPathShortcut } from './tools/FileTools';
 import { PdfEditor } from './tools/PdfEditor';
+import { MediaToolsModal } from './tools/MediaTools';
 import { PdfCompressModal, PdfCropModal, PdfExtractModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
-import type { ArchiveAnalysis, DocDiff, HashEntry, MediaInfo, MetaGroup, RenamePreviewItem, RenameRule } from '../types';
+import type { ArchiveAnalysis, DocDiff, HashEntry, MetaGroup, RenamePreviewItem, RenameRule } from '../types';
 
 const basename = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
 const dirname = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
@@ -398,194 +399,6 @@ function TranscribeModal({ path, onClose }: { path: string; onClose: () => void 
             <button className="btn btn-primary" onClick={() => void saveTxt()}>Save .txt</button>
           </>
         )}
-      </div>
-    </Modal>
-  );
-}
-
-// ── Media tools (ffmpeg) ────────────────────────────────────
-
-type MediaTab = 'info' | 'convert' | 'compress' | 'size' | 'trim' | 'edit' | 'sound' | 'audio' | 'gif' | 'frame' | 'subs' | 'ringtone';
-
-function fmtSecs(s: number): string {
-  const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const sec = Math.floor(s % 60);
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
-    : `${m}:${String(sec).padStart(2, '0')}`;
-}
-
-function MediaModal({ path, onClose }: { path: string; onClose: () => void }) {
-  const { mediaTools, ensureMediaTools, mediaConvert, mediaCompress, mediaTrim,
-    mediaExtractAudio, videoToGif, videoExtractFrames } = useAppStore();
-  const [tab, setTab] = useState<MediaTab>('info');
-  const [info, setInfo] = useState<MediaInfo | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const [format, setFormat] = useState('mp4');
-  const [crf, setCrf] = useState(28);
-  const [trimStart, setTrimStart] = useState('0');
-  const [trimEnd, setTrimEnd] = useState('');
-  const [audioFmt, setAudioFmt] = useState('mp3');
-  const [gifFps, setGifFps] = useState(12);
-  const [gifWidth, setGifWidth] = useState(480);
-  const [frameAt, setFrameAt] = useState('0');
-  const [frameEvery, setFrameEvery] = useState('');
-
-  useEffect(() => {
-    void ensureMediaTools();
-    invoke<MediaInfo>('media_probe', { path }).then(setInfo).catch(() => setInfo(null));
-  }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const go = async (fn: () => Promise<boolean>) => {
-    setBusy(true);
-    const ok = await fn();
-    setBusy(false);
-    if (ok) onClose();
-  };
-
-  const isVideo = !!info && info.width > 0;
-  const TABS: [MediaTab, string][] = ([
-    ['info', 'Info'], ['convert', 'Convert'], ['compress', 'Compress'], ['size', 'Fit size'],
-    ['trim', 'Trim'], ['edit', 'Edit'], ['sound', 'Sound'], ['audio', 'Extract audio'],
-    ['gif', 'GIF'], ['frame', 'Frames'], ['subs', 'Subtitles'], ['ringtone', 'Ringtone'],
-  ] as [MediaTab, string][]).filter(([k]) => isVideo || !['convert', 'compress', 'gif', 'frame', 'subs', 'audio'].includes(k));
-
-  return (
-    <Modal title={`Media — ${basename(path)}`} onClose={onClose} wide>
-      {mediaTools === false ? (
-        <div className="modal-text">
-          ffmpeg isn't installed. Run <code>brew install ffmpeg</code>, then reopen
-          this dialog.
-        </div>
-      ) : (
-        <>
-          {info && (
-            <div className="media-info">
-              {info.duration_secs > 0 && <span>{fmtSecs(info.duration_secs)}</span>}
-              {info.width > 0 && <span>{info.width}×{info.height}</span>}
-              {info.video_codec && <span>{info.video_codec}</span>}
-              {info.audio_codec && <span>+ {info.audio_codec}</span>}
-              <span>{formatSize(info.size, false)}</span>
-            </div>
-          )}
-          <div className="tool-modes tool-modes-grid" style={{ gridTemplateColumns: 'repeat(6, 1fr)' }}>
-            {TABS.map(([k, label]) => (
-              <button key={k} className={`btn btn-ghost tool-mode${tab === k ? ' active' : ''}`}
-                onClick={() => setTab(k)}>{label}</button>
-            ))}
-          </div>
-
-          {tab === 'size' && <SizePanel path={path} info={info} onDone={onClose} />}
-          {tab === 'edit' && <EditPanel path={path} info={info} onDone={onClose} />}
-          {tab === 'sound' && <SoundPanel path={path} info={info} onDone={onClose} />}
-          {tab === 'subs' && <SubsPanel path={path} onDone={onClose} />}
-          {tab === 'ringtone' && <RingtonePanel path={path} info={info} onDone={onClose} />}
-          {tab === 'trim' && info && info.duration_secs > 0 && info.audio_codec && (
-            <Waveform path={path} duration={info.duration_secs}
-              start={Number(trimStart) || 0} end={Number(trimEnd) || info.duration_secs}
-              onChange={(a, b) => { setTrimStart(a.toFixed(1)); setTrimEnd(b.toFixed(1)); }} />
-          )}
-
-          {tab === 'info' && info && (
-            <div className="modal-text">
-              Container: {info.format_name || '—'} · bitrate {info.bitrate ? `${Math.round(info.bitrate / 1000)} kbps` : '—'}
-            </div>
-          )}
-          {tab === 'info' && !info && <div className="modal-text">Probing…</div>}
-
-          {tab === 'convert' && (
-            <div className="tool-fields">
-              <select className="profile-terminal" value={format} onChange={e => setFormat(e.target.value)}>
-                <option value="mp4">MP4 (H.264)</option>
-                <option value="mp4-h265">MP4 (H.265/HEVC)</option>
-                <option value="webm">WebM (VP9)</option>
-                <option value="mkv">MKV</option>
-                <option value="mov">MOV</option>
-              </select>
-              <button className="btn btn-primary" disabled={busy}
-                onClick={() => void go(() => mediaConvert(path, format))}>
-                {busy ? 'Converting…' : 'Convert'}
-              </button>
-            </div>
-          )}
-
-          {tab === 'compress' && (
-            <div className="tool-fields">
-              <label className="tool-check">
-                CRF <input type="range" min={18} max={40} value={crf}
-                  onChange={e => setCrf(Number(e.target.value))} /> {crf}
-              </label>
-              <span className="tool-hint">higher = smaller file, lower quality</span>
-              <button className="btn btn-primary" disabled={busy}
-                onClick={() => void go(() => mediaCompress(path, crf))}>
-                {busy ? 'Compressing…' : 'Compress to MP4'}
-              </button>
-            </div>
-          )}
-
-          {tab === 'trim' && (
-            <div className="tool-fields">
-              <input className="modal-input tool-num" type="number" min={0} step={0.1}
-                placeholder="start s" value={trimStart} onChange={e => setTrimStart(e.target.value)} />
-              <span className="tool-hint">to</span>
-              <input className="modal-input tool-num" type="number" min={0} step={0.1}
-                placeholder={`end s${info ? ` (max ${Math.floor(info.duration_secs)})` : ''}`}
-                value={trimEnd} onChange={e => setTrimEnd(e.target.value)} />
-              <button className="btn btn-primary" disabled={busy || !trimEnd}
-                onClick={() => void go(() => mediaTrim(path, Number(trimStart) || 0, Number(trimEnd)))}>
-                {busy ? 'Trimming…' : 'Trim (fast copy)'}
-              </button>
-            </div>
-          )}
-
-          {tab === 'audio' && (
-            <div className="tool-fields">
-              <select className="profile-terminal" value={audioFmt} onChange={e => setAudioFmt(e.target.value)}>
-                {['mp3', 'm4a', 'wav', 'flac', 'ogg'].map(f => <option key={f} value={f}>{f.toUpperCase()}</option>)}
-              </select>
-              <button className="btn btn-primary" disabled={busy}
-                onClick={() => void go(() => mediaExtractAudio(path, audioFmt))}>
-                {busy ? 'Extracting…' : 'Extract audio'}
-              </button>
-            </div>
-          )}
-
-          {tab === 'gif' && (
-            <div className="tool-fields">
-              <label className="tool-check">
-                fps <input type="range" min={5} max={30} value={gifFps}
-                  onChange={e => setGifFps(Number(e.target.value))} /> {gifFps}
-              </label>
-              <select className="profile-terminal" value={gifWidth} onChange={e => setGifWidth(Number(e.target.value))}>
-                {[320, 480, 640, 960].map(w => <option key={w} value={w}>{w}px wide</option>)}
-              </select>
-              <button className="btn btn-primary" disabled={busy}
-                onClick={() => void go(() => videoToGif(path, gifFps, gifWidth))}>
-                {busy ? 'Rendering…' : 'Create GIF'}
-              </button>
-            </div>
-          )}
-
-          {tab === 'frame' && (
-            <div className="tool-fields">
-              <input className="modal-input tool-num" type="number" min={0} step={0.1}
-                placeholder="at second" value={frameAt} onChange={e => setFrameAt(e.target.value)} />
-              <span className="tool-hint">or every</span>
-              <input className="modal-input tool-num" type="number" min={0} step={1}
-                placeholder="N sec" value={frameEvery} onChange={e => setFrameEvery(e.target.value)} />
-              <button className="btn btn-primary" disabled={busy}
-                onClick={() => void go(() => videoExtractFrames(
-                  path, Number(frameAt) || 0, Number(frameEvery) || 0))}>
-                {busy ? 'Extracting…' : 'Extract'}
-              </button>
-            </div>
-          )}
-          <div className="modal-text" style={{ marginTop: 8, fontSize: 11, opacity: 0.7 }}>
-            Outputs are written next to the source; originals are untouched.
-          </div>
-        </>
-      )}
-      <div className="modal-actions">
-        <button className="btn btn-ghost" onClick={onClose}>Close</button>
       </div>
     </Modal>
   );
@@ -1213,7 +1026,7 @@ export function ToolModals() {
     case 'compare': return <CompareModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'toPdf': return <ToPdfModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'ocrText': return <OcrTextModal path={toolModal.path} text={toolModal.text} onClose={closeToolModal} />;
-    case 'media': return <MediaModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'media': return <MediaToolsModal path={toolModal.path} onClose={closeToolModal} />;
     case 'meta': return <MetaModal path={toolModal.path} onClose={closeToolModal} />;
     case 'ai': return <AiModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'workflow': return <WorkflowModal paths={toolModal.paths} onClose={closeToolModal} />;

@@ -455,3 +455,15 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 .stitch-order li { gap: 6px; }
 .it-thumb.stitch-thumb { width: 28px; height: 28px; border-radius: 5px; }
 .stitch-order { width: 240px; }
+
+/* ── Video & audio tools ── */
+.mt-player { position: relative; align-self: center; max-width: 100%; border-radius: 10px; overflow: hidden; background: #000; line-height: 0; }
+.mt-player video { display: block; max-width: 100%; max-height: 210px; transition: transform 0.2s ease; }
+.mt-crop {
+  position: absolute; pointer-events: none; border: 2px solid var(--accent);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.5);
+}
+.mt-time { display: inline-flex; align-items: center; gap: 6px; }
+.mt-time .modal-input { width: 92px; font-variant-numeric: tabular-nums; }
+.modal-input.invalid { border-color: var(--danger); }
+.media-tools .opt-cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
