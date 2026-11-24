@@ -277,18 +277,40 @@ fn png_bytes(img: &image::RgbaImage) -> Result<Vec<u8>, String> {
     encode_own(img, "png", 100)
 }
 
-/// Center the image on a transparent square canvas, then scale to `size`.
-fn square_icon(img: &image::RgbaImage, size: u32) -> image::RgbaImage {
+/// Center the image on a transparent square canvas, capped at 1024 px —
+/// every icon size is scaled from this one master.
+fn icon_master(img: &image::RgbaImage) -> image::RgbaImage {
     let (w, h) = img.dimensions();
     let side = w.max(h);
     let mut canvas = image::RgbaImage::new(side, side);
     image::imageops::overlay(&mut canvas, img, ((side - w) / 2) as i64, ((side - h) / 2) as i64);
-    image::imageops::resize(&canvas, size, size, image::imageops::FilterType::Lanczos3)
+    if side > 1024 {
+        image::imageops::resize(&canvas, 1024, 1024, image::imageops::FilterType::Lanczos3)
+    } else {
+        canvas
+    }
+}
+
+/// The master scaled to `size` (callers pass the result of `icon_master`).
+fn square_icon(master: &image::RgbaImage, size: u32) -> image::RgbaImage {
+    if master.width() == size {
+        return master.clone();
+    }
+    let filter = if master.width() / size.max(1) >= 8 {
+        // Tiny sizes from a big master: Triangle is visually identical here
+        // and an order of magnitude cheaper than Lanczos.
+        image::imageops::FilterType::Triangle
+    } else {
+        image::imageops::FilterType::Lanczos3
+    };
+    image::imageops::resize(master, size, size, filter)
 }
 
 /// A Windows .ico holding one PNG per size (Vista+ format; every browser
 /// and Windows version since 2007 reads it).
 fn build_ico(img: &image::RgbaImage, sizes: &[u32]) -> Result<Vec<u8>, String> {
+    let master = icon_master(img);
+    let img = &master;
     let pngs: Vec<(u32, Vec<u8>)> = sizes
         .iter()
         .map(|&s| png_bytes(&square_icon(img, s)).map(|b| (s, b)))
@@ -319,6 +341,8 @@ fn make_icns(img: &image::RgbaImage, dest: &Path) -> Result<(), String> {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
     ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let master = icon_master(img);
+    let img = &master;
     let result = (|| {
         for base in [16u32, 32, 128, 256, 512] {
             std::fs::write(dir.join(format!("icon_{base}x{base}.png")), png_bytes(&square_icon(img, base))?)
@@ -350,6 +374,8 @@ fn make_icns(img: &image::RgbaImage, dest: &Path) -> Result<(), String> {
 /// icons, a web manifest and the <link> tags to paste into <head>.
 fn make_favicon_set(img: &image::RgbaImage, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let master = icon_master(img);
+    let img = &master;
     let w = |name: &str, bytes: Vec<u8>| {
         std::fs::write(dir.join(name), bytes).map_err(|e| format!("write {name}: {e}"))
     };
