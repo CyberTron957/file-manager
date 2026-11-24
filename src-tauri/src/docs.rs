@@ -153,6 +153,13 @@ fn doc_to_pdf(path: &Path) -> Result<(PathBuf, Option<String>), String> {
             }
             return Ok((dest, None));
         }
+        // No LibreOffice: AppKit's text system keeps fonts, lists, tables
+        // and images for word-processor files (not slides or sheets).
+        if matches!(ext.as_str(), "doc" | "docx" | "odt") {
+            if let Ok(p) = crate::datatools::rich_to_pdf(path, &dest) {
+                return Ok((p, None));
+            }
+        }
         // Fallback: flatten to text, then pdf via cupsfilter.
         let text = doc_to_text(path)?;
         let tmp = std::env::temp_dir().join(format!("fm-{}.txt", std::process::id()));
@@ -167,6 +174,12 @@ fn doc_to_pdf(path: &Path) -> Result<(PathBuf, Option<String>), String> {
         });
     }
 
+    // Styled formats keep their formatting through AppKit's text system.
+    if matches!(ext.as_str(), "rtf" | "rtfd" | "html" | "htm" | "webarchive") {
+        if let Ok(p) = crate::datatools::rich_to_pdf(path, &dest) {
+            return Ok((p, None));
+        }
+    }
     // Text-ish formats → cupsfilter → PDF.
     let r = text_to_pdf_via_cups(path, &dest);
     if r.is_err() {

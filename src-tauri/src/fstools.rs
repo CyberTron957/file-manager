@@ -769,7 +769,7 @@ mod imp {
                     None,
                 )
                 .map_err(|e| format!("couldn't make alias: {}", e.localizedDescription()))?;
-            unsafe { NSURL::writeBookmarkData_toURL_options_error(&data, &out, 0) }
+            NSURL::writeBookmarkData_toURL_options_error(&data, &out, 0)
                 .map_err(|e| format!("couldn't write alias: {}", e.localizedDescription()))
         })
     }

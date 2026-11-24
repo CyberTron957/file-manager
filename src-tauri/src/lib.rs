@@ -3,6 +3,7 @@ mod archive;
 #[cfg(debug_assertions)]
 mod browser_bridge;
 mod commands;
+mod datatools;
 #[cfg(debug_assertions)]
 mod debug;
 mod docs;
@@ -128,6 +129,16 @@ pub fn run() {
             fstools::encrypt_to_dmg,
             fstools::remove_quarantine,
             fstools::is_quarantined,
+            datatools::data_convert,
+            datatools::data_preview,
+            datatools::data_format,
+            datatools::data_validate,
+            datatools::text_stats,
+            datatools::text_info,
+            datatools::text_convert,
+            datatools::replace_in_files,
+            datatools::markdown_export,
+            datatools::rich_text_to_pdf,
             // Git
             git::git_status,
             git::git_log,

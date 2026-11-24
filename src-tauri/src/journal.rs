@@ -30,6 +30,10 @@ pub enum UndoableOp {
     Create { items: Vec<(String, bool)> },
     /// (original path, path inside Trash) pairs.
     Trash { items: Vec<(String, String)> },
+    /// (file, backup) pairs whose contents trade places — find & replace
+    /// keeps the old text in the backup, and swapping again is its own
+    /// inverse, so undo and redo are the same operation.
+    Swap { pairs: Vec<(String, String)> },
 }
 
 impl UndoableOp {
@@ -40,6 +44,7 @@ impl UndoableOp {
             UndoableOp::Rename { .. } | UndoableOp::RenameBatch { .. } => "Rename",
             UndoableOp::Create { .. } => "New Item",
             UndoableOp::Trash { .. } => "Move to Trash",
+            UndoableOp::Swap { .. } => "Replace",
         }
     }
 }
@@ -114,8 +119,31 @@ fn move_back(from: &str, to: &str) -> Result<(), String> {
     move_one(Path::new(from), dst)
 }
 
+/// Trade the contents of each (file, backup) pair in place — writing
+/// rather than renaming keeps the file's inode, permissions and tags, and
+/// works when the backup lives on another volume.
+fn swap_contents(pairs: &[(String, String)]) -> Result<UndoableOp, String> {
+    let mut errs = Vec::new();
+    for (file, backup) in pairs {
+        let r = (|| -> Result<(), String> {
+            let a = fs::read(file).map_err(|e| e.to_string())?;
+            let b = fs::read(backup).map_err(|e| e.to_string())?;
+            fs::write(file, &b).map_err(|e| e.to_string())?;
+            fs::write(backup, &a).map_err(|e| e.to_string())
+        })();
+        if let Err(e) = r {
+            errs.push(format!("{}: {e}", basename(file)));
+        }
+    }
+    if errs.len() == pairs.len() && !errs.is_empty() {
+        return Err(errs.join("; "));
+    }
+    Ok(UndoableOp::Swap { pairs: pairs.to_vec() })
+}
+
 fn apply(op: &UndoableOp) -> Result<UndoableOp, String> {
     match op {
+        UndoableOp::Swap { pairs } => swap_contents(pairs),
         UndoableOp::Transfer { pairs, copy } => {
             let mut done = Vec::new();
             let mut errs = Vec::new();
@@ -203,6 +231,7 @@ fn apply(op: &UndoableOp) -> Result<UndoableOp, String> {
 
 fn unapply(op: &UndoableOp) -> Result<UndoableOp, String> {
     match op {
+        UndoableOp::Swap { pairs } => swap_contents(pairs),
         UndoableOp::Transfer { pairs, copy } => {
             if *copy {
                 // Undoing a copy trashes the copies — never a hard delete.
