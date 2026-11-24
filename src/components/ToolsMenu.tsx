@@ -165,7 +165,7 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
             <Item icon={I.sign} onClick={act(() => openToolModal({ kind: 'pdfSign', path: p }))}>Sign…</Item>
             <Item icon={I.form} onClick={act(() => openToolModal({ kind: 'pdfForm', path: p }))}>Fill Form…</Item>
             <Item icon={I.number} onClick={act(() => openToolModal({ kind: 'pdfStamp', path: p, mode: 'numbers' }))}>Page Numbers, Watermark…</Item>
-            <Item icon={I.redact} onClick={act(() => openToolModal({ kind: 'pdfRedact', path: p }))}>Redact…</Item>
+            <Item icon={I.redact} onClick={act(() => openToolModal({ kind: 'pdfRedact', path: p }))}>Black Out Text (Redact)…</Item>
             <Item icon={I.lock} onClick={act(() => openToolModal({ kind: 'pdfPassword', path: p }))}>Password…</Item>
             <Label>PDF convert</Label>
             <Item icon={I.compress} onClick={act(() => openToolModal({ kind: 'pdfCompress', path: p }))}>Compress…</Item>
@@ -284,8 +284,8 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
       )}
       {one && (
         <>
-          <Item icon={I.text} onClick={act(() => openToolModal({ kind: 'meta', path: one.path }))}>Inspect Metadata…</Item>
-          <Item icon={I.shield} onClick={act(() => void sanitizeFile(one.path))}>Sanitized Copy</Item>
+          <Item icon={I.text} onClick={act(() => openToolModal({ kind: 'meta', path: one.path }))}>Hidden Details (Metadata)…</Item>
+          <Item icon={I.shield} onClick={act(() => void sanitizeFile(one.path))}>Clean Copy (No Hidden Details)</Item>
         </>
       )}
       {single && (
@@ -319,9 +319,9 @@ export function FolderToolsItems({ dir, close }: { dir: string; close: () => voi
   const list = (format: 'txt' | 'csv') => act(() => void toolRun('export_file_list', { path: dir, recursive: true, format }, 'Saved file list of'));
   return (
     <>
-      <Item icon={I.pie} onClick={act(() => openToolModal({ kind: 'spaceUsage', dir }))}>Space Usage…</Item>
+      <Item icon={I.pie} onClick={act(() => openToolModal({ kind: 'spaceUsage', dir }))}>What's Using Space…</Item>
       <Item icon={I.big} onClick={act(() => openToolModal({ kind: 'largeOld', dir }))}>Large &amp; Old Files…</Item>
-      <Item icon={I.sort} onClick={act(() => openToolModal({ kind: 'organize', dir }))}>Sort into Folders…</Item>
+      <Item icon={I.sort} onClick={act(() => openToolModal({ kind: 'organize', dir }))}>Tidy Up (Sort into Folders)…</Item>
       <Item icon={I.flatten} onClick={act(() => openToolModal({ kind: 'organize', dir, mode: 'flatten' }))}>Flatten Subfolders…</Item>
       <Item icon={I.compare} onClick={act(() => openToolModal({ kind: 'compareFolders', left: dir }))}>Compare with…</Item>
       <Item icon={I.replace} onClick={act(() => openToolModal({ kind: 'replace', paths: [dir] }))}>Find &amp; Replace in Files…</Item>

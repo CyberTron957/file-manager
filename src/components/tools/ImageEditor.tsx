@@ -551,6 +551,9 @@ export function ImageEditor({ path, onClose }: { path: string; onClose: () => vo
           {LOSSY.has(format) && (
             <label className="tool-check">Quality <input type="range" min={30} max={100} value={quality} onChange={e => setQuality(Number(e.target.value))} /> {quality}</label>
           )}
+          <span className="tool-hint img-editor-out" title="The original isn't changed">
+            Saves “{basename(path).replace(/\.[^.]+$/, '')} edited.{format === 'jpeg' ? 'jpg' : format}”
+          </span>
           <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
           <button className="btn btn-primary" disabled={!base || saving || (!ops.length && format === defaultFormatFor(extOf(path)))}
             title="Saves a copy next to the original (⌘S)" onClick={() => void save()}>
