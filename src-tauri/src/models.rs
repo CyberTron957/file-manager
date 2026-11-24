@@ -18,6 +18,10 @@ pub struct FileEntry {
     /// unknown (the frontend falls back to `created`).
     #[serde(default)]
     pub added: u64,
+    /// When it was last opened — Finder's "Date Last Opened"
+    /// (`kMDItemLastUsedDate`). 0 when never opened since it arrived.
+    #[serde(default)]
+    pub opened: u64,
     pub ext: String,
     pub is_hidden: bool,
     pub is_symlink: bool,

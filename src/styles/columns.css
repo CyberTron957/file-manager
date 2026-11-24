@@ -1,0 +1,26 @@
+/* Details-view header: the date column's "which date" picker, right after
+   the title (the rest of the header still sorts on click). */
+.col-header.has-pick .col-header-btn { flex: 0 1 auto; }
+.col-header-pick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin-left: 1px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+}
+.col-header:hover .col-header-pick { opacity: 0.9; }
+.col-header-pick:hover { opacity: 1; background: var(--bg-active, rgba(127, 127, 127, 0.2)); }
+.col-header-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; opacity: 1; }
+
+.col-date-menu { min-width: 180px; }
+.col-date-menu .ctx-item.focused { background: var(--accent); color: var(--text-on-accent); }
+.col-date-menu .ctx-item.focused .ctx-item-icon { color: var(--text-on-accent); }

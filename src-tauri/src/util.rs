@@ -63,6 +63,7 @@ pub fn get_file_entry(path: &Path) -> Option<FileEntry> {
     let modified = secs(real_meta.modified());
     let created = secs(real_meta.created());
     let added = date_added(path);
+    let opened = last_opened(path);
 
     // Lowercased so the frontend's extension→type map can be keyed consistently.
     let ext = if is_dir {
@@ -82,6 +83,7 @@ pub fn get_file_entry(path: &Path) -> Option<FileEntry> {
         modified,
         created,
         added,
+        opened,
         ext,
         is_hidden: path
             .file_name()
@@ -132,6 +134,36 @@ pub fn date_added(path: &Path) -> u64 {
 
 #[cfg(not(target_os = "macos"))]
 pub fn date_added(_path: &Path) -> u64 {
+    0
+}
+
+/// Finder's "Date Last Opened": Launch Services stamps the
+/// `com.apple.lastuseddate#PS` xattr (a timespec, seconds first) whenever an
+/// app opens the file; Spotlight's `kMDItemLastUsedDate` is read from it.
+/// 0 when the file hasn't been opened since it arrived.
+#[cfg(target_os = "macos")]
+pub fn last_opened(path: &Path) -> u64 {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return 0 };
+    let mut buf = [0u8; 16];
+    let n = unsafe {
+        libc::getxattr(
+            c.as_ptr(),
+            c"com.apple.lastuseddate#PS".as_ptr(),
+            buf.as_mut_ptr() as *mut libc::c_void,
+            buf.len(),
+            0,
+            0,
+        )
+    };
+    if n < 8 {
+        return 0;
+    }
+    i64::from_le_bytes(buf[..8].try_into().unwrap()).max(0) as u64
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn last_opened(_path: &Path) -> u64 {
     0
 }
 
@@ -293,6 +325,25 @@ mod tests {
     }
 
     // ── unique_dest ────────────────────────────────────────
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn last_opened_reads_the_launch_services_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.txt");
+        std::fs::write(&f, "x").unwrap();
+        assert_eq!(last_opened(&f), 0);
+        // 2026-07-05 17:22:51 UTC, as Launch Services writes it.
+        let stamp = [0xEB, 0x92, 0x4A, 0x6A, 0, 0, 0, 0, 0x0D, 0x40, 0x35, 0x34, 0, 0, 0, 0];
+        let st = std::process::Command::new("xattr")
+            .args(["-wx", "com.apple.lastuseddate#PS", &stamp.iter().map(|b| format!("{b:02x}")).collect::<String>()])
+            .arg(&f)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        assert_eq!(last_opened(&f), 1_783_272_171);
+        assert_eq!(get_file_entry(&f).unwrap().opened, 1_783_272_171);
+    }
 
     #[test]
     fn unique_dest_keeps_name_when_free() {

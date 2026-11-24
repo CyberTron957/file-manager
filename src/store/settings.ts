@@ -1,4 +1,4 @@
-import type { AgentProfile, Density, FolderSort, GroupBy, SortCol, SortDir, ViewMode, ColumnWidths } from '../types';
+import type { AgentProfile, DateField, Density, FolderSort, GroupBy, SortCol, SortDir, ViewMode, ColumnWidths } from '../types';
 
 export const SETTINGS_KEY = 'filemanager_settings';
 export const LOCATIONS_KEY = 'filemanager_custom_locations';
@@ -20,6 +20,8 @@ export interface PersistedSettings {
   previewWidth: number;
   /** Icon-view icon size in CSS px. */
   iconSize: number;
+  /** The date column's field while sorting by something else. */
+  dateColumn: DateField;
   /** Preferred terminal id from `list_terminals`, or 'auto'. */
   preferredTerminal: string;
   /** "Open agent here" launchers — name + shell command + terminal. */
@@ -73,6 +75,7 @@ export const DEFAULT_SETTINGS: PersistedSettings = {
   previewOpen: false,
   previewWidth: DEFAULT_PREVIEW_WIDTH,
   iconSize: DEFAULT_ICON_SIZE,
+  dateColumn: 'modified',
   preferredTerminal: 'auto',
   agentProfiles: DEFAULT_AGENT_PROFILES,
 };
@@ -92,7 +95,12 @@ function sanitizeProfiles(value: unknown): AgentProfile[] {
   return clean;
 }
 
-const SORT_COLS: SortCol[] = ['name', 'size', 'modified', 'created', 'added', 'kind'];
+const SORT_COLS: SortCol[] = ['name', 'size', 'modified', 'created', 'opened', 'added', 'kind'];
+const DATE_FIELDS: DateField[] = ['modified', 'created', 'opened', 'added'];
+
+function validDateField(v: unknown): DateField {
+  return DATE_FIELDS.includes(v as DateField) ? (v as DateField) : 'modified';
+}
 
 function validSortCol(v: unknown): SortCol | null {
   return SORT_COLS.includes(v as SortCol) ? (v as SortCol) : null;
@@ -143,6 +151,7 @@ export function loadSettings(): PersistedSettings {
       previewOpen: parsed.previewOpen === true,
       previewWidth: clampPreviewWidth(parsed.previewWidth ?? DEFAULT_PREVIEW_WIDTH),
       iconSize: clampIconSize(parsed.iconSize ?? DEFAULT_ICON_SIZE),
+      dateColumn: validDateField(parsed.dateColumn),
       preferredTerminal:
         typeof parsed.preferredTerminal === 'string' ? parsed.preferredTerminal : 'auto',
       agentProfiles: sanitizeProfiles(parsed.agentProfiles),
@@ -167,6 +176,7 @@ export function persistSettings(s: PersistedSettings): void {
     previewOpen: s.previewOpen,
     previewWidth: s.previewWidth,
     iconSize: s.iconSize,
+    dateColumn: s.dateColumn,
     preferredTerminal: s.preferredTerminal,
     agentProfiles: s.agentProfiles,
   };

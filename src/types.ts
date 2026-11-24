@@ -8,6 +8,8 @@ export interface FileEntry {
   created?: number;
   /** Finder's "Date Added" — when it arrived in its folder; 0 or absent when unknown. */
   added?: number;
+  /** Finder's "Date Last Opened"; 0 or absent when never opened. */
+  opened?: number;
   ext: string;
   is_hidden: boolean;
   is_symlink: boolean;
@@ -37,9 +39,12 @@ export interface ItemInfo {
   ext: string;
 }
 
-export type SortCol = 'name' | 'size' | 'modified' | 'created' | 'added' | 'kind';
-/** The sort columns that are dates — the date column shows whichever is active. */
-export type DateField = 'modified' | 'created' | 'added';
+export type SortCol = 'name' | 'size' | 'modified' | 'created' | 'opened' | 'added' | 'kind';
+/**
+ * The sort columns that are dates. The date column shows the active one, or
+ * the user's chosen field while sorting by something else.
+ */
+export type DateField = 'modified' | 'created' | 'opened' | 'added';
 /** A folder's remembered sort. */
 export interface FolderSort { col: SortCol; dir: SortDir; }
 export type SortDir = 'asc' | 'desc';

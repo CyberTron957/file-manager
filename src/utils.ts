@@ -69,14 +69,25 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
  * so those rows still sort sensibly instead of piling up at 1970.
  */
 export function entryDate(e: FileEntry, field: DateField): number {
+  // Never opened stays 0 ("—", sorts oldest), as in Finder.
+  if (field === 'opened') return e.opened ?? 0;
   if (field === 'added') return e.added || e.created || e.modified;
   if (field === 'created') return e.created || e.modified;
   return e.modified;
 }
 
-/** The date a sort column implies; non-date sorts show Date Modified. */
-export function dateFieldFor(col: SortCol): DateField {
-  return col === 'created' || col === 'added' ? col : 'modified';
+export const DATE_FIELDS: readonly DateField[] = ['modified', 'created', 'opened', 'added'];
+
+export function isDateCol(col: SortCol): col is DateField {
+  return (DATE_FIELDS as readonly string[]).includes(col);
+}
+
+/**
+ * The date the date column shows: the active sort when it's a date,
+ * otherwise the user's chosen field (Date Modified by default).
+ */
+export function dateFieldFor(col: SortCol, chosen: DateField = 'modified'): DateField {
+  return isDateCol(col) ? col : chosen;
 }
 
 export function sortEntries(
@@ -94,7 +105,7 @@ export function sortEntries(
       cmp = collator.compare(a.name, b.name);
     } else if (col === 'size') {
       cmp = a.size - b.size;
-    } else if (col === 'modified' || col === 'created' || col === 'added') {
+    } else if (isDateCol(col)) {
       cmp = entryDate(a, col) - entryDate(b, col);
     } else if (col === 'kind') {
       cmp = collator.compare(getFileType(a), getFileType(b));

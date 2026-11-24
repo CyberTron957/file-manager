@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   formatSize, formatDate, joinPath, pathParts, sortEntries, getFileType, uniqueName,
   isArchiveName, archiveSplit, groupEntries, gitBadge, iconCellGeometry, friendlyOpenError, middleEllipsis, iconLabelBudget,
+  dateFieldFor, entryDate,
 } from './utils';
 import type { FileEntry } from './types';
 
@@ -407,5 +408,23 @@ describe('middleEllipsis', () => {
   });
   it('budgets more characters for wider cells', () => {
     expect(iconLabelBudget(160)).toBeGreaterThan(iconLabelBudget(90));
+  });
+});
+
+describe('date column field', () => {
+  it('follows a date sort, else the chosen field', () => {
+    expect(dateFieldFor('created', 'opened')).toBe('created');
+    expect(dateFieldFor('opened')).toBe('opened');
+    expect(dateFieldFor('name', 'opened')).toBe('opened');
+    expect(dateFieldFor('size')).toBe('modified');
+  });
+
+  it('leaves never-opened files at 0 and sorts them oldest', () => {
+    const a = entry({ name: 'a', modified: 50 });
+    const b = entry({ name: 'b', modified: 10, opened: 300 });
+    const c = entry({ name: 'c', modified: 20, opened: 100 });
+    expect(entryDate(a, 'opened')).toBe(0);
+    expect(sortEntries([a, b, c], 'opened', 'desc').map(e => e.name)).toEqual(['b', 'c', 'a']);
+    expect(sortEntries([a, b, c], 'opened', 'asc').map(e => e.name)).toEqual(['a', 'c', 'b']);
   });
 });

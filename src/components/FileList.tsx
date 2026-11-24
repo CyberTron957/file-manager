@@ -1,12 +1,14 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from '../store';
-import { formatSize, formatDate, sortEntries, getFileType, groupEntries, entryDate, dateFieldFor, gitBadge, iconCellGeometry, middleEllipsis, iconLabelBudget } from '../utils';
+import { formatSize, formatDate, sortEntries, getFileType, groupEntries, entryDate, dateFieldFor, DATE_FIELDS, gitBadge, iconCellGeometry, middleEllipsis, iconLabelBudget } from '../utils';
 import type { FileTypeClass } from '../utils';
 import { FileIcon } from './FileIcon';
 import { TagDots } from './tools/FileTools';
+import '../styles/columns.css';
 import { thumbable, useThumb } from '../thumbs';
 
 // ── Lazy thumbnails (icon view) ───────────────────────────
@@ -35,7 +37,11 @@ import type { DateField, FileEntry, SortCol } from '../types';
 const ROW_H = { compact: 24, comfortable: 30 } as const;
 
 /** The date column's title follows the date the folder is sorted by. */
-const DATE_HEADERS: Record<DateField, string> = { modified: 'Modified', created: 'Created', added: 'Date Added' };
+const DATE_HEADERS: Record<DateField, string> = { modified: 'Modified', created: 'Created', opened: 'Last Opened', added: 'Date Added' };
+/** Finder's wording for the date-column picker. */
+const DATE_MENU_LABELS: Record<DateField, string> = {
+  modified: 'Date Modified', created: 'Date Created', opened: 'Date Last Opened', added: 'Date Added',
+};
 const LIST_ROW_H = 24;   // .list-item height
 const ICON_GAP = 4;
 const ICON_PAD = 12;
@@ -185,8 +191,9 @@ function useCellState(path: string) {
   const gitXy = useAppStore(s => s.gitStatus[path]);
   const gitDirty = useAppStore(s => s.gitDirtyDirs.has(path));
   const dirSize = useAppStore(s => s.folderSizes[path]);
-  // The date column shows whichever date the folder is sorted by.
-  const dateField = useAppStore(s => dateFieldFor(s.sortCol));
+  // The date column shows the date the folder is sorted by, else the
+  // field picked from the column header.
+  const dateField = useAppStore(s => dateFieldFor(s.sortCol, s.dateColumn));
   return { selected, isCut, renaming, isCursor, gitXy, gitDirty, dirSize, dateField };
 }
 
@@ -206,7 +213,7 @@ const KIND_WORDS: Record<FileTypeClass, string> = {
 };
 
 /** What VoiceOver reads for a row: name, kind, size and date in one phrase. */
-const DATE_WORDS: Record<DateField, string> = { modified: 'modified', created: 'created', added: 'added' };
+const DATE_WORDS: Record<DateField, string> = { modified: 'modified', created: 'created', opened: 'last opened', added: 'added' };
 
 function rowLabel(entry: FileEntry, dirSize: number | undefined, isCut: boolean, dateField: DateField = 'modified'): string {
   const parts = [entry.name, KIND_WORDS[getFileType(entry)]];
@@ -372,7 +379,7 @@ const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
 
 // ── Column header with resize handle ──────────────────────
 
-function SortHeader({ col, label, active, dir, onSort, onResize, onAutoFit, resizable }: {
+function SortHeader({ col, label, active, dir, onSort, onResize, onAutoFit, resizable, onPick, pickLabel }: {
   col: SortCol;
   label: string;
   active: boolean;
@@ -381,9 +388,20 @@ function SortHeader({ col, label, active, dir, onSort, onResize, onAutoFit, resi
   onResize?: (e: React.MouseEvent) => void;
   onAutoFit?: () => void;
   resizable: boolean;
+  /** Offers a menu of what the column shows (chevron, or right-click). */
+  onPick?: (at: { left: number; top: number }) => void;
+  pickLabel?: string;
 }) {
   return (
-    <div className={`col-header ${active ? 'sorted' : ''}`} onClick={() => onSort(col)}>
+    <div
+      className={`col-header${active ? ' sorted' : ''}${onPick ? ' has-pick' : ''}`}
+      onClick={() => onSort(col)}
+      onContextMenu={onPick ? e => {
+        e.preventDefault();
+        e.stopPropagation();
+        onPick({ left: e.clientX, top: e.clientY });
+      } : undefined}
+    >
       {/* The whole header stays clickable; the button gives keyboard and
           VoiceOver users a real control that announces the sort state. */}
       <button
@@ -398,6 +416,22 @@ function SortHeader({ col, label, active, dir, onSort, onResize, onAutoFit, resi
         <span className="col-header-label">{label}</span>
         {active && <span className="sort-arrow" aria-hidden="true">{dir === 'asc' ? '↑' : '↓'}</span>}
       </button>
+      {onPick && (
+        <button
+          type="button"
+          className="col-header-pick"
+          aria-label={pickLabel ?? `Choose what the ${label} column shows`}
+          aria-haspopup="menu"
+          title={pickLabel}
+          onClick={e => {
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            onPick({ left: r.right, top: r.bottom + 4 });
+          }}
+        >
+          <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5L5 7l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        </button>
+      )}
       {resizable && (
         <div
           className="col-resizer"
@@ -410,6 +444,98 @@ function SortHeader({ col, label, active, dir, onSort, onResize, onAutoFit, resi
         />
       )}
     </div>
+  );
+}
+
+// ── Date column picker ────────────────────────────────────
+
+/**
+ * Finder's "which date" menu for the date column. Keys are handled in the
+ * capture phase so arrows/Enter never reach the file list behind it.
+ */
+function DateColumnMenu({ at, current, onPick, onClose }: {
+  at: { left: number; top: number };
+  current: DateField;
+  onPick: (f: DateField) => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [focus, setFocus] = useState(() => Math.max(0, DATE_FIELDS.indexOf(current)));
+  const focusRef = useRef(focus);
+  focusRef.current = focus;
+  const [pos, setPos] = useState(at);
+
+  // Keep it on screen: right-align to the anchor, clamp to the window.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    setPos({
+      left: Math.max(8, Math.min(at.left - w, window.innerWidth - w - 8)),
+      top: Math.max(8, Math.min(at.top, window.innerHeight - h - 8)),
+    });
+    el.focus();
+  }, [at]);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      const n = DATE_FIELDS.length;
+      if (e.key === 'Escape') onClose();
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        // Update the ref now: keys can arrive faster than React re-renders.
+        focusRef.current = (focusRef.current + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+        setFocus(focusRef.current);
+      }
+      else if (e.key === 'Enter' || e.key === ' ') {
+        onPick(DATE_FIELDS[focusRef.current]);
+        onClose();
+      } else if (e.key !== 'Tab') return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    document.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('blur', onClose);
+    window.addEventListener('resize', onClose);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', onClose);
+      window.removeEventListener('resize', onClose);
+    };
+  }, [onPick, onClose]);
+
+  return createPortal(
+    <div
+      ref={ref}
+      className="context-menu col-date-menu"
+      role="menu"
+      aria-label="Date column shows"
+      tabIndex={-1}
+      style={{ left: pos.left, top: pos.top }}
+      onContextMenu={e => e.preventDefault()}
+    >
+      {DATE_FIELDS.map((f, i) => (
+        <div
+          key={f}
+          className={`ctx-item${i === focus ? ' focused' : ''}`}
+          role="menuitemradio"
+          aria-checked={f === current}
+          onMouseEnter={() => { focusRef.current = i; setFocus(i); }}
+          onClick={() => { onPick(f); onClose(); }}
+        >
+          <span className="ctx-item-icon">
+            {f === current && (
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></svg>
+            )}
+          </span>
+          {DATE_MENU_LABELS[f]}
+        </div>
+      ))}
+    </div>,
+    document.body,
   );
 }
 
@@ -441,6 +567,11 @@ export function FileList() {
   const currentPath = useAppStore(s => s.currentPath);
   const setSortCol = useAppStore(s => s.setSortCol);
   const groupBy = useAppStore(s => s.groupBy);
+  const dateColumn = useAppStore(s => s.dateColumn);
+  const setDateColumn = useAppStore(s => s.setDateColumn);
+  const shownDate = dateFieldFor(sortCol, dateColumn);
+  const [dateMenuAt, setDateMenuAt] = useState<{ left: number; top: number } | null>(null);
+  const closeDateMenu = useCallback(() => setDateMenuAt(null), []);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const vp = useViewport(scrollRef);
@@ -465,12 +596,12 @@ export function FileList() {
   const visualRows = useMemo<VisualRow[]>(() => {
     if (!grouped) return [];
     const rows: VisualRow[] = [];
-    for (const g of groupEntries(displayEntries, groupBy, Date.now(), dateFieldFor(sortCol))) {
+    for (const g of groupEntries(displayEntries, groupBy, Date.now(), shownDate)) {
       rows.push({ kind: 'header', label: g.label, count: g.entries.length });
       for (const e of g.entries) rows.push({ kind: 'row', entry: e });
     }
     return rows;
-  }, [grouped, displayEntries, groupBy, sortCol]);
+  }, [grouped, displayEntries, groupBy, shownDate]);
   const visualRowsRef = useRef(visualRows);
   visualRowsRef.current = visualRows;
 
@@ -1158,7 +1289,8 @@ export function FileList() {
     const sizes = useAppStore.getState().folderSizes;
     let widest = 0;
     for (const e of list) {
-      const field = dateFieldFor(useAppStore.getState().sortCol);
+      const st = useAppStore.getState();
+      const field = dateFieldFor(st.sortCol, st.dateColumn);
       const text = col === 'size' ? sizeText(e, sizes[e.path]) : formatDate(entryDate(e, field));
       const w = measureText(text, font);
       if (w > widest) widest = w;
@@ -1204,12 +1336,17 @@ export function FileList() {
             onAutoFit={() => autoFit('size')}
           />
           <SortHeader
-            col={dateFieldFor(sortCol)} label={DATE_HEADERS[dateFieldFor(sortCol)]}
-            active={sortCol === dateFieldFor(sortCol)} dir={sortDir}
+            col={shownDate} label={DATE_HEADERS[shownDate]}
+            active={sortCol === shownDate} dir={sortDir}
             onSort={setSortCol} resizable
             onResize={e => resizeCol('modified', e)}
             onAutoFit={() => autoFit('modified')}
+            onPick={setDateMenuAt}
+            pickLabel="Choose which date this column shows"
           />
+          {dateMenuAt && (
+            <DateColumnMenu at={dateMenuAt} current={shownDate} onPick={setDateColumn} onClose={closeDateMenu} />
+          )}
         </div>
       )}
 

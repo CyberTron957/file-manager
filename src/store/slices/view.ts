@@ -1,4 +1,4 @@
-import type { Density, FolderSort, GroupBy, SortCol, SortDir, ViewMode, ColumnWidths } from '../../types';
+import type { DateField, Density, FolderSort, GroupBy, SortCol, SortDir, ViewMode, ColumnWidths } from '../../types';
 import type { SliceCreator } from '../types';
 import {
   loadSettings, persistSettings,
@@ -28,6 +28,8 @@ export interface ViewSlice {
   previewOpen: boolean;
   previewWidth: number;
   iconSize: number;
+  /** The date column's field while sorting by a non-date column. */
+  dateColumn: DateField;
 
   /**
    * Sorts the current folder by `col` and remembers it for that folder.
@@ -36,6 +38,11 @@ export interface ViewSlice {
   setSortCol: (col: SortCol, dir?: SortDir) => void;
   /** Re-reads the remembered sort for the folder now shown. */
   applyFolderSort: () => void;
+  /**
+   * Show `field` in the date column. While a date sort is active the sort
+   * follows, so the sorted column is always the one on screen.
+   */
+  setDateColumn: (field: DateField) => void;
   setViewMode: (mode: ViewMode) => void;
   setDensity: (density: Density) => void;
   setSearchQuery: (q: string) => void;
@@ -79,6 +86,7 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
     previewOpen: initial.previewOpen,
     previewWidth: initial.previewWidth,
     iconSize: initial.iconSize,
+    dateColumn: initial.dateColumn,
 
     setSortCol: (col, dir) => {
       const { sortCol, sortDir, currentPath, folderSorts } = get();
@@ -102,6 +110,14 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
       const col = fs?.col ?? defaultSortCol;
       const dir = fs?.dir ?? defaultSortDir;
       if (col !== sortCol || dir !== sortDir) set({ sortCol: col, sortDir: dir });
+    },
+
+    setDateColumn: (field) => {
+      const { sortCol, sortDir } = get();
+      set({ dateColumn: field });
+      persistSettings(get());
+      const dateSort = sortCol === 'modified' || sortCol === 'created' || sortCol === 'opened' || sortCol === 'added';
+      if (dateSort && sortCol !== field) get().setSortCol(field, sortDir);
     },
 
     setViewMode: (mode) => {

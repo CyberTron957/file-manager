@@ -234,6 +234,7 @@ export function ContextMenu() {
     { col: 'added', label: 'Date Added' },
     { col: 'modified', label: 'Date Modified' },
     { col: 'created', label: 'Date Created' },
+    { col: 'opened', label: 'Date Last Opened' },
     { col: 'size', label: 'Size' },
   ];
 
