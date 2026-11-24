@@ -3,7 +3,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
 import type { MediaInfo } from '../../types';
 import { formatSize } from '../../utils';
-import { Buttons, Field, Modal, ModeTabs, Stepper, basename, dirname } from './Modal';
+import { Buttons, Field, Modal, ModeTabs, Stepper, basename, dirname, extOf } from './Modal';
 import { Waveform } from './MediaExtras';
 
 /**
@@ -146,11 +146,16 @@ export function MediaToolsModal({ path, onClose }: { path: string; onClose: () =
   const TURN: Record<typeof turn, [string, string, Record<string, unknown>]> = {
     left: ['Rotate left', 'rotate(-90deg)', { op: 'rotate', degrees: 270 }],
     right: ['Rotate right', 'rotate(90deg)', { op: 'rotate', degrees: 90 }],
-    '180': ['Upside down', 'rotate(180deg)', { op: 'rotate', degrees: 180 }],
-    flipH: ['Mirror', 'scaleX(-1)', { op: 'flip', vertical: false }],
-    flipV: ['Flip upside down', 'scaleY(-1)', { op: 'flip', vertical: true }],
+    '180': ['Rotate 180°', 'rotate(180deg)', { op: 'rotate', degrees: 180 }],
+    flipH: ['Flip sideways', 'scaleX(-1)', { op: 'flip', vertical: false }],
+    flipV: ['Flip vertically', 'scaleY(-1)', { op: 'flip', vertical: true }],
   };
 
+  // The names the backend writes (media.rs dest_for), so the footer can say exactly what appears.
+  const srcExt = extOf(path) || 'mp4';
+  const vext = ['mp4', 'mov', 'm4v', 'mkv'].includes(srcExt) ? srcExt : 'mp4';
+  const aext = ['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg', 'aiff'].includes(srcExt) ? srcExt : 'm4a';
+  const saves = (name: string, after = ' next to the original') => <>Saves <b>“{name}”</b>{after}</>;
   let label = 'Apply', disabled = !info, note: React.ReactNode = 'Saves a new file next to the original — the original is untouched.';
   let action: () => void = () => {};
   const len = range[1] - range[0];
@@ -158,6 +163,10 @@ export function MediaToolsModal({ path, onClose }: { path: string; onClose: () =
     case 'convert':
       if (video) {
         label = `Convert to ${VIDEO_FORMATS.find(f => f[0] === format)?.[1] ?? format.toUpperCase()}`;
+        {
+          const ext = format.startsWith('mp4') ? 'mp4' : format;
+          note = saves(`${stem}${ext === srcExt ? ' copy' : ''}.${ext}`);
+        }
         action = () => void go(() => store.mediaConvert(path, format));
       } else {
         label = `Convert to ${audioFmt.toUpperCase()}`;
@@ -169,41 +178,46 @@ export function MediaToolsModal({ path, onClose }: { path: string; onClose: () =
       if (shrinkBy === 'size') {
         label = `Fit Under ${mb} MB`;
         disabled ||= !!info && info.size <= mb * 1024 * 1024;
-        note = info && info.size <= mb * 1024 * 1024 ? `It's already under ${mb} MB.` : 'Encodes twice to land just under the limit — this can take a while for long videos.';
+        note = info && info.size <= mb * 1024 * 1024 ? `It's already under ${mb} MB.` : saves(`${stem} ${mb}MB.${video ? 'mp4' : 'm4a'}`, '. Encodes twice to land just under the limit, so long videos take a while.');
         action = () => void go(() => toolRun('media_compress_to_size', { path, targetMb: mb }, 'Shrank'));
       } else {
         label = 'Compress';
+        note = saves(`${stem} compressed.mp4`);
         action = () => void go(() => store.mediaCompress(path, crf));
       }
       break;
     case 'trim':
       label = `Keep ${fmtTime(len)}`;
       disabled ||= len < 0.2 || (range[0] <= 0.05 && range[1] >= dur - 0.05);
-      note = <>Saves <b>“{stem} trimmed”</b> without re-encoding, so it's instant (cuts snap to the nearest keyframe).</>;
+      note = saves(`${stem} trimmed.${srcExt}`, '. Instant when the cut lands on a keyframe; otherwise it re-encodes for an exact cut.');
       action = () => void go(() => store.mediaTrim(path, range[0], range[1]));
       break;
     case 'turn':
       label = TURN[turn][0];
+      note = saves(`${stem} ${turn.startsWith('flip') ? 'flipped' : 'rotated'}.${vext}`);
       action = () => void tx(TURN[turn][2], turn.startsWith('flip') ? 'Flipped' : 'Rotated');
       break;
     case 'resize':
       label = `Resize to ${height}p`;
       disabled ||= !info || height >= info.height;
+      note = saves(`${stem} ${height}p.${vext}`);
       action = () => void tx({ op: 'resize', height }, 'Resized');
       break;
     case 'crop':
       label = 'Crop';
       disabled ||= !info || crop.w <= 0 || crop.h <= 0 || (crop.w === info.width && crop.h === info.height);
+      note = saves(`${stem} cropped.${vext}`);
       action = () => void tx({ op: 'crop', ...crop }, 'Cropped');
       break;
     case 'speed':
       label = speed < 1 ? `Slow Down to ${speed}×` : `Speed Up to ${speed}×`;
-      note = dur ? `${fmtTime(dur, false)} becomes ${fmtTime(dur / speed, false)}. Saves a new file next to the original.` : note;
+      note = saves(`${stem} ${Math.round(speed * 100) / 100}x.${video ? vext : aext}`, dur ? `. ${fmtTime(dur, false)} becomes ${fmtTime(dur / speed, false)}.` : ' next to the original');
       action = () => void tx({ op: 'speed', factor: speed }, 'Changed speed of');
       break;
     case 'sound':
       label = sound === 'mute' ? 'Remove Sound' : 'Even Out Volume';
       disabled ||= !!info && !info.audio_codec;
+      note = saves(`${stem} ${sound === 'mute' ? 'muted' : 'normalized'}.${sound === 'mute' ? srcExt : video ? vext : aext}`);
       action = () => void tx({ op: sound }, sound === 'mute' ? 'Removed sound from' : 'Evened out volume of');
       break;
     case 'audio':
@@ -214,24 +228,24 @@ export function MediaToolsModal({ path, onClose }: { path: string; onClose: () =
       break;
     case 'gif':
       label = 'Make GIF';
-      note = dur > 20 ? 'Long clips make huge GIFs — trim it first for a short loop.' : 'Saves a GIF next to the video.';
+      note = saves(`${stem}.gif`, dur > 20 ? '. Long clips make huge GIFs, so trim it first for a short loop.' : ' next to the video');
       action = () => void go(() => store.videoToGif(path, gifFps, gifWidth));
       break;
     case 'frames':
       label = frameMode === 'one' ? `Save Frame at ${fmtTime(now)}` : `Save a Frame Every ${frameEvery} s`;
-      note = frameMode === 'one' ? 'Pause the player on the moment you want. Saves a PNG next to the video.' : <>Saves about {dur ? Math.max(1, Math.floor(dur / frameEvery)) : '?'} pictures in a folder <b>“{stem} frames”</b></>;
+      note = frameMode === 'one' ? saves(`${stem} ${playhead().toFixed(1)}s.png`, '. Pause the player on the moment you want.') : <>Saves about {dur ? Math.max(1, Math.floor(dur / frameEvery)) : '?'} pictures in a folder <b>“{stem} frames”</b></>;
       action = () => void go(() => store.videoExtractFrames(path, frameMode === 'one' ? playhead() : 0, frameMode === 'every' ? frameEvery : 0));
       break;
     case 'subs':
       label = 'Burn In Subtitles';
       disabled ||= !subs;
-      note = 'The text becomes part of the picture, so it shows in every player.';
+      note = saves(`${stem} subtitled.${vext}`, '. The text becomes part of the picture, so every player shows it.');
       action = () => void go(() => toolRun('media_burn_subtitles', { path, subtitles: subs }, 'Added subtitles to'));
       break;
     case 'ringtone':
       label = 'Make Ringtone';
       disabled ||= ring[1] - ring[0] < 1;
-      note = 'Saves an .m4r. To add it, connect your iPhone and drag the file onto it in Finder.';
+      note = saves(`${stem} ringtone.m4r`, '. To add it, connect your iPhone and drag the file onto it in Finder.');
       action = () => void go(() => toolRun('media_ringtone', { path, start: ring[0], duration: ring[1] - ring[0] }, 'Made ringtone from'));
       break;
   }

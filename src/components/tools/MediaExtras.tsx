@@ -68,6 +68,15 @@ export function Waveform({ path, duration, start, end, onChange }: {
   );
 }
 
+/** The file media_join writes: named after the first clip, in a format it can join into. */
+function joinedName(first: string): string {
+  const ext = extOf(first);
+  const video = ['mp4', 'mov', 'm4v', 'mkv', 'avi', 'webm', 'mts', 'm2ts', '3gp', 'mpg', 'mpeg', 'wmv', 'flv'].includes(ext);
+  const out = video ? (['mp4', 'mov', 'm4v', 'mkv'].includes(ext) ? ext : 'mp4')
+    : ['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg', 'aiff'].includes(ext) ? ext : 'm4a';
+  return `${basename(first).replace(/\.[^.]+$/, '')} joined.${out}`;
+}
+
 /** Join clips or tracks in order. */
 export function JoinModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const { busy, run } = useTool(onClose);
@@ -82,7 +91,7 @@ export function JoinModal({ paths, onClose }: { paths: string[]; onClose: () => 
   const mixed = new Set(order.map(extOf)).size > 1;
   return (
     <Modal title={`Join ${paths.length} Files`} subtitle="Plays one after another in this order" onClose={onClose} size="md"
-      note={mixed ? 'Different formats are re-encoded to match the first file.' : 'Same-format files are joined without re-encoding, so it\'s quick.'}
+      note={<>Saves <b>“{joinedName(order[0])}”</b>. {mixed ? 'Different formats are re-encoded to match the first file.' : 'Same-format files are joined without re-encoding, so it\'s quick.'}</>}
       footer={<Buttons onClose={onClose} busy={busy} busyLabel="Joining…" label="Join" onRun={() => void run('media_join', { paths: order }, 'Joined')} />}>
       <ol className="stitch-order join-order" aria-label="Order">
         {order.map((p, i) => (

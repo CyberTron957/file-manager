@@ -4,7 +4,7 @@ import { useAppStore } from '../../store';
 import { formatSize, getFileType } from '../../utils';
 import type { ArchiveAnalysis, DocDiff, FileEntry, HashEntry, MetaGroup, RenamePreviewItem, RenameRule } from '../../types';
 import { FileIcon } from '../FileIcon';
-import { Field, Modal, ModeTabs, PasswordInput, Stepper, basename, dirname, extOf, outName } from './Modal';
+import { Field, Modal, ModeTabs, PasswordInput, Stepper, basename, dirname, extOf, outName, shortDir } from './Modal';
 
 /**
  * The general file dialogs: batch rename, redact, compare documents, OCR and
@@ -1129,7 +1129,7 @@ export function DuplicatesModal() {
                   return (
                     <label key={p} className={`du-row${trash ? ' trash' : ''}`} title={p}>
                       <input type="checkbox" checked={trash} onChange={() => toggle(p)} />
-                      <span className="lo-name"><span>{basename(p)}</span><small className="du-path" dir="rtl"><span dir="ltr">{dirname(p)}</span></small></span>
+                      <span className="lo-name"><span>{basename(p)}</span><small className="du-path">{shortDir(dirname(p))}</small></span>
                       <span className={`du-tag${trash ? ' trash' : ''}`}>{trash ? 'Trash' : 'Keep'}</span>
                       <span className="ft-actions" onClick={e => e.preventDefault()}>
                         <button className="btn btn-ghost btn-sm" onClick={() => { closeDupes(); void revealPath(p); }}>Show</button>

@@ -811,3 +811,9 @@ button.chip.active { background: var(--accent); border-color: transparent; color
    is the one block meant to shrink and scroll inside. */
 .ft-modal .tool-body > :not(.cd-list) { flex-shrink: 0; }
 .br-cut { display: inline-block; width: 2px; height: 1em; margin: 0 1px; vertical-align: -2px; background: var(--danger); border-radius: 1px; }
+/* Typed signature: dark ink on paper, big enough to read. (.modal-input in
+   index.css loads later and was painting it dark.) */
+.modal .modal-input.sign-typed { background: #fff; font-size: 30px; height: 64px; border-color: var(--border-strong); }
+.modal .modal-input.sign-typed::placeholder { color: #9a9aa0; font-family: var(--font-ui); font-size: 15px; }
+/* Crop margins: labels share one width so the boxes line up. */
+.crop-fields .tool-field-label { width: 52px; }

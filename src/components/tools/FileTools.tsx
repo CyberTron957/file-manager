@@ -4,7 +4,7 @@ import { useAppStore } from '../../store';
 import { formatSize, getFileType } from '../../utils';
 import type { FileEntry, ItemInfo } from '../../types';
 import { FileIcon } from '../FileIcon';
-import { Field, Modal, PasswordInput, PasswordMeter, Stepper, basename, dirname, extOf } from './Modal';
+import { Field, Modal, PasswordInput, PasswordMeter, Stepper, basename, dirname, extOf, shortDir } from './Modal';
 
 /**
  * File and folder dialogs: what's using space, large & old files, sort into
@@ -510,7 +510,7 @@ export function CompareFoldersModal({ left: initialLeft, right: initialRight, on
         <FileIcon type="folder" size={28} />
         <span className="cf-side-text">
           <b>{basename(path)}</b>
-          <small title={path} dir="rtl"><span dir="ltr">{dirname(path)}</span></small>
+          <small title={path}>{shortDir(dirname(path))}</small>
         </span>
       </div>
       {side === 'right' && <button className="link-btn cf-change" onClick={() => pickRight(false)}>Change…</button>}

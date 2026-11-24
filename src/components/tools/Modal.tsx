@@ -3,6 +3,14 @@ import '../../styles/tools.css';
 
 export const basename = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
 export const dirname = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
+/** A folder path short enough for one line: "~" for home, then "…/" and the last two folders. */
+export function shortDir(p: string): string {
+  const home = p.replace(/^\/Users\/[^/]+/, '~');
+  const parts = home.split('/').filter(Boolean);
+  if (home.length <= 44 || parts.length <= 3) return home;
+  return `…/${parts.slice(-2).join('/')}`;
+}
+
 export const extOf = (p: string) => {
   const b = basename(p);
   const i = b.lastIndexOf('.');
