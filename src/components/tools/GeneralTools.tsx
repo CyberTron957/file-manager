@@ -1,0 +1,1108 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { useAppStore } from '../../store';
+import { formatSize, getFileType } from '../../utils';
+import type { ArchiveAnalysis, DocDiff, FileEntry, HashEntry, MetaGroup, RenamePreviewItem, RenameRule } from '../../types';
+import { FileIcon } from '../FileIcon';
+import { lineDiff } from './DataTools';
+import { Field, Modal, ModeTabs, PasswordInput, Stepper, basename, dirname, extOf, outName } from './Modal';
+
+/**
+ * The general file dialogs: batch rename, redact, compare documents, OCR and
+ * transcript results, metadata, Ask AI, workflows, content search, convert to
+ * PDF, checksums, secure delete, compress, archive contents, duplicates.
+ */
+
+const plural = (n: number, word: string, many = `${word}s`) => `${n.toLocaleString()} ${n === 1 ? word : many}`;
+const size = (n: number) => formatSize(n, false);
+const kindOf = (name: string, isDir = false) => getFileType({ is_dir: isDir, ext: extOf(name) } as FileEntry);
+const stemOf = (p: string) => basename(p).replace(/\.[^.]+$/, '');
+
+function Loading({ text }: { text: string }) {
+  return <div className="ft-loading"><div className="spinner" />{text}</div>;
+}
+
+function ErrorCard({ title = 'Something went wrong', text }: { title?: string; text: string }) {
+  return (
+    <div className="validate-card bad">
+      <span className="validate-icon" aria-hidden="true">!</span>
+      <div><b>{title}</b><div className="tool-hint">{text}</div></div>
+    </div>
+  );
+}
+
+/** Up to `max` file chips with icons, then "+N more". */
+function FileChips({ paths, max = 6 }: { paths: string[]; max?: number }) {
+  const entries = useAppStore(s => s.entries);
+  // Folders outside the current listing still get a folder icon.
+  const [dirs, setDirs] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    let dead = false;
+    const unknown = paths.slice(0, max).filter(p => !entries.some(e => e.path === p));
+    if (!unknown.length) return;
+    Promise.all(unknown.map(p => invoke<{ path: string; is_dir: boolean }>('get_item_info', { path: p }).then(i => (i.is_dir ? p : null)).catch(() => null)))
+      .then(r => { if (!dead) setDirs(new Set(r.filter((p): p is string => !!p))); });
+    return () => { dead = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paths, max]);
+  // One file is already named in the dialog's subtitle.
+  if (paths.length < 2) return null;
+  return (
+    <div className="ed-items">
+      {paths.slice(0, max).map(p => {
+        const e = entries.find(x => x.path === p);
+        return (
+          <span key={p} className="ed-item" title={p}>
+            <FileIcon type={e ? getFileType(e) : kindOf(p, dirs.has(p))} size={16} />
+            <span>{basename(p)}</span>
+          </span>
+        );
+      })}
+      {paths.length > max && <span className="ed-item ed-more">+{paths.length - max} more</span>}
+    </div>
+  );
+}
+
+function useCopy() {
+  const addToast = useAppStore(s => s.addToast);
+  return (text: string, what = 'Copied') => {
+    void navigator.clipboard.writeText(text).then(() => addToast(what, 'success'), e => addToast(`Couldn't copy: ${String(e)}`, 'error'));
+  };
+}
+
+/** Write `text` to `out`, record it for ⌘Z, refresh. */
+async function saveText(out: string, text: string): Promise<boolean> {
+  const { addToast, refresh } = useAppStore.getState();
+  try {
+    await invoke('write_text_file', { path: out, content: text, expectedModified: null });
+    void invoke('journal_record', { op: { kind: 'create', items: [[out, false]] } }).catch(() => {});
+    await refresh();
+    addToast(`Saved “${basename(out)}”`, 'success');
+    return true;
+  } catch (e) {
+    addToast(`Couldn't save: ${String(e)}`, 'error');
+    return false;
+  }
+}
+
+const wordCount = (t: string) => (t.trim() ? t.trim().split(/\s+/).length : 0);
+
+// ── Batch rename ────────────────────────────────────────────
+
+type RenameMode = 'replace' | 'add' | 'format';
+const QUICK_REPLACE: { label: string; find: string; replace: string; regex: boolean }[] = [
+  { label: 'Spaces → dashes', find: ' ', replace: '-', regex: false },
+  { label: 'Underscores → spaces', find: '_', replace: ' ', regex: false },
+  { label: 'Remove “ copy”', find: ' copy( \\d+)?(\\.[^.]*)?$', replace: '${2}', regex: true },
+  { label: 'Remove “ (1)”', find: ' ?\\(\\d+\\)(\\.[^.]*)?$', replace: '${1}', regex: true },
+];
+const FORMAT_PRESETS: [string, string][] = [['{name} {n}', 'Name + number'], ['Photo {n}', 'Photo 1, 2, 3'], ['{date} {name}', 'Date first']];
+const TOKENS: [string, string][] = [['{name}', 'Name'], ['{n}', 'Number'], ['{date}', 'Date changed'], ['{ext}', 'Extension']];
+const today = () => new Date().toISOString().slice(0, 10);
+
+export function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const applyBatchRename = useAppStore(s => s.applyBatchRename);
+  const [mode, setMode] = useState<RenameMode>('replace');
+  const [find, setFind] = useState('');
+  const [replace, setReplace] = useState('');
+  const [useRegex, setUseRegex] = useState(false);
+  const [addText, setAddText] = useState('');
+  const [addPos, setAddPos] = useState<'before' | 'after'>('after');
+  const [pattern, setPattern] = useState('{name} {n}');
+  const [start, setStart] = useState(1);
+  const [pad, setPad] = useState(String(paths.length).length);
+  const [items, setItems] = useState<RenamePreviewItem[]>([]);
+  const [applying, setApplying] = useState(false);
+  const patternRef = useRef<HTMLInputElement>(null);
+
+  const rule: RenameRule = useMemo(() => {
+    switch (mode) {
+      case 'replace': return { mode, find, replace, regex: useRegex };
+      case 'add': return { mode, text: addText, position: addPos };
+      default: return { mode, pattern, start, pad };
+    }
+  }, [mode, find, replace, useRegex, addText, addPos, pattern, start, pad]);
+
+  // Debounced live preview: the whole point of the dialog.
+  useEffect(() => {
+    let dead = false;
+    const t = setTimeout(async () => {
+      try {
+        const res: RenamePreviewItem[] = await invoke('rename_preview', { paths, rule });
+        if (!dead) setItems(res);
+      } catch (e) {
+        if (!dead) setItems(paths.map(p => ({ from: p, to: p, error: String(e) })));
+      }
+    }, 160);
+    return () => { dead = true; clearTimeout(t); };
+  }, [paths, rule]);
+
+  // Nothing typed yet: show the names as they are, not a wall of errors.
+  const idle = (mode === 'replace' && !find) || (mode === 'add' && !addText) || (mode === 'format' && !pattern.trim());
+  const rows = idle || !items.length ? paths.map(p => ({ from: p, to: p, error: null })) : items;
+  const renameable = idle ? [] : items.filter(i => !i.error && i.to !== i.from);
+  const errors = idle ? [] : items.filter(i => i.error);
+  const unchanged = rows.length - renameable.length - errors.length;
+
+  const insertToken = (tok: string) => {
+    const el = patternRef.current;
+    const at = el?.selectionStart ?? pattern.length;
+    const end = el?.selectionEnd ?? at;
+    setPattern(pattern.slice(0, at) + tok + pattern.slice(end));
+    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(at + tok.length, at + tok.length); });
+  };
+
+  const apply = async () => {
+    setApplying(true);
+    const res = await applyBatchRename(renameable.map(i => [i.from, i.to] as [string, string]));
+    setApplying(false);
+    if (res && !res.failed.length) onClose();
+  };
+
+  const sample = String(start).padStart(pad, '0');
+  return (
+    <Modal title="Rename" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'item')} onClose={onClose} size="lg" className="ft-modal"
+      note={idle ? 'The preview updates as you type.' : <>
+        <b>{plural(renameable.length, 'item')}</b> will be renamed{unchanged ? ` · ${unchanged} stay the same` : ''}
+        {errors.length ? <> · <span className="hash-miss">{errors.length} can't be</span></> : ''}. ⌘Z undoes it.
+      </>}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={!renameable.length || applying} onClick={() => void apply()}>
+          {applying ? 'Renaming…' : renameable.length ? `Rename ${plural(renameable.length, 'Item')}` : 'Rename'}
+        </button>
+      </>}>
+      <ModeTabs modes={[['replace', 'Replace text'], ['add', 'Add text'], ['format', 'New name + number']] as const} value={mode} onChange={setMode} />
+
+      {mode === 'replace' && (
+        <div className="br-panel">
+          <div className="br-fields">
+            <Field label="Find" stack>
+              <input className="modal-input" value={find} onChange={e => setFind(e.target.value)} autoFocus spellCheck={false} placeholder="Text in the names" />
+            </Field>
+            <span className="br-arrow" aria-hidden="true">→</span>
+            <Field label="Replace with" stack>
+              <input className="modal-input" value={replace} onChange={e => setReplace(e.target.value)} spellCheck={false} placeholder="Leave empty to remove it" />
+            </Field>
+          </div>
+          <div className="br-row">
+            <div className="chip-row">
+              {QUICK_REPLACE.map(q => (
+                <button key={q.label} className="chip" onClick={() => { setFind(q.find); setReplace(q.replace); setUseRegex(q.regex); }}>{q.label}</button>
+              ))}
+            </div>
+            <label className="tool-check" title="Regular expression: . * + ? ( ) [ ] have special meaning">
+              <input type="checkbox" checked={useRegex} onChange={e => setUseRegex(e.target.checked)} />Pattern (regex)
+            </label>
+          </div>
+        </div>
+      )}
+
+      {mode === 'add' && (
+        <div className="br-panel">
+          <div className="br-fields br-fields-add">
+            <Field label="Text to add" stack>
+              <input className="modal-input" value={addText} onChange={e => setAddText(e.target.value)} autoFocus spellCheck={false} placeholder="e.g. “ final” or “2024 ”" />
+            </Field>
+            <Field label="Where" stack>
+              <ModeTabs modes={[['before', 'At the start'], ['after', 'At the end']] as const} value={addPos} onChange={setAddPos} />
+            </Field>
+          </div>
+          <div className="chip-row">
+            <button className="chip" onClick={() => setAddText(addPos === 'before' ? `${today()} ` : ` ${today()}`)}>Today's date</button>
+            <button className="chip" onClick={() => setAddText(addPos === 'before' ? 'Copy of ' : ' copy')}>{addPos === 'before' ? '“Copy of ”' : '“ copy”'}</button>
+            <button className="chip" onClick={() => setAddText(addPos === 'before' ? 'FINAL ' : ' FINAL')}>“FINAL”</button>
+          </div>
+          <div className="tool-hint">Added before the extension, so “report.pdf” stays a PDF.</div>
+        </div>
+      )}
+
+      {mode === 'format' && (
+        <div className="br-panel">
+          <Field label="New name" stack>
+            <input ref={patternRef} className="modal-input br-pattern" value={pattern} onChange={e => setPattern(e.target.value)} autoFocus spellCheck={false} />
+          </Field>
+          <div className="br-row">
+            <div className="chip-row">
+              <span className="tool-hint">Insert:</span>
+              {TOKENS.map(([tok, label]) => <button key={tok} className="chip" onClick={() => insertToken(tok)} title={tok}>{label}</button>)}
+            </div>
+            <div className="chip-row">
+              <span className="tool-hint">Try:</span>
+              {FORMAT_PRESETS.map(([p, label]) => <button key={p} className={`chip${pattern === p ? ' active' : ''}`} onClick={() => setPattern(p)}>{label}</button>)}
+            </div>
+          </div>
+          <div className="br-row br-numbers">
+            <Field label="Start at"><Stepper value={start} onChange={setStart} min={0} max={99999} label="Start number" /></Field>
+            <Field label="Digits"><Stepper value={pad} onChange={setPad} min={1} max={6} label="Digits" /></Field>
+            <span className="tool-hint">Numbers look like “{sample}”. The extension is kept unless you add a “.” yourself.</span>
+          </div>
+        </div>
+      )}
+
+      <div className="ft-list br-list">
+        <div className="br-head"><span>Now</span><span /><span>After</span></div>
+        {rows.map(i => {
+          const a = basename(i.from);
+          const b = basename(i.to);
+          const changed = !i.error && a !== b;
+          const [pre, del, ins, post] = lineDiff(a, b);
+          return (
+            <div key={i.from} className={`br-item${i.error ? ' err' : changed ? ' changed' : ' same'}`}>
+              <span className="br-from" title={i.from}><FileIcon type={kindOf(a)} size={14} />{a}</span>
+              <span className="br-to-arrow" aria-hidden="true">→</span>
+              <span className="br-to rp-diff" title={i.error ?? i.to}>
+                {i.error ? `⚠ ${i.error}` : changed ? <>{pre}<del>{del}</del><ins>{ins}</ins>{post}</> : <span className="br-unchanged">{b}</span>}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </Modal>
+  );
+}
+
+// ── PDF redact ──────────────────────────────────────────────
+
+export function PdfRedactModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const { pdfRedact } = useAppStore();
+  const [terms, setTerms] = useState<string[]>([]);
+  const [input, setInput] = useState('');
+  const [detected, setDetected] = useState<string[] | null>(null);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [scanning, setScanning] = useState(false);
+  const [scanErr, setScanErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const scan = async () => {
+    setScanning(true);
+    setScanErr(null);
+    try {
+      const found: string[] = await invoke('pdf_detect_sensitive', { path });
+      setDetected(found);
+      setChecked(new Set(found));
+    } catch (e) {
+      setScanErr(String(e));
+    }
+    setScanning(false);
+  };
+  const addTerm = () => {
+    const t = input.trim();
+    if (t && !terms.includes(t)) setTerms([...terms, t]);
+    setInput('');
+  };
+  const toggle = (d: string) => setChecked(s => { const n = new Set(s); if (n.has(d)) n.delete(d); else n.add(d); return n; });
+  const all = [...terms, ...[...checked].filter(c => !terms.includes(c))];
+
+  const run = async () => {
+    setBusy(true);
+    if (await pdfRedact(path, all, false)) onClose();
+    setBusy(false);
+  };
+
+  return (
+    <Modal title="Black Out Text" subtitle={basename(path)} onClose={onClose} size="md" className="ft-modal"
+      note={<>Saves <b>“{outName(path, 'redacted', 'pdf')}”</b> next to the original, which isn't changed.</>}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary danger" disabled={busy || !all.length} onClick={() => void run()}>
+          {busy ? 'Redacting…' : all.length ? `Black Out ${plural(all.length, 'Item')}` : 'Black Out'}
+        </button>
+      </>}>
+      <div className="modal-text">
+        Every place a word or number appears gets a solid black box, and the text under it is removed from the copy for good. Searching or copying can't bring it back.
+      </div>
+      <Field label="Words, names or numbers to remove" stack>
+        <div className="rd-add">
+          <input className="modal-input" placeholder="Type one and press Return" value={input} autoFocus
+            onChange={e => setInput(e.target.value)} spellCheck={false} onKeyDown={e => { if (e.key === 'Enter') addTerm(); }} />
+          <button className="btn btn-ghost" onClick={addTerm} disabled={!input.trim()}>Add</button>
+        </div>
+      </Field>
+      {terms.length > 0 && (
+        <div className="chip-row rd-terms">
+          {terms.map(t => (
+            <span key={t} className="rd-term">
+              {t}
+              <button aria-label={`Remove ${t}`} onClick={() => setTerms(terms.filter(x => x !== t))}>×</button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="rd-detect">
+        <div className="rd-detect-head">
+          <div>
+            <b>Find personal details for me</b>
+            <span>Emails, phone numbers, card and ID numbers in the text.</span>
+          </div>
+          <button className="btn btn-ghost btn-sm" disabled={scanning} onClick={() => void scan()}>
+            {scanning ? 'Looking…' : detected ? 'Look Again' : 'Look Now'}
+          </button>
+        </div>
+        {scanErr && <div className="tool-hint hash-miss">{scanErr}</div>}
+        {detected && (detected.length === 0 ? (
+          <div className="tool-hint">Nothing that looks personal was found. Scanned pages without real text can't be checked.</div>
+        ) : (
+          <div className="rd-found">
+            {detected.map(d => (
+              <label key={d} className={`rd-found-item${checked.has(d) ? ' on' : ''}`}>
+                <input type="checkbox" checked={checked.has(d)} onChange={() => toggle(d)} />
+                <code>{d}</code>
+              </label>
+            ))}
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+// ── Document compare ────────────────────────────────────────
+
+type DiffChunk = { kind: 'lines'; lines: DocDiff['lines'] } | { kind: 'gap'; count: number };
+const CONTEXT = 2;
+
+/** Changed lines with a little context; long unchanged runs fold into a gap. */
+function foldDiff(lines: DocDiff['lines'], all: boolean): DiffChunk[] {
+  if (all) return [{ kind: 'lines', lines }];
+  const keep = lines.map(() => false);
+  lines.forEach((l, i) => {
+    if (l.tag === 'same') return;
+    for (let k = Math.max(0, i - CONTEXT); k <= Math.min(lines.length - 1, i + CONTEXT); k++) keep[k] = true;
+  });
+  const out: DiffChunk[] = [];
+  let run: DocDiff['lines'] = [];
+  let gap = 0;
+  lines.forEach((l, i) => {
+    if (keep[i]) {
+      if (gap) { out.push({ kind: 'gap', count: gap }); gap = 0; }
+      run.push(l);
+    } else {
+      if (run.length) { out.push({ kind: 'lines', lines: run }); run = []; }
+      gap++;
+    }
+  });
+  if (run.length) out.push({ kind: 'lines', lines: run });
+  if (gap) out.push({ kind: 'gap', count: gap });
+  return out;
+}
+
+export function CompareModal({ paths, onClose }: { paths: [string, string]; onClose: () => void }) {
+  const [diff, setDiff] = useState<DocDiff | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+
+  useEffect(() => {
+    let dead = false;
+    invoke<DocDiff>('doc_compare', { a: paths[0], b: paths[1] })
+      .then(d => { if (!dead) setDiff(d); })
+      .catch(e => { if (!dead) setErr(String(e)); });
+    return () => { dead = true; };
+  }, [paths]);
+
+  const chunks = useMemo(() => (diff ? foldDiff(diff.lines, all) : []), [diff, all]);
+
+  return (
+    <Modal title="Compare Documents" onClose={onClose} size="xl" className="ft-modal cd-modal"
+      note={<>Lines marked <span className="cd-key cd-key-del">−</span> are only in the first file, <span className="cd-key cd-key-add">+</span> only in the second.</>}
+      footer={<button className="btn btn-primary" onClick={onClose}>Done</button>}>
+      <div className="cd-files">
+        <span className="cd-file cd-a"><span className="cd-tag">−</span><FileIcon type={kindOf(paths[0])} size={16} /><b>{basename(paths[0])}</b></span>
+        <span className="cd-vs">vs</span>
+        <span className="cd-file cd-b"><span className="cd-tag">+</span><FileIcon type={kindOf(paths[1])} size={16} /><b>{basename(paths[1])}</b></span>
+      </div>
+      {err ? (
+        <ErrorCard title="Couldn't compare these" text={err} />
+      ) : !diff ? (
+        <Loading text="Reading both documents…" />
+      ) : diff.identical ? (
+        <div className="validate-card ok">
+          <span className="validate-icon" aria-hidden="true">✓</span>
+          <div><b>The text is identical</b><div className="tool-hint">Formatting, images or metadata may still differ.</div></div>
+        </div>
+      ) : (
+        <>
+          <div className="cd-bar">
+            <span className="cd-stat cd-stat-add">+{diff.added.toLocaleString()} added</span>
+            <span className="cd-stat cd-stat-del">−{diff.removed.toLocaleString()} removed</span>
+            <span style={{ flex: 1 }} />
+            <ModeTabs modes={[['changes', 'Changes only'], ['all', 'Whole document']] as const} value={all ? 'all' : 'changes'} onChange={v => setAll(v === 'all')} />
+          </div>
+          <div className="ft-list cd-list">
+            {chunks.map((c, ci) => c.kind === 'gap' ? (
+              <button key={ci} className="cd-gap" onClick={() => setAll(true)}>⋯ {plural(c.count, 'unchanged line')}</button>
+            ) : c.lines.map((l, i) => (
+              <div key={`${ci}-${i}`} className={`diff-line ${l.tag}`}>
+                <span className="diff-sign">{l.tag === 'added' ? '+' : l.tag === 'removed' ? '−' : ' '}</span>
+                <span className="diff-text">{l.text || ' '}</span>
+              </div>
+            )))}
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+// ── Text results: OCR and transcripts ───────────────────────
+
+function TextResult({ text, empty }: { text: string; empty: string }) {
+  return text.trim()
+    ? <textarea className="modal-input tr-text" readOnly value={text} aria-label="Recognized text" />
+    : <div className="ft-empty">{empty}</div>;
+}
+
+export function OcrTextModal({ path, text, onClose }: { path: string; text: string; onClose: () => void }) {
+  const copy = useCopy();
+  const out = `${path.replace(/\.[^.]+$/, '')} ocr.txt`;
+  return (
+    <Modal title="Text Found in Image" subtitle={basename(path)} onClose={onClose} size="lg" className="ft-modal"
+      note={<>{plural(wordCount(text), 'word')} · Save writes <b>“{basename(out)}”</b> next to the original.</>}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+        <button className="btn btn-ghost" disabled={!text.trim()} onClick={() => copy(text, 'Copied the text')}>Copy Text</button>
+        <button className="btn btn-primary" disabled={!text.trim()} onClick={() => void saveText(out, text).then(ok => { if (ok) onClose(); })}>Save as Text File</button>
+      </>}>
+      <TextResult text={text} empty="No text was recognized." />
+    </Modal>
+  );
+}
+
+export function TranscribeModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const toolRun = useAppStore(st => st.toolRun);
+  const copy = useCopy();
+  const [text, setText] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [srtBusy, setSrtBusy] = useState(false);
+  const out = `${path.replace(/\.[^.]+$/, '')} transcript.txt`;
+
+  useEffect(() => {
+    let live = true;
+    invoke<string>('transcribe_file', { path, save: false })
+      .then(t => { if (live) setText(t); })
+      .catch(e => { if (live) setErr(String(e)); });
+    return () => { live = false; };
+  }, [path]);
+
+  const saveSrt = async () => {
+    setSrtBusy(true);
+    const o = await toolRun('transcribe_file', { path, save: false, format: 'srt' }, 'Saved subtitles for');
+    setSrtBusy(false);
+    if (o) onClose();
+  };
+  const ready = text !== null && !!text.trim();
+
+  return (
+    <Modal title="Transcript" subtitle={basename(path)} onClose={onClose} size="lg" className="ft-modal"
+      note={ready ? <>{plural(wordCount(text), 'word')} · Saves next to the original as <b>“{basename(out)}”</b> or subtitles (.srt).</> : 'Runs on this Mac; nothing is uploaded.'}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+        {ready && <>
+          <button className="btn btn-ghost" onClick={() => copy(text, 'Copied the transcript')}>Copy</button>
+          <button className="btn btn-ghost" disabled={srtBusy} onClick={() => void saveSrt()}>{srtBusy ? 'Timing…' : 'Save Subtitles'}</button>
+          <button className="btn btn-primary" onClick={() => void saveText(out, text).then(ok => { if (ok) onClose(); })}>Save as Text File</button>
+        </>}
+      </>}>
+      {err ? <ErrorCard title="Couldn't transcribe" text={err} />
+        : text === null ? <Loading text="Listening… the first time, macOS may ask for Speech Recognition access." />
+          : <TextResult text={text} empty="No speech was heard in this file." />}
+    </Modal>
+  );
+}
+
+// ── Metadata ────────────────────────────────────────────────
+
+const PERSONAL = /gps|latitude|longitude|location|altitude|author|creator|artist|copyright|serial|camera|make|model|lens|software|comment|keywords|where ?from|wherefroms/i;
+/** Raw bytes decoded as text: control characters or replacement marks. */
+const looksBinary = (v: string) => /[\u0000-\u0008\u000E-\u001F\uFFFD]/.test(v);
+
+export function MetaModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const { sanitizeFile } = useAppStore();
+  const copy = useCopy();
+  const [groups, setGroups] = useState<MetaGroup[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let dead = false;
+    invoke<MetaGroup[]>('file_metadata', { path })
+      .then(g => { if (!dead) setGroups(g); })
+      .catch(e => { if (!dead) setErr(String(e)); });
+    return () => { dead = true; };
+  }, [path]);
+
+  const needle = q.trim().toLowerCase();
+  const shown = (groups ?? []).map(g => ({
+    ...g, items: g.items.filter(([k, v]) => !needle || k.toLowerCase().includes(needle) || v.toLowerCase().includes(needle)),
+  })).filter(g => g.items.length || !needle);
+  const personal = (groups ?? []).flatMap(g => g.items).filter(([k]) => PERSONAL.test(k)).length;
+  const asText = (groups ?? []).map(g => `${g.group}\n${g.items.map(([k, v]) => `  ${k}: ${v}`).join('\n')}`).join('\n\n');
+  const clean = async () => { setBusy(true); if (await sanitizeFile(path)) onClose(); setBusy(false); };
+
+  return (
+    <Modal title="Hidden Details" subtitle={basename(path)} onClose={onClose} size="lg" className="ft-modal"
+      note={<>Clean Copy saves <b>“{outName(path, 'clean')}”</b> without any of this. The original keeps it.</>}
+      footer={<>
+        <button className="btn btn-ghost" disabled={!groups} onClick={() => copy(asText, 'Copied all details')}>Copy All</button>
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+        <button className="btn btn-primary" disabled={busy} onClick={() => void clean()}>{busy ? 'Cleaning…' : 'Save Clean Copy'}</button>
+      </>}>
+      {err ? <ErrorCard text={err} /> : !groups ? <Loading text="Reading the file's details…" /> : (
+        <>
+          <div className="md-bar">
+            <input className="modal-input dp-filter" placeholder="Filter" value={q} onChange={e => setQ(e.target.value)} spellCheck={false} aria-label="Filter details" />
+            {personal > 0 && <span className="md-personal">{plural(personal, 'detail')} could identify you, where it was made, or with what</span>}
+          </div>
+          {shown.map(g => (
+            <div key={g.group} className="md-group">
+              <div className="md-group-title">{g.group}<span>{g.items.length || ''}</span></div>
+              {g.items.length === 0 ? <div className="md-row md-none">Nothing here</div> : g.items.map(([k, v]) => (
+                <div key={k} className={`md-row${PERSONAL.test(k) ? ' personal' : ''}`}>
+                  <span className="md-key">{k}</span>
+                  <span className="md-val" title={looksBinary(v) ? undefined : v}>{looksBinary(v) ? <i className="md-none">binary data</i> : v}</span>
+                  <button className="md-copy" onClick={() => copy(v, `Copied ${k}`)} aria-label={`Copy ${k}`} title="Copy">⧉</button>
+                </div>
+              ))}
+            </div>
+          ))}
+          {needle && shown.length === 0 && <div className="ft-empty">Nothing matches “{q}”.</div>}
+        </>
+      )}
+    </Modal>
+  );
+}
+
+// ── Ask AI (agent CLI) ──────────────────────────────────────
+
+const QUICK_ASK = ['Summarize this briefly', 'What are the key points?', 'List any action items', 'What is this file for?'];
+
+export function AiModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const { aiAgents, ensureAiAgents, askAi } = useAppStore();
+  const copy = useCopy();
+  const [agent, setAgent] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState('');
+  const [asked, setAsked] = useState('');
+  const [answer, setAnswer] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { void ensureAiAgents(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const installed = (aiAgents ?? []).filter(a => a.installed);
+  const current = agent ?? installed[0]?.id ?? 'claude';
+
+  const ask = async (p?: string) => {
+    const q = (p ?? prompt).trim();
+    if (!q || busy) return;
+    setBusy(true);
+    setAnswer(null);
+    setAsked(q);
+    const text = await askAi(paths, q, current);
+    setBusy(false);
+    setAnswer(text);
+  };
+
+  return (
+    <Modal title="Ask AI" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'file')} onClose={onClose} size="lg" className="ft-modal"
+      note={installed.length ? `Runs ${installed.find(a => a.id === current)?.name ?? current} on this Mac with the selected files.` : undefined}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+        <button className="btn btn-primary" disabled={busy || !prompt.trim() || installed.length === 0} onClick={() => void ask()}>
+          {busy ? 'Thinking…' : 'Ask  ⌘↩'}
+        </button>
+      </>}>
+      <FileChips paths={paths} />
+      {aiAgents === null ? <Loading text="Looking for AI tools on this Mac…" /> : installed.length === 0 ? (
+        <ErrorCard title="No AI tool found" text="Install Claude Code, Codex or Gemini CLI (e.g. “npm i -g @anthropic-ai/claude-code”), then open this again." />
+      ) : (
+        <>
+          {aiAgents.length > 1 && (
+            <div className="ai-agents" role="radiogroup" aria-label="AI tool">
+              {aiAgents.map(a => (
+                <button key={a.id} role="radio" aria-checked={current === a.id} disabled={!a.installed}
+                  className={`chip${current === a.id ? ' active' : ''}`} onClick={() => setAgent(a.id)}
+                  title={a.installed ? undefined : 'Not installed'}>{a.name}</button>
+              ))}
+            </div>
+          )}
+          <textarea className="modal-input ai-prompt" placeholder="Ask anything about the file…" value={prompt} autoFocus
+            onChange={e => setPrompt(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void ask(); }} />
+          <div className="chip-row" style={{ margin: 0 }}>
+            {QUICK_ASK.map(q => <button key={q} className="chip" disabled={busy} onClick={() => { setPrompt(q); void ask(q); }}>{q}</button>)}
+          </div>
+          {(busy || answer !== null) && (
+            <div className="ai-answer">
+              <div className="ai-answer-head">
+                <span className="ai-q">{asked}</span>
+                {answer && <button className="btn btn-ghost btn-sm" onClick={() => copy(answer, 'Copied the answer')}>Copy</button>}
+              </div>
+              {busy ? <Loading text="Thinking… this can take up to a minute." /> : answer
+                ? <div className="ai-text">{answer}</div>
+                : <div className="tool-hint hash-miss">No answer came back.</div>}
+            </div>
+          )}
+        </>
+      )}
+    </Modal>
+  );
+}
+
+// ── Workflow ────────────────────────────────────────────────
+
+interface WfStep { id: string; label: string; desc: string; forExts: 'pdf' | 'img' | 'any' }
+const WF_STEPS: WfStep[] = [
+  { id: 'ocr', label: 'Make searchable', desc: 'Recognize text in scanned PDFs', forExts: 'pdf' },
+  { id: 'pdfCompress', label: 'Compress PDF', desc: 'Balanced quality, smaller file', forExts: 'pdf' },
+  { id: 'toPdf', label: 'Convert to PDF', desc: 'One PDF per file', forExts: 'any' },
+  { id: 'toJpg', label: 'Convert to JPG', desc: 'Small, works everywhere', forExts: 'img' },
+  { id: 'toPng', label: 'Convert to PNG', desc: 'Lossless', forExts: 'img' },
+  { id: 'stripMeta', label: 'Remove photo details', desc: 'Location, camera and dates', forExts: 'img' },
+  { id: 'sanitize', label: 'Clean copy', desc: 'Strip all hidden details', forExts: 'any' },
+  { id: 'zip', label: 'Add to ZIP', desc: 'Bundle the results', forExts: 'any' },
+];
+const IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff', 'tif', 'heic', 'heif', 'webp', 'avif']);
+
+export function WorkflowModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const { runWorkflow } = useAppStore();
+  const exts = paths.map(extOf);
+  const allPdf = exts.length > 0 && exts.every(e => e === 'pdf');
+  const allImg = exts.length > 0 && exts.every(e => IMG_EXTS.has(e));
+  const applicable = WF_STEPS.filter(s => s.forExts === 'any' || (s.forExts === 'pdf' && allPdf) || (s.forExts === 'img' && allImg));
+
+  // An array, not a set: steps run in the order they were picked.
+  const [order, setOrder] = useState<string[]>([]);
+  const [status, setStatus] = useState<Record<string, 'run' | 'ok' | 'err'>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [running, setRunning] = useState(false);
+  const [done, setDone] = useState(false);
+
+  const toggle = (id: string) => setOrder(o => (o.includes(id) ? o.filter(x => x !== id) : [...o, id]));
+  const run = async () => {
+    setRunning(true);
+    setDone(false);
+    setStatus({});
+    setErrors({});
+    await runWorkflow(paths, order, (step, st, detail) => {
+      setStatus(s => ({ ...s, [step]: st }));
+      if (st === 'err' && detail) setErrors(e => ({ ...e, [step]: detail }));
+    });
+    setRunning(false);
+    setDone(true);
+  };
+
+  return (
+    <Modal title="Workflow" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'file')} onClose={onClose} size="md" className="ft-modal"
+      note={order.length ? <>Runs <b>{order.map(id => WF_STEPS.find(s => s.id === id)?.label).join(' → ')}</b>. New files go next to the originals.</> : 'Tick steps in the order they should run.'}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>{done ? 'Close' : 'Cancel'}</button>
+        <button className="btn btn-primary" disabled={running || order.length === 0} onClick={() => void run()}>
+          {running ? 'Running…' : done ? 'Run Again' : order.length ? `Run ${plural(order.length, 'Step')}` : 'Run'}
+        </button>
+      </>}>
+      <FileChips paths={paths} />
+      <div className="wf-list">
+        {applicable.map(s => {
+          const at = order.indexOf(s.id);
+          const st = status[s.id];
+          return (
+            <label key={s.id} className={`wf-step${at >= 0 ? ' on' : ''}`}>
+              <input type="checkbox" disabled={running} checked={at >= 0} onChange={() => toggle(s.id)} />
+              <span className="wf-num">{at >= 0 ? at + 1 : ''}</span>
+              <span className="wf-text"><b>{s.label}</b><span>{errors[s.id] ?? s.desc}</span></span>
+              <span className={`wf-status ${st ?? ''}`}>
+                {st === 'run' ? <span className="spinner" /> : st === 'ok' ? '✓ Done' : st === 'err' ? '✕ Failed' : ''}
+              </span>
+            </label>
+          );
+        })}
+      </div>
+    </Modal>
+  );
+}
+
+// ── Content search (Spotlight) ──────────────────────────────
+
+export function FindModal({ dir, onClose }: { dir: string; onClose: () => void }) {
+  const { navigate } = useAppStore();
+  const [q, setQ] = useState('');
+  const [results, setResults] = useState<string[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const seq = useRef(0);
+
+  // Search as you type, a beat after the last key.
+  useEffect(() => {
+    const query = q.trim();
+    if (query.length < 2) { setResults(null); setSearching(false); return; }
+    const n = ++seq.current;
+    setSearching(true);
+    const t = setTimeout(() => {
+      invoke<string[]>('content_search', { dir, query })
+        .then(r => { if (n === seq.current) { setResults(r); setErr(null); } })
+        .catch(e => { if (n === seq.current) setErr(String(e)); })
+        .finally(() => { if (n === seq.current) setSearching(false); });
+    }, 350);
+    return () => clearTimeout(t);
+  }, [q, dir]);
+
+  const open = (p: string) => {
+    void navigate(dirname(p)).then(() => useAppStore.setState({ selected: new Set([p]), cursorPath: p, anchorPath: p }));
+    onClose();
+  };
+  const relDir = (p: string) => { const d = dirname(p); return d === dir ? '' : d.startsWith(`${dir}/`) ? d.slice(dir.length + 1) : d; };
+
+  return (
+    <Modal title="Search Inside Files" subtitle={`In “${basename(dir) || dir}” and its subfolders`} onClose={onClose} size="lg" className="ft-modal"
+      note="Uses Spotlight, so it finds words inside documents, PDFs and notes. Click a result to show it."
+      footer={<button className="btn btn-primary" onClick={onClose}>Done</button>}>
+      <div className="fs-search">
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M11 11l3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+        <input className="modal-input" placeholder="Words or a phrase inside the files" value={q} autoFocus spellCheck={false}
+          onChange={e => setQ(e.target.value)} aria-label="Search text" />
+        {searching && <span className="spinner" />}
+      </div>
+      {err ? <ErrorCard title="Search failed" text={err} /> : results === null ? (
+        <div className="ft-empty">Type at least two letters.<span>Results appear as you type.</span></div>
+      ) : results.length === 0 ? (
+        <div className="ft-empty">No files contain “{q.trim()}”.<span>Spotlight may still be indexing new files, or this folder may be excluded.</span></div>
+      ) : (
+        <>
+          <div className="tool-hint">{plural(results.length, 'file')}</div>
+          <div className="ft-list fs-list">
+            {results.map(p => (
+              <button type="button" key={p} className="fs-row" onClick={() => open(p)} title={p}>
+                <FileIcon type={kindOf(p)} size={20} />
+                <span className="lo-name"><span>{basename(p)}</span>{relDir(p) && <small>{relDir(p)}</small>}</span>
+                <span className="fs-go">Show</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+// ── Convert to PDF ──────────────────────────────────────────
+
+const OFFICE = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'pages', 'numbers', 'key']);
+
+export function ToPdfModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const convertToPdf = useAppStore(s => s.convertToPdf);
+  const [busy, setBusy] = useState(false);
+  const run = async () => { setBusy(true); await convertToPdf(paths); setBusy(false); onClose(); };
+  const office = paths.some(p => OFFICE.has(extOf(p)));
+  return (
+    <Modal title="Convert to PDF" subtitle={plural(paths.length, 'file')} onClose={onClose} size="md" className="ft-modal"
+      note={paths.length === 1 ? <>Saves <b>“{stemOf(paths[0])}.pdf”</b> next to the original.</> : <>Saves a PDF next to each file. The originals stay.</>}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={busy} onClick={() => void run()}>{busy ? 'Converting…' : paths.length === 1 ? 'Convert' : `Convert ${paths.length} Files`}</button>
+      </>}>
+      <div className="ft-list br-list">
+        {paths.slice(0, 50).map(p => (
+          <div key={p} className="br-item changed">
+            <span className="br-from"><FileIcon type={kindOf(p)} size={14} />{basename(p)}</span>
+            <span className="br-to-arrow">→</span>
+            <span className="br-to"><FileIcon type="pdf" size={14} /> {stemOf(p)}.pdf</span>
+          </div>
+        ))}
+        {paths.length > 50 && <div className="br-item og-more">and {paths.length - 50} more</div>}
+      </div>
+      {office && <div className="tool-hint">Word, Excel and PowerPoint files keep their layout when LibreOffice is installed. Without it, only the text is kept.</div>}
+    </Modal>
+  );
+}
+
+// ── Checksums ───────────────────────────────────────────────
+
+export function ChecksumsModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const copy = useCopy();
+  const [hashes, setHashes] = useState<HashEntry[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [expected, setExpected] = useState('');
+
+  useEffect(() => {
+    let dead = false;
+    invoke<HashEntry[]>('hash_file', { path })
+      .then(h => { if (!dead) setHashes(h); })
+      .catch(e => { if (!dead) setErr(String(e)); });
+    return () => { dead = true; };
+  }, [path]);
+
+  // Checked right here as you paste: no button, no round trip.
+  const want = expected.trim().toLowerCase().replace(/\s+/g, '');
+  const match = want && hashes ? hashes.find(h => h.hex.toLowerCase() === want) : undefined;
+
+  return (
+    <Modal title="Checksums" subtitle={basename(path)} onClose={onClose} size="md" className="ft-modal"
+      note="Compare with the checksum on the download page to be sure the file arrived intact."
+      footer={<button className="btn btn-primary" onClick={onClose}>Done</button>}>
+      <Field label="Checksum to check against" stack>
+        <input className="modal-input ck-input" placeholder="Paste it here" value={expected} autoFocus spellCheck={false}
+          onChange={e => setExpected(e.target.value)} />
+      </Field>
+      {want && hashes && (match ? (
+        <div className="validate-card ok">
+          <span className="validate-icon" aria-hidden="true">✓</span>
+          <div><b>It matches ({match.algo})</b><div className="tool-hint">This is exactly the file that checksum describes.</div></div>
+        </div>
+      ) : (
+        <div className="validate-card bad">
+          <span className="validate-icon" aria-hidden="true">!</span>
+          <div><b>It doesn't match</b><div className="tool-hint">The file differs from the one that checksum came from — or it was copied incompletely. Check you pasted the whole value.</div></div>
+        </div>
+      ))}
+      {err ? <ErrorCard text={err} /> : !hashes ? <Loading text="Reading the whole file…" /> : (
+        <div className="ck-list">
+          {hashes.map(h => (
+            <div key={h.algo} className={`ck-row${match?.algo === h.algo ? ' on' : ''}`}>
+              <span className="ck-algo">{h.algo}</span>
+              <code className="ck-hex" title={h.hex}>{h.hex}</code>
+              <button className="btn btn-ghost btn-sm" onClick={() => copy(h.hex, `Copied ${h.algo}`)}>Copy</button>
+            </div>
+          ))}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+// ── Secure delete ───────────────────────────────────────────
+
+const PASSES: [number, string, string][] = [
+  [1, 'Once', 'Zeros over the data. Enough for almost everyone.'],
+  [3, '3 times', 'Slower, for extra peace of mind.'],
+  [7, '7 times', 'Slowest. Old government standard.'],
+];
+
+export function SecureDeleteModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const secureDelete = useAppStore(s => s.secureDelete);
+  const [passes, setPasses] = useState(1);
+  const [confirmText, setConfirmText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const ok = confirmText.trim().toLowerCase() === 'delete';
+
+  const run = async () => {
+    if (!ok) return;
+    setBusy(true);
+    if (await secureDelete(paths, passes)) onClose();
+    setBusy(false);
+  };
+
+  return (
+    <Modal title="Erase Permanently" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'file')} onClose={onClose} size="md" className="ft-modal"
+      note={<b className="hash-miss">This can't be undone and skips the Trash.</b>}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary danger" disabled={busy || !ok} onClick={() => void run()}>{busy ? 'Erasing…' : `Erase ${plural(paths.length, 'File')}`}</button>
+      </>}>
+      <FileChips paths={paths} />
+      <div className="sd-warn">
+        The contents are written over before the file is removed, so recovery tools can't bring it back. On SSDs the drive may keep old copies internally; FileVault encryption is what fully protects those.
+      </div>
+      <div className="opt-cards sd-passes" role="radiogroup" aria-label="Overwrite">
+        {PASSES.map(([n, title, desc]) => (
+          <button key={n} role="radio" aria-checked={passes === n} className={`opt-card${passes === n ? ' on' : ''}`} onClick={() => setPasses(n)}>
+            <b>{title}</b><span>{desc}</span>
+          </button>
+        ))}
+      </div>
+      <Field label={'Type “delete” to confirm'} stack>
+        <input className="modal-input" value={confirmText} onChange={e => setConfirmText(e.target.value)} spellCheck={false} autoComplete="off"
+          onKeyDown={e => { if (e.key === 'Enter') void run(); }} />
+      </Field>
+    </Modal>
+  );
+}
+
+// ── Compress ────────────────────────────────────────────────
+
+type ArchiveFmt = 'zip' | '7z' | 'tar.gz';
+const FORMATS: [ArchiveFmt, string, string][] = [
+  ['zip', 'ZIP', 'Opens on any computer with a double-click.'],
+  ['7z', '7z', 'Usually the smallest. Needs an app like Keka to open.'],
+  ['tar.gz', 'tar.gz', 'For Linux and developer tools. No password.'],
+];
+
+export function CompressModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const { compressItems, currentPath, entries } = useAppStore();
+  const [format, setFormat] = useState<ArchiveFmt>('zip');
+  const [level, setLevel] = useState<'fast' | 'balanced' | 'max'>('balanced');
+  const [lock, setLock] = useState(false);
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const srcTotal = paths.reduce((acc, p) => acc + (entries.find(en => en.path === p && !en.is_dir)?.size ?? 0), 0);
+  const name = `${paths.length === 1 ? stemOf(paths[0]) : 'Archive'}.${format}`;
+  const canLock = format !== 'tar.gz';
+  const pw = canLock && lock ? password : '';
+
+  const run = async () => {
+    setBusy(true);
+    const lvl = level === 'fast' ? 1 : level === 'max' ? 9 : undefined;
+    await compressItems(paths, currentPath, lvl, pw || undefined, format);
+    setBusy(false);
+    onClose();
+  };
+
+  return (
+    <Modal title="Compress" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'item')} onClose={onClose} size="md" className="ft-modal"
+      note={<>Saves <b>“{name}”</b> in this folder{srcTotal ? ` · ${size(srcTotal)} of files before compressing` : ''}.</>}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={busy || (lock && canLock && !password)} onClick={() => void run()}>{busy ? 'Compressing…' : `Create ${format.toUpperCase()}`}</button>
+      </>}>
+      <FileChips paths={paths} />
+      <div className="opt-cards" role="radiogroup" aria-label="Format">
+        {FORMATS.map(([k, title, desc]) => (
+          <button key={k} role="radio" aria-checked={format === k} className={`opt-card${format === k ? ' on' : ''}`} onClick={() => setFormat(k)}>
+            <b>{title}</b><span>{desc}</span>
+          </button>
+        ))}
+      </div>
+      <Field label="Compression" stack>
+        <ModeTabs modes={[['fast', 'Faster'], ['balanced', 'Balanced'], ['max', 'Smallest']] as const} value={level} onChange={setLevel} />
+      </Field>
+      {canLock && (
+        <div className="cz-lock">
+          <label className="tool-check"><input type="checkbox" checked={lock} onChange={e => setLock(e.target.checked)} />Protect with a password</label>
+          {lock && (
+            <>
+              <PasswordInput value={password} onChange={setPassword} autoFocus label="Archive password" placeholder="Password" />
+              <div className="tool-hint">Encrypted with AES-256.{format === 'zip' ? ' To open a protected ZIP on a Mac you may need an app like Keka or The Unarchiver.' : ''}</div>
+            </>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+// ── Archive contents ────────────────────────────────────────
+
+export function ArchiveInfoModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const extractArchive = useAppStore(s => s.extractArchive);
+  const [info, setInfo] = useState<ArchiveAnalysis | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let dead = false;
+    invoke<ArchiveAnalysis>('analyze_archive', { path })
+      .then(a => { if (!dead) setInfo(a); })
+      .catch(e => { if (!dead) setErr(String(e)); });
+    return () => { dead = true; };
+  }, [path]);
+
+  const saved = info && info.uncompressed_size > 0 ? Math.round((1 - info.archive_size / info.uncompressed_size) * 100) : 0;
+  const extract = async () => { setBusy(true); await extractArchive(path); setBusy(false); onClose(); };
+
+  return (
+    <Modal title="What's in This Archive" subtitle={basename(path)} onClose={onClose} size="md" className="ft-modal"
+      note="Extract unpacks it into a new folder next to the archive."
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Close</button>
+        <button className="btn btn-primary" disabled={busy || !info} onClick={() => void extract()}>{busy ? 'Extracting…' : 'Extract'}</button>
+      </>}>
+      {err ? <ErrorCard title="Couldn't read the archive" text={err} /> : !info ? <Loading text="Reading the archive…" /> : (
+        <>
+          <div className="ar-stats">
+            <div><b>{info.file_count.toLocaleString()}</b><span>{info.file_count === 1 ? 'file' : 'files'}</span></div>
+            <div><b>{info.dir_count.toLocaleString()}</b><span>{info.dir_count === 1 ? 'folder' : 'folders'}</span></div>
+            <div><b>{size(info.uncompressed_size)}</b><span>unpacked</span></div>
+            <div><b>{size(info.archive_size)}</b><span>{saved > 0 ? `packed · ${saved}% smaller` : 'packed'}</span></div>
+          </div>
+          {info.top_types.length > 0 && (
+            <div className="chip-row" style={{ margin: 0 }}>
+              {info.top_types.map(([t, n]) => <span key={t} className="ed-item"><FileIcon type={kindOf(`x.${t}`)} size={14} /><span>{t || 'no extension'} · {n}</span></span>)}
+            </div>
+          )}
+          {info.flags.length === 0 ? (
+            <div className="validate-card ok">
+              <span className="validate-icon" aria-hidden="true">✓</span>
+              <div><b>Nothing suspicious</b><div className="tool-hint">No apps, scripts, hidden paths or oversized files that would be a worry.</div></div>
+            </div>
+          ) : (
+            <div className="ar-flags">
+              <div className="ar-flags-head">⚠ {plural(info.flags.length, 'item')} worth a look before you open or share this</div>
+              {info.flags.map(f => (
+                <div key={f.path + f.reason} className="ar-flag">
+                  <span title={f.path}>{f.path}</span>
+                  <small>{f.reason}</small>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </Modal>
+  );
+}
+
+// ── Duplicates ──────────────────────────────────────────────
+
+export function DuplicatesModal() {
+  const { dupesOpen, dupesScanning, dupesTrashing, dupeGroups, dupeChecked, setDupeChecked, trashDupes, closeDupes, revealPath } = useAppStore();
+  if (!dupesOpen) return null;
+
+  const waste = dupeGroups.reduce((acc, g) => acc + g.size * g.paths.filter(p => dupeChecked.has(p)).length, 0);
+  const possible = dupeGroups.reduce((acc, g) => acc + g.size * (g.paths.length - 1), 0);
+  const toggle = (p: string) => {
+    const next = new Set(dupeChecked);
+    if (next.has(p)) next.delete(p); else next.add(p);
+    setDupeChecked(next);
+  };
+  const keepOne = () => setDupeChecked(new Set(dupeGroups.flatMap(g => g.paths.slice(1))));
+  const keepAll = () => setDupeChecked(new Set());
+
+  return (
+    <Modal title="Duplicate Files" subtitle={dupesScanning ? 'Looking…' : dupeGroups.length ? `${plural(dupeGroups.length, 'set')} of identical files · up to ${size(possible)} to free` : undefined}
+      onClose={closeDupes} size="lg" className="ft-modal"
+      note={dupeChecked.size ? <><b>{plural(dupeChecked.size, 'copy', 'copies')} · {size(waste)}</b> will go to the Trash. Unticked files are kept.</> : 'Tick the copies you don’t need. Unticked files are kept.'}
+      footer={<>
+        <button className="btn btn-ghost" onClick={closeDupes}>Done</button>
+        {dupeGroups.length > 0 && (
+          <button className="btn btn-primary danger" disabled={!dupeChecked.size || dupesTrashing} onClick={() => void trashDupes()}>
+            {dupesTrashing ? 'Moving…' : dupeChecked.size ? `Move ${dupeChecked.size} to Trash` : 'Move to Trash'}
+          </button>
+        )}
+      </>}>
+      {dupesScanning ? <Loading text="Comparing file contents… big folders take a moment." /> : dupeGroups.length === 0 ? (
+        <div className="validate-card ok">
+          <span className="validate-icon" aria-hidden="true">✓</span>
+          <div><b>No duplicates</b><div className="tool-hint">Every file here has different contents.</div></div>
+        </div>
+      ) : (
+        <>
+          <div className="chip-row" style={{ margin: 0 }}>
+            <button className="chip" onClick={keepOne}>Keep one of each</button>
+            <button className="chip" onClick={keepAll}>Keep everything</button>
+          </div>
+          <div className="du-groups">
+            {dupeGroups.map((g, gi) => (
+              <div key={gi} className="du-group">
+                <div className="du-group-head">
+                  <FileIcon type={kindOf(g.paths[0])} size={18} />
+                  <b>{basename(g.paths[0])}</b>
+                  <span>{size(g.size)} × {g.paths.length}</span>
+                </div>
+                {g.paths.map(p => {
+                  const trash = dupeChecked.has(p);
+                  return (
+                    <label key={p} className={`du-row${trash ? ' trash' : ''}`} title={p}>
+                      <input type="checkbox" checked={trash} onChange={() => toggle(p)} />
+                      <span className="lo-name"><span>{basename(p)}</span><small className="du-path" dir="rtl"><span dir="ltr">{dirname(p)}</span></small></span>
+                      <span className={`du-tag${trash ? ' trash' : ''}`}>{trash ? 'Trash' : 'Keep'}</span>
+                      <span className="ft-actions" onClick={e => e.preventDefault()}>
+                        <button className="btn btn-ghost btn-sm" onClick={() => { closeDupes(); void revealPath(p); }}>Show</button>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}

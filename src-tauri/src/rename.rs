@@ -65,12 +65,21 @@ fn apply_rule(name: &str, index: usize, mtime: u64, rule: &RenameRule) -> Result
         RenameRule::Format { pattern, start, pad } => {
             let n = start + index as i64;
             let date = mtime_to_date(mtime);
-            pattern
+            let out = pattern
                 .replace("{name}", &stem)
                 .replace("{ext}", ext.trim_start_matches('.'))
                 .replace("{n}", &format!("{:0width$}", n, width = *pad))
-                .replace("{date}", &date)
-                + "" // pattern already carries the extension if user typed {ext}
+                .replace("{date}", &date);
+            if pattern.contains("{ext}") {
+                // "{name}.{ext}" on a file without one: no dangling dot.
+                out.trim_end_matches('.').to_string()
+            } else if pattern.contains('.') {
+                // The pattern spells out its own extension ("doc-{n}.txt").
+                out
+            } else {
+                // "{name}-{n}" keeps the file's extension.
+                out + &ext
+            }
         }
     };
     Ok(new_name)
@@ -248,6 +257,23 @@ mod tests {
         };
         let items = compute(&[p.to_string_lossy().to_string()], &rule).unwrap();
         assert!(items[0].to.ends_with("doc-001.txt"));
+    }
+
+    #[test]
+    fn format_pattern_keeps_the_extension() {
+        let dir = tempdir().unwrap();
+        let a = dir.path().join("photo.jpg");
+        let b = dir.path().join("README");
+        std::fs::write(&a, b"x").unwrap();
+        std::fs::write(&b, b"x").unwrap();
+        let paths = [a.to_string_lossy().to_string(), b.to_string_lossy().to_string()];
+        let rule = RenameRule::Format { pattern: "trip-{n}".into(), start: 1, pad: 2 };
+        let items = compute(&paths, &rule).unwrap();
+        assert!(items[0].to.ends_with("/trip-01.jpg"), "{}", items[0].to);
+        assert!(items[1].to.ends_with("/trip-02"), "{}", items[1].to);
+        let rule = RenameRule::Format { pattern: "{name}.{ext}".into(), start: 1, pad: 1 };
+        let items = compute(&paths, &rule).unwrap();
+        assert!(items[1].to.ends_with("/README"), "{}", items[1].to);
     }
 
     #[test]
