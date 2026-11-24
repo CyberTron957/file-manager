@@ -8,7 +8,8 @@ import { ImageToolsModal, QrNewModal, QrReadModal, StitchModal } from './tools/I
 import { EditPanel, JoinModal, RingtonePanel, SizePanel, SoundPanel, SubsPanel, Waveform } from './tools/MediaExtras';
 import { DataPreviewModal, ReplaceModal, TextEncodingModal, TextStatsModal, ValidateModal } from './tools/DataTools';
 import { CompareFoldersModal, EncryptDmgModal, FileDatesModal, LargeOldModal, OrganizeModal, SpaceUsageModal, SplitFileModal, useCopyPathShortcut } from './tools/FileTools';
-import { PdfCropModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
+import { PdfEditor } from './tools/PdfEditor';
+import { PdfCompressModal, PdfCropModal, PdfExtractModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
 import type { ArchiveAnalysis, DocDiff, HashEntry, MediaInfo, MetaGroup, RenamePreviewItem, RenameRule } from '../types';
 
 const basename = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
@@ -162,204 +163,6 @@ function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose: () => 
 // Output formats only. macOS ImageIO (and so `sips`) can read WebP but has
 // no WebP encoder, so offering it as a target could only ever fail.
 // ── PDF dialogs ─────────────────────────────────────────────
-
-function PdfExtractModal({ path, onClose }: { path: string; onClose: () => void }) {
-  const pdfExtract = useAppStore(s => s.pdfExtract);
-  const [ranges, setRanges] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const run = async () => {
-    setBusy(true);
-    if (await pdfExtract(path, ranges)) onClose();
-    setBusy(false);
-  };
-
-  return (
-    <Modal title={`Extract pages — ${basename(path)}`} onClose={onClose}>
-      <div className="modal-text">Pages or ranges, comma separated — e.g. <code>1-3, 5, 9-12</code>.</div>
-      <div className="tool-fields">
-        <input className="modal-input" placeholder="1-3, 5" value={ranges}
-          onChange={e => setRanges(e.target.value)} autoFocus spellCheck={false}
-          onKeyDown={e => { if (e.key === 'Enter' && ranges.trim()) void run(); }} />
-      </div>
-      <div className="modal-actions">
-        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || !ranges.trim()} onClick={() => void run()}>
-          {busy ? 'Extracting…' : 'Extract'}
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-function PdfCompressModal({ path, onClose }: { path: string; onClose: () => void }) {
-  const pdfCompress = useAppStore(s => s.pdfCompress);
-  const [mode, setMode] = useState<'preset' | 'target'>('preset');
-  const [preset, setPreset] = useState('balanced');
-  const [targetKb, setTargetKb] = useState(1024);
-  const [busy, setBusy] = useState(false);
-
-  const PRESETS: Record<string, [number, number]> = {
-    smallest: [96, 40],
-    balanced: [120, 60],
-    high: [200, 85],
-  };
-
-  const run = async () => {
-    setBusy(true);
-    const [dpi, q] = PRESETS[preset];
-    const ok = await pdfCompress(path, dpi, q / 100, mode === 'target' ? targetKb : undefined);
-    setBusy(false);
-    if (ok) onClose();
-  };
-
-  return (
-    <Modal title={`Compress PDF — ${basename(path)}`} onClose={onClose}>
-      <div className="modal-text">
-        Re-renders pages as images — smaller file, but text is no longer selectable.
-        The original is untouched.
-      </div>
-      <div className="tool-modes">
-        {(['preset', 'target'] as const).map(m => (
-          <button key={m} className={`btn btn-ghost tool-mode${mode === m ? ' active' : ''}`}
-            onClick={() => setMode(m)}>
-            {m === 'preset' ? 'Preset' : 'Target size'}
-          </button>
-        ))}
-      </div>
-      {mode === 'preset' ? (
-        <div className="tool-fields">
-          <select className="profile-terminal" value={preset} onChange={e => setPreset(e.target.value)}>
-            <option value="smallest">Smallest — 96dpi, low quality</option>
-            <option value="balanced">Balanced — 120dpi</option>
-            <option value="high">High quality — 200dpi</option>
-          </select>
-        </div>
-      ) : (
-        <div className="tool-fields">
-          <span className="tool-hint">Fit under</span>
-          <select className="profile-terminal" value={targetKb} onChange={e => setTargetKb(Number(e.target.value))}>
-            {[5120, 2048, 1024, 500].map(k => (
-              <option key={k} value={k}>{k >= 1024 ? `${k / 1024} MB` : `${k} KB`}</option>
-            ))}
-          </select>
-          <span className="tool-hint">(tries progressively smaller renders)</span>
-        </div>
-      )}
-      <div className="modal-actions">
-        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy} onClick={() => void run()}>
-          {busy ? 'Compressing…' : 'Compress'}
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-// ── PDF organize ────────────────────────────────────────────
-
-function PdfOrganizeModal({ path, onClose }: { path: string; onClose: () => void }) {
-  const { pdfOrganize, entries, addToast } = useAppStore();
-  const [pageCount, setPageCount] = useState<number | null>(null);
-  const [order, setOrder] = useState('');
-  const [rotRanges, setRotRanges] = useState('');
-  const [rotDeg, setRotDeg] = useState(90);
-  const [insertPath, setInsertPath] = useState('');
-  const [insertAt, setInsertAt] = useState('');
-  const [insertRanges, setInsertRanges] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const siblingPdfs = entries.filter(e => !e.is_dir && e.ext === 'pdf' && e.path !== path);
-
-  useEffect(() => {
-    let dead = false;
-    invoke<number>('pdf_page_count', { path })
-      .then(n => { if (!dead) { setPageCount(n); setOrder(Array.from({ length: n }, (_, i) => `${i + 1}`).join(',')); } })
-      .catch(() => { if (!dead) setPageCount(null); });
-    return () => { dead = true; };
-  }, [path]);
-
-  const parseOrder = (): number[] | null => {
-    const nums = order.split(',').map(s => Number(s.trim())).filter(n => !Number.isNaN(n));
-    if (!nums.length || nums.some(n => n < 1 || (pageCount && n > pageCount))) {
-      addToast(`Page numbers must be 1–${pageCount ?? '?'}`, 'error');
-      return null;
-    }
-    return nums;
-  };
-
-  const run = async () => {
-    const ord = parseOrder();
-    if (!ord) return;
-    // rotation specs: "2-4,7" → each selected NEW position rotated by rotDeg.
-    const rotations: [number, number][] = [];
-    if (rotRanges.trim()) {
-      for (const part of rotRanges.split(',').map(s => s.trim()).filter(Boolean)) {
-        const m = part.match(/^(\d+)(?:-(\d+))?$/);
-        if (!m) { addToast(`Bad rotation range "${part}"`, 'error'); return; }
-        const lo = Number(m[1]); const hi = Number(m[2] ?? m[1]);
-        for (let p = lo; p <= hi; p++) rotations.push([p - 1, rotDeg]);
-      }
-    }
-    const insert = insertPath
-      ? { path: insertPath, at: insertAt ? Math.max(0, Number(insertAt) - 1) : ord.length, ranges: insertRanges }
-      : undefined;
-    setBusy(true);
-    if (await pdfOrganize(path, ord, rotations, insert)) onClose();
-    setBusy(false);
-  };
-
-  return (
-    <Modal title={`Organize pages — ${basename(path)}`} onClose={onClose} wide>
-      {pageCount === null ? (
-        <div className="modal-text">Reading…</div>
-      ) : (
-        <>
-          <div className="modal-text">
-            {pageCount} pages. List the new order — repeat a number to duplicate it,
-            omit it to delete. Positions below are 1-based in the new document.
-          </div>
-          <div className="tool-fields">
-            <input className="modal-input" value={order} onChange={e => setOrder(e.target.value)}
-              spellCheck={false} style={{ width: '100%' }} />
-          </div>
-          <div className="tool-fields">
-            <span className="tool-hint">Rotate pages</span>
-            <input className="modal-input" placeholder="e.g. 2-4, 7" value={rotRanges}
-              onChange={e => setRotRanges(e.target.value)} spellCheck={false} />
-            <select className="profile-terminal" value={rotDeg} onChange={e => setRotDeg(Number(e.target.value))}>
-              {[90, 180, 270].map(d => <option key={d} value={d}>{d}°</option>)}
-            </select>
-          </div>
-          {siblingPdfs.length > 0 && (
-            <div className="tool-fields">
-              <span className="tool-hint">Insert from</span>
-              <select className="profile-terminal" value={insertPath} onChange={e => setInsertPath(e.target.value)}>
-                <option value="">— none —</option>
-                {siblingPdfs.map(e => <option key={e.path} value={e.path}>{e.name}</option>)}
-              </select>
-              {insertPath && (
-                <>
-                  <input className="modal-input tool-num" type="number" min={1}
-                    placeholder="at pos" title="Insert before this position (blank = end)"
-                    value={insertAt} onChange={e => setInsertAt(e.target.value)} />
-                  <input className="modal-input" placeholder="pages (blank = all)" value={insertRanges}
-                    onChange={e => setInsertRanges(e.target.value)} spellCheck={false} />
-                </>
-              )}
-            </div>
-          )}
-        </>
-      )}
-      <div className="modal-actions">
-        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || pageCount === null} onClick={() => void run()}>
-          {busy ? 'Building…' : 'Create organized copy'}
-        </button>
-      </div>
-    </Modal>
-  );
-}
 
 // ── PDF redact ──────────────────────────────────────────────
 
@@ -1404,7 +1207,8 @@ export function ToolModals() {
     case 'secureDelete': return <SecureDeleteModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'compress': return <CompressModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'archiveInfo': return <ArchiveInfoModal path={toolModal.path} onClose={closeToolModal} />;
-    case 'pdfOrganize': return <PdfOrganizeModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'pdfOrganize': return <PdfEditor paths={[toolModal.path]} onClose={closeToolModal} />;
+    case 'pdfEditor': return <PdfEditor paths={toolModal.paths} onClose={closeToolModal} />;
     case 'pdfRedact': return <PdfRedactModal path={toolModal.path} onClose={closeToolModal} />;
     case 'compare': return <CompareModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'toPdf': return <ToPdfModal paths={toolModal.paths} onClose={closeToolModal} />;

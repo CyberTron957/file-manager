@@ -330,6 +330,7 @@ export type ToolModal =
   | { kind: 'compress'; paths: string[] }
   | { kind: 'archiveInfo'; path: string }
   | { kind: 'pdfOrganize'; path: string }
+  | { kind: 'pdfEditor'; paths: string[] }
   | { kind: 'pdfRedact'; path: string }
   | { kind: 'compare'; paths: [string, string] }
   | { kind: 'toPdf'; paths: string[] }

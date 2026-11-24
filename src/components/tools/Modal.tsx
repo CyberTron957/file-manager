@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import '../../styles/tools.css';
 
 export const basename = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
@@ -9,18 +9,32 @@ export const extOf = (p: string) => {
   return i > 0 ? b.slice(i + 1).toLowerCase() : '';
 };
 
-/** The shared tool dialog frame: title, Escape to close, click-out to close. */
-export function Modal({ title, children, onClose, wide, className }: {
+/**
+ * The shared tool dialog frame: title (+ optional subtitle, usually the
+ * file), Escape / click-out / × to close. With `footer`, the body scrolls
+ * and the footer (buttons, plus an optional `note` on the left saying what
+ * gets written where) stays pinned at the bottom.
+ */
+export function Modal({ title, subtitle, children, onClose, wide, size, className, footer, note }: {
   title: string;
+  subtitle?: React.ReactNode;
   children: React.ReactNode;
   onClose: () => void;
   wide?: boolean;
+  /** sm 440px · md 560px · lg 780px · xl near full window. */
+  size?: 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
+  footer?: React.ReactNode;
+  note?: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); onClose(); return; }
+      if (e.key === 'Escape') {
+        // A nested layer (page zoom) handles its own Escape.
+        if (e.defaultPrevented || ref.current?.querySelector('[data-esc-layer]')) return;
+        e.stopPropagation(); onClose(); return;
+      }
       // Keys aimed outside the dialog (focus on the page behind it) must not
       // reach the file list: Delete would trash the selection, ⌘Z undo a move.
       const t = e.target as Node | null;
@@ -29,21 +43,104 @@ export function Modal({ title, children, onClose, wide, className }: {
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
+  const sized = size ? ` tool-modal-${size}` : wide ? ' tool-modal-wide' : '';
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
         ref={ref}
-        className={`modal tool-modal${wide ? ' tool-modal-wide' : ''}${className ? ` ${className}` : ''}`}
+        className={`modal tool-modal${sized}${footer !== undefined ? ' tool-modal-framed' : ''}${className ? ` ${className}` : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         onClick={e => e.stopPropagation()}
         onKeyDown={e => e.stopPropagation()}
       >
-        <div className="modal-title">{title}</div>
-        {children}
+        <div className="tool-head">
+          <div className="tool-head-text">
+            <div className="modal-title">{title}</div>
+            {subtitle && <div className="tool-subtitle">{subtitle}</div>}
+          </div>
+          <button className="tool-x" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+          </button>
+        </div>
+        {footer !== undefined ? (
+          <>
+            <div className="tool-body">{children}</div>
+            <div className="tool-foot">
+              <div className="tool-note">{note}</div>
+              <div className="tool-foot-actions">{footer}</div>
+            </div>
+          </>
+        ) : children}
       </div>
     </div>
+  );
+}
+
+/** Cancel + primary button pair for a dialog footer. */
+export function Buttons({ onClose, busy, disabled, label, busyLabel, onRun, danger, extra }: {
+  onClose: () => void;
+  busy?: boolean;
+  disabled?: boolean;
+  label: string;
+  busyLabel?: string;
+  onRun: () => void;
+  danger?: boolean;
+  extra?: React.ReactNode;
+}) {
+  return (
+    <>
+      {extra}
+      <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+      <button className={`btn btn-primary${danger ? ' danger' : ''}`} disabled={busy || disabled} onClick={onRun}>
+        {busy ? (busyLabel ?? 'Working…') : label}
+      </button>
+    </>
+  );
+}
+
+/** "Saves “X.pdf” next to the original" footer note. */
+export function SavesNote({ name, count, verb = 'Saves' }: { name?: string; count?: number; verb?: string }) {
+  if (count !== undefined && count !== 1) return <>{verb} {count} new files next to the original</>;
+  return <>{verb} {name ? <b>“{name}”</b> : 'a new copy'} next to the original</>;
+}
+
+/** "<stem> <suffix>.<ext>" — the name a backend `dest_for` will pick. */
+export function outName(path: string, suffix: string, ext?: string): string {
+  const b = basename(path);
+  const i = b.lastIndexOf('.');
+  const stem = i > 0 ? b.slice(0, i) : b;
+  return `${stem} ${suffix}.${ext ?? (i > 0 ? b.slice(i + 1) : '')}`;
+}
+
+/** − [n] + number box. */
+export function Stepper({ value, onChange, min = 1, max = 9999, label }: {
+  value: number; onChange: (n: number) => void; min?: number; max?: number; label?: string;
+}) {
+  const clamp = (n: number) => Math.max(min, Math.min(max, n));
+  return (
+    <span className="stepper">
+      <button type="button" aria-label="Fewer" disabled={value <= min} onClick={() => onChange(clamp(value - 1))}>−</button>
+      <input type="number" aria-label={label} value={value} min={min} max={max}
+        onChange={e => { const n = Number(e.target.value); if (Number.isFinite(n) && e.target.value !== '') onChange(clamp(Math.round(n))); }} />
+      <button type="button" aria-label="More" disabled={value >= max} onClick={() => onChange(clamp(value + 1))}>+</button>
+    </span>
+  );
+}
+
+/** Password box with Show/Hide. */
+export function PasswordInput({ value, onChange, autoFocus, onEnter, label, placeholder }: {
+  value: string; onChange: (v: string) => void; autoFocus?: boolean; onEnter?: () => void; label?: string; placeholder?: string;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <span className="pw-wrap">
+      <input className="modal-input" type={show ? 'text' : 'password'} value={value} autoFocus={autoFocus}
+        aria-label={label} placeholder={placeholder} spellCheck={false} autoComplete="new-password"
+        onChange={e => onChange(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && onEnter) onEnter(); }} />
+      <button type="button" className="pw-eye" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>
+    </span>
   );
 }
 
@@ -76,9 +173,9 @@ export function ModeTabs<T extends string>({ modes, value, onChange, columns }: 
 }
 
 /** A labelled field: visible label text + control, for dialogs. */
-export function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
+export function Field({ label, children, hint, stack }: { label: string; children: React.ReactNode; hint?: string; stack?: boolean }) {
   return (
-    <label className="tool-field">
+    <label className={`tool-field${stack ? ' tool-field-stack' : ''}`}>
       <span className="tool-field-label">{label}</span>
       {children}
       {hint && <span className="tool-hint">{hint}</span>}

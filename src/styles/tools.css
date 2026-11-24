@@ -284,3 +284,102 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 .tag-dots { display: inline-flex; align-items: center; margin-left: 6px; flex-shrink: 0; vertical-align: middle; }
 .tag-dot { width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bg-base, #fff); }
 .tag-dot + .tag-dot { margin-left: -3px; }
+
+/* ── Dialog frame (header with ×, scrolling body, pinned footer) ───── */
+.modal.tool-modal {
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  /* Working surfaces: nearly opaque so the file list never shows through. */
+  background: color-mix(in srgb, var(--pop-fill, var(--bg-overlay)), var(--bg-overlay) 70%);
+}
+.tool-modal.tool-modal-sm { width: 440px; }
+.tool-modal.tool-modal-md { width: 560px; }
+.tool-modal.tool-modal-lg { width: 780px; }
+.tool-modal.tool-modal-xl { width: calc(100vw - 32px); height: calc(100vh - 32px); max-width: 1280px; }
+:where(.modal.tool-modal:not(.tool-modal-framed)) { overflow-y: auto; }
+/* Older dialogs keep their buttons reachable when the window is short. */
+:where(.modal.tool-modal:not(.tool-modal-framed)) > .modal-actions {
+  position: sticky; bottom: -22px; margin: 2px -22px -22px; padding: 12px 22px 18px;
+  background: inherit; border-radius: 0 0 20px 20px; z-index: 2;
+}
+.modal.tool-modal-framed { display: flex; flex-direction: column; overflow: hidden; padding: 0; gap: 0; }
+.tool-head { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.tool-modal-framed .tool-head { padding: 18px 20px 12px; }
+.tool-head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tool-subtitle {
+  font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.tool-x {
+  flex-shrink: 0; width: 22px; height: 22px; margin: -2px -4px 0 0; border: none; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+  background: var(--bg-raised); color: var(--text-secondary);
+}
+.tool-x:hover { background: var(--bg-active); color: var(--text-primary); }
+.tool-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tool-body {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 2px 20px 16px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.tool-foot {
+  display: flex; align-items: center; gap: 12px; padding: 12px 20px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+.tool-note {
+  flex: 1; min-width: 0; font-size: 11.5px; color: var(--text-muted); line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.tool-note b { font-weight: 500; color: var(--text-secondary); }
+.tool-foot-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.tool-field-stack { flex-direction: column; align-items: stretch; gap: 5px; }
+.tool-field-stack .tool-field-label { font-size: 11.5px; font-weight: 500; color: var(--text-secondary); }
+
+/* Mode tabs as a macOS segmented control rather than a row of pills. */
+.modal .tool-modes {
+  gap: 2px; padding: 2px; margin: 0; border-radius: 9px;
+  background: var(--seg-fill, var(--bg-raised));
+}
+.modal .tool-modes .tool-mode {
+  flex: 1 0 auto; background: transparent; border-radius: 7px; padding: 4px 10px; font-size: 12.5px;
+  color: var(--text-secondary); white-space: nowrap;
+}
+.modal .tool-modes .tool-mode:hover { background: var(--chrome-hover, var(--bg-hover)); color: var(--text-primary); }
+.modal .tool-modes .tool-mode.active,
+.modal .tool-modes .tool-mode.active:hover {
+  background: var(--seg-on, var(--bg-base)); color: var(--text-primary); font-weight: 500;
+  box-shadow: var(--seg-on-shadow, 0 1px 2px rgba(0, 0, 0, 0.18));
+}
+.modal .tool-modes .tool-mode:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* Option cards (presets with a one-line explanation). */
+.opt-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+.opt-card {
+  display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--bg-raised); color: var(--text-primary);
+  font: 12.5px var(--font-ui); cursor: pointer;
+}
+.opt-card:hover { border-color: var(--border-strong); }
+.opt-card.on { border-color: var(--accent); background: var(--accent-dim); box-shadow: 0 0 0 1px var(--accent); }
+.opt-card b { font-weight: 600; }
+.opt-card span { font-size: 11.5px; color: var(--text-muted); line-height: 1.35; }
+.opt-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.stepper { display: inline-flex; align-items: center; border-radius: 8px; border: 1px solid var(--border-strong); overflow: hidden; }
+.stepper button { width: 26px; height: 28px; border: none; background: var(--bg-raised); color: var(--text-primary); cursor: pointer; font-size: 14px; }
+.stepper button:hover:not(:disabled) { background: var(--bg-active); }
+.stepper button:disabled { opacity: 0.35; cursor: default; }
+.stepper input {
+  width: 46px; height: 28px; border: none; text-align: center; background: var(--bg-base); color: var(--text-primary);
+  font: 13px var(--font-ui); font-variant-numeric: tabular-nums; outline: none; -moz-appearance: textfield;
+}
+.stepper input::-webkit-inner-spin-button { -webkit-appearance: none; }
+.pw-wrap { position: relative; display: flex; }
+.pw-wrap .modal-input { padding-right: 56px; }
+.pw-eye {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%); border: none; background: transparent;
+  font: 11.5px var(--font-ui); color: var(--text-accent); cursor: pointer; padding: 3px 6px; border-radius: 6px;
+}
+.pw-eye:hover { background: var(--bg-hover); }
+.pw-meter { display: flex; gap: 3px; align-items: center; font-size: 11px; color: var(--text-muted); }
+.pw-meter i { width: 28px; height: 4px; border-radius: 2px; background: var(--bg-active); }
+.pw-meter i.on { background: var(--meter, var(--accent)); }

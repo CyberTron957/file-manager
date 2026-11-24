@@ -89,7 +89,7 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
   close: () => void;
 }) {
   const {
-    openToolModal, pdfMerge, pdfRotate, imagesToPdf, ocrExtract, ocrSearchable,
+    openToolModal, pdfRotate, imagesToPdf, ocrExtract, ocrSearchable,
     removeBackground, ensureMediaTools, sanitizeFile, addToast, toolRun,
   } = useAppStore();
   const act = (fn: () => void) => () => { fn(); close(); };
@@ -147,7 +147,7 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
       {allPdfs && pdfs.length > 1 && (
         <>
           <Label>PDF</Label>
-          <Item icon={I.doc} onClick={act(() => void pdfMerge(pdfs.map(e => e.path)))}>Merge {pdfs.length} PDFs</Item>
+          <Item icon={I.doc} onClick={act(() => openToolModal({ kind: 'pdfEditor', paths: pdfs.map(e => e.path) }))}>Merge {pdfs.length} PDFs…</Item>
         </>
       )}
       {allPdfs && pdfs.length === 1 && (() => {
@@ -158,7 +158,7 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
             <Label>PDF pages</Label>
             <Item icon={I.extract} onClick={act(() => openToolModal({ kind: 'pdfExtract', path: p }))}>Extract Pages…</Item>
             <Item icon={I.stitch} onClick={act(() => openToolModal({ kind: 'pdfSplit', path: p }))}>Split…</Item>
-            <Item icon={I.grid} onClick={act(() => openToolModal({ kind: 'pdfOrganize', path: p }))}>Organize Pages…</Item>
+            <Item icon={I.grid} onClick={act(() => openToolModal({ kind: 'pdfOrganize', path: p }))}>Edit Pages (Reorder, Rotate, Delete)…</Item>
             <Item icon={I.rotate} onClick={act(() => void pdfRotate(p, 90))}>Rotate 90°</Item>
             <Item icon={I.crop} onClick={act(() => openToolModal({ kind: 'pdfCrop', path: p }))}>Crop Margins…</Item>
             <Label>PDF edit</Label>

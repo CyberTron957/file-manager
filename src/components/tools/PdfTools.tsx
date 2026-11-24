@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
-import { Field, Modal, ModeTabs, basename } from './Modal';
+import { formatSize } from '../../utils';
+import { Buttons, Field, Modal, ModeTabs, PasswordInput, SavesNote, Stepper, basename, outName } from './Modal';
+import { PageImage, PagePicker, loadThumb, usePdfPages } from './PdfPages';
+import { cutsEvery, formatPages, groupsFromCuts, groupsSpec, pagesLabel } from './pages';
 
 interface PdfInfo { pages: number; encrypted: boolean; locked: boolean; hasForm: boolean }
 
@@ -14,15 +17,15 @@ function usePdfInfo(path: string) {
   return { info, err };
 }
 
-function Actions({ onClose, busy, disabled, label, onRun }: {
-  onClose: () => void; busy: boolean; disabled?: boolean; label: string; onRun: () => void;
-}) {
-  return (
-    <div className="modal-actions">
-      <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-      <button className="btn btn-primary" disabled={busy || disabled} onClick={onRun}>{busy ? 'Working…' : label}</button>
-    </div>
-  );
+/** First-page size in points (for pixel estimates and previews). */
+function usePageSize(path: string, page = 0) {
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    let live = true;
+    loadThumb(path, page, 120).then(t => { if (live) setSize({ w: t.w, h: t.h }); }, () => {});
+    return () => { live = false; };
+  }, [path, page]);
+  return size;
 }
 
 /** Run a tool, close on success. */
@@ -38,38 +41,150 @@ function useRun(onClose: () => void) {
   return { busy, run };
 }
 
+const sub = (path: string, pages?: number | null) =>
+  `${basename(path)}${pages ? ` · ${pages} page${pages === 1 ? '' : 's'}` : ''}`;
+
+function Loading({ title, path, onClose, err }: { title: string; path: string; onClose: () => void; err?: string | null }) {
+  return (
+    <Modal title={title} subtitle={basename(path)} onClose={onClose} size="sm" footer={<button className="btn btn-ghost" onClick={onClose}>Close</button>}>
+      <div className="modal-text">{err ? `Couldn't open this PDF: ${err}` : 'Reading the PDF…'}</div>
+    </Modal>
+  );
+}
+
+// ── Extract ─────────────────────────────────────────────────
+
+export function PdfExtractModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const { count, err } = usePdfPages(path);
+  const { busy, run } = useRun(onClose);
+  const [sel, setSel] = useState<Set<number>>(new Set());
+  const [each, setEach] = useState<'one' | 'each'>('one');
+  if (count === null) return <Loading title="Extract Pages" path={path} onClose={onClose} err={err} />;
+  const n = sel.size;
+  const pages = [...sel].sort((a, b) => a - b);
+  const go = () => {
+    if (!n) return;
+    if (each === 'one' || n === 1) {
+      void run('pdf_extract', { path, ranges: formatPages(pages) }, 'Extracted pages from',
+        o => `Saved ${n} page${n === 1 ? '' : 's'} as "${basename(o[0])}"`);
+    } else {
+      void run('pdf_split', { path, mode: 'ranges', spec: pages.map(p => `${p + 1}`).join(', ') }, 'Extracted pages from',
+        o => `Saved ${o.length} single-page PDFs`);
+    }
+  };
+  return (
+    <Modal
+      title="Extract Pages"
+      subtitle={sub(path, count)}
+      onClose={onClose}
+      size="lg"
+      note={n === 0 ? 'Click pages to pick them — drag across to pick several, Shift-click for a run.'
+        : each === 'each' && n > 1 ? <SavesNote count={n} /> : <SavesNote name={outName(path, 'pages', 'pdf')} />}
+      footer={<Buttons onClose={onClose} busy={busy} disabled={!n} onRun={go}
+        label={n ? (each === 'each' && n > 1 ? `Extract ${n} Files` : `Extract ${n} Page${n === 1 ? '' : 's'}`) : 'Extract'} />}
+    >
+      <PagePicker path={path} count={count} value={sel} onChange={setSel} thumb={88} maxHeight="min(52vh, 460px)" />
+      <div className="st-row">
+        <span className="tool-field-label tool-hint">Save as</span>
+        <ModeTabs modes={[['one', 'One PDF'], ['each', 'A PDF per page']] as const} value={each} onChange={setEach} />
+      </div>
+    </Modal>
+  );
+}
+
 // ── Split ───────────────────────────────────────────────────
 
+const GROUP_COLORS = ['#0a84ff', '#ff9f0a', '#30d158', '#bf5af2', '#ff375f', '#64d2ff'];
+const SCISSORS = (
+  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="2.3" fill="none" stroke="currentColor" strokeWidth="1.4" /><circle cx="4" cy="12" r="2.3" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M5.8 5.4 14 12.5M5.8 10.6 14 3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+);
+
 export function PdfSplitModal({ path, onClose }: { path: string; onClose: () => void }) {
-  const { info } = usePdfInfo(path);
+  const { count, err } = usePdfPages(path);
   const { busy, run } = useRun(onClose);
-  const [mode, setMode] = useState<'every' | 'ranges'>('every');
-  const [n, setN] = useState('1');
-  const [ranges, setRanges] = useState('');
-  const files = info && mode === 'every' && Number(n) > 0 ? Math.ceil(info.pages / Number(n)) : null;
+  const [mode, setMode] = useState<'every' | 'pick' | 'single'>('every');
+  const [n, setN] = useState(1);
+  const [cuts, setCuts] = useState<Set<number>>(new Set());
+  useEffect(() => { if (count && count > 1) setN(Math.max(1, Math.ceil(count / 2))); }, [count]);
+  const active = useMemo(() => {
+    if (!count) return new Set<number>();
+    if (mode === 'single') return cutsEvery(count, 1);
+    if (mode === 'every') return cutsEvery(count, n);
+    return cuts;
+  }, [mode, n, cuts, count]);
+  if (count === null) return <Loading title="Split PDF" path={path} onClose={onClose} err={err} />;
+  const groups = groupsFromCuts(count, active);
+  const groupOf = new Map<number, number>();
+  groups.forEach((g, k) => g.forEach(p => groupOf.set(p, k)));
+  const toggleCut = (i: number) => {
+    // Clicking a gap in a preset mode starts from that preset's cuts.
+    const base = new Set(active);
+    if (base.has(i)) base.delete(i); else base.add(i);
+    setCuts(base);
+    setMode('pick');
+  };
+  const files = groups.length;
   return (
-    <Modal title={`Split "${basename(path)}"`} onClose={onClose}>
-      <ModeTabs modes={[['every', 'Every N pages'], ['ranges', 'Custom ranges']] as const} value={mode} onChange={setMode} />
-      {mode === 'every' ? (
-        <div className="tool-fields">
-          <Field label="Pages per file">
-            <input className="modal-input tool-num" type="number" min={1} value={n} onChange={e => setN(e.target.value)} autoFocus />
-          </Field>
-          {files !== null && <span className="tool-hint">→ {files} file{files !== 1 ? 's' : ''}</span>}
-        </div>
-      ) : (
-        <Field label="Ranges" hint="one file per item">
-          <input className="modal-input" placeholder="1-3, 4-6, 7" value={ranges} onChange={e => setRanges(e.target.value)} autoFocus spellCheck={false} />
-        </Field>
-      )}
-      {info && <div className="tool-hint">{info.pages} pages in this PDF.</div>}
-      <Actions onClose={onClose} busy={busy} label="Split" onRun={() =>
-        void run('pdf_split', { path, mode, spec: mode === 'every' ? n : ranges }, 'Split', o => `Split into ${o.length} PDFs`)} />
+    <Modal
+      title="Split PDF"
+      subtitle={sub(path, count)}
+      onClose={onClose}
+      size="lg"
+      note={files > 1 ? <>Saves {files} PDFs next to the original, named like <b>“{outName(path, groups[0].length > 1 ? `p${groups[0][0] + 1}-${groups[0][groups[0].length - 1] + 1}` : `p${groups[0][0] + 1}`, 'pdf')}”</b></> : 'Click between two pages to cut the PDF there.'}
+      footer={<Buttons onClose={onClose} busy={busy} disabled={files < 2} label={files > 1 ? `Split into ${files} Files` : 'Split'}
+        onRun={() => void run('pdf_split', { path, mode: 'ranges', spec: groupsSpec(groups) }, 'Split', o => `Split into ${o.length} PDFs`)} />}
+    >
+      <div className="st-row">
+        <ModeTabs modes={[['every', 'Every few pages'], ['pick', 'Where I click'], ['single', 'Every page']] as const} value={mode} onChange={m => { if (m === 'pick' && mode !== 'pick') setCuts(new Set(active)); setMode(m); }} />
+        {mode === 'every' && (
+          <label className="tool-field">
+            <Stepper value={n} onChange={setN} min={1} max={Math.max(1, count - 1)} label="Pages per file" />
+            <span>page{n === 1 ? '' : 's'} per file</span>
+          </label>
+        )}
+        {mode === 'pick' && <span className="tool-hint">Click the gap between two pages to cut or join them.</span>}
+      </div>
+      <div className="sp-flow" style={{ maxHeight: 'min(50vh, 440px)' }} role="group" aria-label="Pages and cut points">
+        {Array.from({ length: count }, (_, i) => (
+          <div key={i} style={{ display: 'contents' }}>
+            <div className="sp-page" style={{ ['--grp' as string]: GROUP_COLORS[(groupOf.get(i) ?? 0) % GROUP_COLORS.length] }}>
+              <PageImage path={path} page={i} width={64} />
+              <span className="pg-num">{i + 1}</span>
+            </div>
+            {i < count - 1 && (
+              <button
+                className={`sp-gap${active.has(i) ? ' cut' : ''}`}
+                aria-pressed={active.has(i)}
+                aria-label={active.has(i) ? `Join pages ${i + 1} and ${i + 2}` : `Cut between pages ${i + 1} and ${i + 2}`}
+                title={active.has(i) ? 'Join here' : 'Cut here'}
+                onClick={() => toggleCut(i)}
+              >{SCISSORS}</button>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="sp-files" aria-live="polite">
+        {groups.map((g, k) => (
+          <span key={k} className="sp-file" style={{ ['--grp' as string]: GROUP_COLORS[k % GROUP_COLORS.length] }}>
+            <i />File {k + 1}: {pagesLabel(g)}
+          </span>
+        ))}
+      </div>
     </Modal>
   );
 }
 
 // ── Password ────────────────────────────────────────────────
+
+function strength(pw: string): number {
+  if (!pw) return 0;
+  let s = 0;
+  if (pw.length >= 8) s++;
+  if (pw.length >= 12) s++;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) s++;
+  if (/\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)) s++;
+  return Math.max(1, s);
+}
 
 export function PdfPasswordModal({ path, onClose }: { path: string; onClose: () => void }) {
   const { info, err } = usePdfInfo(path);
@@ -77,33 +192,44 @@ export function PdfPasswordModal({ path, onClose }: { path: string; onClose: () 
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
   const [owner, setOwner] = useState('');
-  if (err) return <Modal title="Password" onClose={onClose}><div className="modal-text">{err}</div></Modal>;
-  if (!info) return <Modal title="Password" onClose={onClose}><div className="modal-text">Loading…</div></Modal>;
+  const [more, setMore] = useState(false);
+  if (!info) return <Loading title="Password" path={path} onClose={onClose} err={err} />;
   if (info.encrypted) {
+    const go = () => { if (pw) void run('pdf_unlock', { path, password: pw }, 'Removed password from'); };
     return (
-      <Modal title={`Remove password from "${basename(path)}"`} onClose={onClose}>
-        <div className="modal-text">Saves an unlocked copy that opens without a password.</div>
-        <Field label="Password">
-          <input className="modal-input" type="password" value={pw} autoFocus onChange={e => setPw(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && pw) void run('pdf_unlock', { path, password: pw }, 'Removed password from'); }} />
-        </Field>
-        <Actions onClose={onClose} busy={busy} disabled={!pw} label="Remove Password"
-          onRun={() => void run('pdf_unlock', { path, password: pw }, 'Removed password from')} />
+      <Modal title="Remove Password" subtitle={basename(path)} onClose={onClose} size="sm"
+        note={<SavesNote name={outName(path, 'unlocked', 'pdf')} />}
+        footer={<Buttons onClose={onClose} busy={busy} disabled={!pw} label="Remove Password" onRun={go} />}>
+        <div className="modal-text">Enter the current password once. The copy will open without one.</div>
+        <Field label="Current password" stack><PasswordInput value={pw} onChange={setPw} autoFocus onEnter={go} label="Current password" /></Field>
       </Modal>
     );
   }
   const mismatch = pw2.length > 0 && pw !== pw2;
+  const st = strength(pw);
+  const meter = ['', '#ff453a', '#ff9f0a', '#30d158', '#30d158'][st];
+  const go = () => { if (pw && pw === pw2) void run('pdf_protect', { path, password: pw, ownerPassword: owner || undefined }, 'Protected'); };
   return (
-    <Modal title={`Add a password to "${basename(path)}"`} onClose={onClose}>
-      <div className="modal-text">Saves a protected copy (AES encryption). Anyone opening it will need the password.</div>
-      <Field label="Password"><input className="modal-input" type="password" value={pw} autoFocus onChange={e => setPw(e.target.value)} /></Field>
-      <Field label="Confirm"><input className="modal-input" type="password" value={pw2} onChange={e => setPw2(e.target.value)} /></Field>
-      {mismatch && <div className="tool-hint hash-miss">The passwords don't match.</div>}
-      <Field label="Editing password" hint="optional">
-        <input className="modal-input" type="password" value={owner} onChange={e => setOwner(e.target.value)} />
-      </Field>
-      <Actions onClose={onClose} busy={busy} disabled={!pw || pw !== pw2} label="Protect"
-        onRun={() => void run('pdf_protect', { path, password: pw, ownerPassword: owner || undefined }, 'Protected')} />
+    <Modal title="Add a Password" subtitle={basename(path)} onClose={onClose} size="sm"
+      note={<SavesNote name={outName(path, 'protected', 'pdf')} />}
+      footer={<Buttons onClose={onClose} busy={busy} disabled={!pw || pw !== pw2} label="Protect PDF" onRun={go} />}>
+      <div className="modal-text">Anyone opening the copy will need this password. It's encrypted with AES, so don't lose it — it can't be recovered.</div>
+      <Field label="Password" stack><PasswordInput value={pw} onChange={setPw} autoFocus label="Password" /></Field>
+      {pw && (
+        <div className="pw-meter" style={{ ['--meter' as string]: meter }} aria-live="polite">
+          {[1, 2, 3, 4].map(k => <i key={k} className={k <= st ? 'on' : ''} />)}
+          <span>{['', 'Weak', 'Fair', 'Good', 'Strong'][st]}</span>
+        </div>
+      )}
+      <Field label="Type it again" stack><PasswordInput value={pw2} onChange={setPw2} onEnter={go} label="Confirm password" /></Field>
+      {mismatch && <div className="tool-hint hash-miss">The passwords don't match yet.</div>}
+      {!more ? (
+        <button className="link-btn" style={{ alignSelf: 'flex-start', fontSize: 12 }} onClick={() => setMore(true)}>Also stop people editing or printing…</button>
+      ) : (
+        <Field label="Permissions password (optional)" hint="Needed to edit, print or copy text." stack>
+          <PasswordInput value={owner} onChange={setOwner} label="Permissions password" />
+        </Field>
+      )}
     </Modal>
   );
 }
@@ -112,17 +238,24 @@ export function PdfPasswordModal({ path, onClose }: { path: string; onClose: () 
 
 type StampMode = 'numbers' | 'watermark' | 'header';
 const NUMBER_FORMATS = ['{n}', 'Page {n}', 'Page {n} of {total}', '{n} / {total}', '- {n} -'];
+const POSITIONS = ['top-left', 'top-center', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right'] as const;
+
+const today = () => new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+function expandTokens(t: string, n: number, total: number, file: string) {
+  return t.replace(/\{n\}/g, String(n)).replace(/\{total\}/g, String(total)).replace(/\{date\}/g, today()).replace(/\{file\}/g, file);
+}
 
 export function PdfStampModal({ path, onClose, initial }: { path: string; onClose: () => void; initial?: StampMode }) {
-  const { info } = usePdfInfo(path);
+  const { count, err } = usePdfPages(path);
   const { busy, run } = useRun(onClose);
   const [mode, setMode] = useState<StampMode>(initial ?? 'numbers');
   const [fmt, setFmt] = useState('Page {n} of {total}');
-  const [pos, setPos] = useState('bottom-center');
+  const [pos, setPos] = useState<string>('bottom-center');
   const [start, setStart] = useState(1);
   const [size, setSize] = useState(10);
   const [color, setColor] = useState('#000000');
-  const [pages, setPages] = useState('');
+  const [which, setWhich] = useState<'all' | 'skip' | 'pick'>('all');
+  const [picked, setPicked] = useState<Set<number>>(new Set());
   const [wmText, setWmText] = useState('CONFIDENTIAL');
   const [wmSize, setWmSize] = useState(60);
   const [wmOpacity, setWmOpacity] = useState(20);
@@ -130,92 +263,182 @@ export function PdfStampModal({ path, onClose, initial }: { path: string; onClos
   const [wmColor, setWmColor] = useState('#ff0000');
   const [header, setHeader] = useState({ left: '', center: '', right: '' });
   const [footer, setFooter] = useState({ left: '{file}', center: '', right: '{date}' });
+  const lastInput = useRef<{ row: 'header' | 'footer'; align: 'left' | 'center' | 'right' }>({ row: 'footer', align: 'center' });
+  const [view, setView] = useState(0);
 
-  const apply = () => {
-    const texts: { text: string; align: string; vertical: string; size: number; color: string }[] = [];
-    let watermark = null;
-    let suffix = 'numbered';
-    if (mode === 'numbers') {
-      const [vertical, align] = pos.split('-');
-      texts.push({ text: fmt, align, vertical, size, color });
-    } else if (mode === 'watermark') {
-      watermark = { text: wmText, size: wmSize, color: wmColor, opacity: wmOpacity / 100, angle: wmAngle };
-      suffix = 'watermarked';
-    } else {
-      for (const [vertical, row] of [['top', header], ['bottom', footer]] as const) {
-        for (const align of ['left', 'center', 'right'] as const) {
-          if (row[align].trim()) texts.push({ text: row[align], align, vertical, size, color });
-        }
+  const total = count ?? 0;
+  const chosen = useMemo(() => {
+    if (which === 'all') return Array.from({ length: total }, (_, i) => i);
+    if (which === 'skip') return Array.from({ length: Math.max(0, total - 1) }, (_, i) => i + 1);
+    return [...picked].sort((a, b) => a - b);
+  }, [which, picked, total]);
+  useEffect(() => { if (chosen.length && !chosen.includes(view)) setView(chosen[0]); }, [chosen, view]);
+  const pageSize = usePageSize(path, view);
+
+  if (count === null) return <Loading title="Page Numbers & Watermark" path={path} onClose={onClose} err={err} />;
+
+  const file = basename(path);
+  const texts: { text: string; align: string; vertical: string; size: number; color: string }[] = [];
+  let watermark: null | { text: string; size: number; color: string; opacity: number; angle: number } = null;
+  if (mode === 'numbers') {
+    const [vertical, align] = pos.split('-');
+    texts.push({ text: fmt, align, vertical, size, color });
+  } else if (mode === 'watermark') {
+    watermark = { text: wmText, size: wmSize, color: wmColor, opacity: wmOpacity / 100, angle: wmAngle };
+  } else {
+    for (const [vertical, row] of [['top', header], ['bottom', footer]] as const) {
+      for (const align of ['left', 'center', 'right'] as const) {
+        if (row[align].trim()) texts.push({ text: row[align], align, vertical, size, color });
       }
-      suffix = 'with header';
     }
-    void run('pdf_stamp', { path, spec: { texts, watermark, pages: pages || null, start }, suffix },
-      mode === 'numbers' ? 'Numbered pages of' : mode === 'watermark' ? 'Watermarked' : 'Added header/footer to');
+  }
+  const empty = mode === 'watermark' ? !wmText.trim() : !texts.length;
+  const pagesSpec = which === 'all' ? null : formatPages(chosen);
+  const suffix = mode === 'numbers' ? 'numbered' : mode === 'watermark' ? 'watermarked' : 'with header';
+  const apply = () => void run('pdf_stamp', { path, spec: { texts, watermark, pages: pagesSpec, start }, suffix },
+    mode === 'numbers' ? 'Numbered pages of' : mode === 'watermark' ? 'Watermarked' : 'Added header/footer to');
+
+  // Live preview, drawn like the backend does (points → preview px).
+  const PW = 260;
+  const scale = pageSize ? PW / pageSize.w : PW / 595;
+  const pw = pageSize?.w ?? 595, ph = pageSize?.h ?? 842;
+  const margin = Math.min(42, Math.max(18, Math.min(pw, ph) * 0.045));
+  const nOf = (p: number) => start + Math.max(0, chosen.indexOf(p));
+  const stamped = chosen.includes(view);
+
+  const insertToken = (tok: string) => {
+    const { row, align } = lastInput.current;
+    const set = row === 'header' ? setHeader : setFooter;
+    const cur = row === 'header' ? header : footer;
+    set({ ...cur, [align]: `${cur[align]}${cur[align] && !cur[align].endsWith(' ') ? ' ' : ''}${tok}` });
   };
 
   return (
-    <Modal title={`"${basename(path)}"`} onClose={onClose} className="image-tools-modal">
-      <ModeTabs modes={[['numbers', 'Page numbers'], ['watermark', 'Watermark'], ['header', 'Header & footer']] as const}
-        value={mode} onChange={setMode} />
-      {mode === 'numbers' && (
-        <div className="tool-fields">
-          <Field label="Format">
-            <select className="profile-terminal" value={fmt} onChange={e => setFmt(e.target.value)}>
-              {NUMBER_FORMATS.map(f => <option key={f} value={f}>{f.replace('{n}', '3').replace('{total}', '12')}</option>)}
-            </select>
-          </Field>
-          <Field label="Position">
-            <select className="profile-terminal" value={pos} onChange={e => setPos(e.target.value)}>
-              {['bottom-center', 'bottom-right', 'bottom-left', 'top-center', 'top-right', 'top-left'].map(p =>
-                <option key={p} value={p}>{p.replace('-', ' ').replace(/^\w/, c => c.toUpperCase())}</option>)}
-            </select>
-          </Field>
-          <Field label="Start at"><input className="modal-input tool-num" type="number" value={start} onChange={e => setStart(Number(e.target.value) || 1)} /></Field>
-        </div>
-      )}
-      {mode === 'watermark' && (
-        <>
-          <Field label="Text"><input className="modal-input" value={wmText} onChange={e => setWmText(e.target.value)} autoFocus /></Field>
-          <div className="tool-fields">
-            <label className="tool-check">Size <input type="range" min={12} max={160} value={wmSize} onChange={e => setWmSize(Number(e.target.value))} /> {wmSize}pt</label>
-            <label className="tool-check">Opacity <input type="range" min={5} max={100} value={wmOpacity} onChange={e => setWmOpacity(Number(e.target.value))} /> {wmOpacity}%</label>
-            <Field label="Angle">
-              <select className="profile-terminal" value={wmAngle} onChange={e => setWmAngle(Number(e.target.value))}>
-                <option value={45}>Diagonal</option><option value={0}>Horizontal</option><option value={90}>Vertical</option>
-              </select>
-            </Field>
-            <Field label="Color"><input type="color" value={wmColor} onChange={e => setWmColor(e.target.value)} /></Field>
-          </div>
-        </>
-      )}
-      {mode === 'header' && (
-        <>
-          {(['header', 'footer'] as const).map(which => {
-            const row = which === 'header' ? header : footer;
-            const set = which === 'header' ? setHeader : setFooter;
-            return (
-              <div key={which} className="tool-fields hf-row">
-                <span className="tool-field-label hf-label">{which === 'header' ? 'Header' : 'Footer'}</span>
-                {(['left', 'center', 'right'] as const).map(a => (
-                  <input key={a} className="modal-input" aria-label={`${which} ${a}`} placeholder={a}
-                    value={row[a]} onChange={e => set({ ...row, [a]: e.target.value })} />
+    <Modal
+      title={mode === 'numbers' ? 'Add Page Numbers' : mode === 'watermark' ? 'Add a Watermark' : 'Add Header & Footer'}
+      subtitle={sub(path, count)}
+      onClose={onClose}
+      size="lg"
+      note={<SavesNote name={outName(path, suffix, 'pdf')} />}
+      footer={<Buttons onClose={onClose} busy={busy} disabled={empty || !chosen.length} onRun={apply}
+        label={chosen.length === total ? 'Apply to All Pages' : `Apply to ${chosen.length} Page${chosen.length === 1 ? '' : 's'}`} />}
+    >
+      <ModeTabs modes={[['numbers', 'Page numbers'], ['watermark', 'Watermark'], ['header', 'Header & footer']] as const} value={mode} onChange={setMode} />
+      <div className="st-layout">
+        <div className="st-controls">
+          {mode === 'numbers' && (
+            <>
+              <Field label="Style" stack>
+                <div className="chip-row" style={{ margin: 0 }}>
+                  {NUMBER_FORMATS.map(f => (
+                    <button key={f} className={`chip${fmt === f ? ' active' : ''}`} onClick={() => setFmt(f)}>
+                      {expandTokens(f, 3, total, file)}
+                    </button>
+                  ))}
+                </div>
+              </Field>
+              <div className="st-row">
+                <Field label="Where" stack>
+                  <div className="pos-grid" role="radiogroup" aria-label="Position">
+                    {POSITIONS.map(p => {
+                      const [v, a] = p.split('-');
+                      return <button key={p} role="radio" aria-checked={pos === p} aria-label={p.replace('-', ' ')} title={p.replace('-', ' ')}
+                        className={`${v} ${a}${pos === p ? ' on' : ''}`} onClick={() => setPos(p)} />;
+                    })}
+                  </div>
+                </Field>
+                <Field label="First number" stack><Stepper value={start} onChange={setStart} min={0} max={9999} label="First number" /></Field>
+              </div>
+            </>
+          )}
+          {mode === 'watermark' && (
+            <>
+              <Field label="Text" stack><input className="modal-input" value={wmText} onChange={e => setWmText(e.target.value)} autoFocus /></Field>
+              <div className="st-row">
+                <label className="tool-check">Size <input type="range" min={12} max={160} value={wmSize} onChange={e => setWmSize(Number(e.target.value))} /> {wmSize}pt</label>
+                <label className="tool-check">See-through <input type="range" min={5} max={100} value={wmOpacity} onChange={e => setWmOpacity(Number(e.target.value))} /> {wmOpacity}%</label>
+              </div>
+              <div className="st-row">
+                <ModeTabs modes={[['45', 'Diagonal'], ['0', 'Across'], ['90', 'Up']] as const} value={String(wmAngle) as '45' | '0' | '90'} onChange={v => setWmAngle(Number(v))} />
+                <Field label="Color"><input type="color" value={wmColor} onChange={e => setWmColor(e.target.value)} /></Field>
+              </div>
+            </>
+          )}
+          {mode === 'header' && (
+            <>
+              {(['header', 'footer'] as const).map(row => {
+                const r = row === 'header' ? header : footer;
+                const set = row === 'header' ? setHeader : setFooter;
+                return (
+                  <div key={row} className="tool-fields hf-row" style={{ margin: 0 }}>
+                    <span className="tool-field-label hf-label">{row === 'header' ? 'Top' : 'Bottom'}</span>
+                    {(['left', 'center', 'right'] as const).map(a => (
+                      <input key={a} className="modal-input" aria-label={`${row} ${a}`} placeholder={a[0].toUpperCase() + a.slice(1)}
+                        value={r[a]} onFocus={() => { lastInput.current = { row, align: a }; }}
+                        onChange={e => set({ ...r, [a]: e.target.value })} />
+                    ))}
+                  </div>
+                );
+              })}
+              <div className="st-row">
+                <span className="tool-hint">Insert:</span>
+                {[['{n}', 'Page number'], ['{total}', 'Page count'], ['{date}', 'Date'], ['{file}', 'File name']].map(([t, l]) => (
+                  <button key={t} className="chip" onMouseDown={e => e.preventDefault()} onClick={() => insertToken(t)}>{l}</button>
                 ))}
               </div>
-            );
-          })}
-          <div className="tool-hint">Use {'{n}'} page number, {'{total}'} pages, {'{date}'}, {'{file}'}.</div>
-        </>
-      )}
-      {mode !== 'watermark' && (
-        <div className="tool-fields">
-          <Field label="Text size"><input className="modal-input tool-num" type="number" min={5} max={72} value={size} onChange={e => setSize(Number(e.target.value) || 10)} /></Field>
-          <Field label="Color"><input type="color" value={color} onChange={e => setColor(e.target.value)} /></Field>
+            </>
+          )}
+          {mode !== 'watermark' && (
+            <div className="st-row">
+              <Field label="Text size"><Stepper value={size} onChange={setSize} min={5} max={72} label="Text size" /></Field>
+              <Field label="Color"><input type="color" value={color} onChange={e => setColor(e.target.value)} /></Field>
+            </div>
+          )}
+          <div className="st-section">
+            <div className="st-section-title">Pages</div>
+            <ModeTabs modes={[['all', 'All pages'], ['skip', 'Skip the first page'], ['pick', 'Choose…']] as const}
+              value={which} onChange={w => { if (w === 'pick' && !picked.size) setPicked(new Set(chosen)); setWhich(w); }} />
+            {which === 'pick' && (
+              <PagePicker path={path} count={total} value={picked} onChange={setPicked} thumb={52} maxHeight={170} />
+            )}
+          </div>
         </div>
-      )}
-      <Field label="Pages" hint={info ? `all ${info.pages} if empty` : 'all if empty'}>
-        <input className="modal-input" placeholder="e.g. 2-10" value={pages} onChange={e => setPages(e.target.value)} spellCheck={false} />
-      </Field>
-      <Actions onClose={onClose} busy={busy} label="Apply" onRun={apply} />
+        <div className="st-preview">
+          <div className="st-page" style={{ width: PW }}>
+            <PageImage path={path} page={view} width={PW} eager />
+            <div className="st-overlay" aria-hidden="true">
+              {stamped && texts.map((t, k) => {
+                // Never below 6px so the preview stays readable at thumbnail scale.
+                const st: React.CSSProperties = { fontSize: Math.max(6, t.size * scale), color: t.color };
+                if (t.align === 'left') st.left = margin * scale;
+                else if (t.align === 'right') st.right = margin * scale;
+                else { st.left = '50%'; st.transform = 'translateX(-50%)'; }
+                if (t.vertical === 'top') st.top = margin * scale; else st.bottom = margin * scale;
+                return <span key={k} className="st-text" style={st}>{expandTokens(t.text, nOf(view), total, file)}</span>;
+              })}
+              {stamped && watermark && watermark.text.trim() && (
+                <span className="st-wm" style={{
+                  fontSize: watermark.size * scale, color: watermark.color, opacity: watermark.opacity,
+                  transform: `translate(-50%, -50%) rotate(${-watermark.angle}deg)`,
+                }}>{expandTokens(watermark.text, nOf(view), total, file)}</span>
+              )}
+              {mode === 'numbers' && POSITIONS.map(p => {
+                const [v, a] = p.split('-');
+                return (
+                  <button key={p} className={`st-spot${pos === p ? ' on' : ''}`} aria-label={`Put numbers ${p.replace('-', ' ')}`}
+                    style={{ left: a === 'left' ? margin * scale + 11 : a === 'right' ? PW - margin * scale - 11 : PW / 2, top: v === 'top' ? margin * scale + 6 : (PW * ph / pw) - margin * scale - 6 }}
+                    onClick={() => setPos(p)} />
+                );
+              })}
+            </div>
+          </div>
+          <div className="st-nav">
+            <button className="btn btn-ghost btn-sm" disabled={view === 0} onClick={() => setView(v => Math.max(0, v - 1))} aria-label="Previous page">‹</button>
+            <span>Page {view + 1} of {total}{!stamped ? ' · not stamped' : ''}</span>
+            <button className="btn btn-ghost btn-sm" disabled={view >= total - 1} onClick={() => setView(v => Math.min(total - 1, v + 1))} aria-label="Next page">›</button>
+          </div>
+        </div>
+      </div>
     </Modal>
   );
 }
@@ -229,91 +452,99 @@ function readSaved(): string | null {
   try { return localStorage.getItem(SIG_KEY); } catch { return null; }
 }
 
+// Crop the transparent edges so the box fits the ink.
+function trimmed(c: HTMLCanvasElement): string {
+  const x = c.getContext('2d')!;
+  const d = x.getImageData(0, 0, c.width, c.height).data;
+  let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;
+  for (let y = 0; y < c.height; y++) for (let xx = 0; xx < c.width; xx++) {
+    if (d[(y * c.width + xx) * 4 + 3] > 10) { x0 = Math.min(x0, xx); y0 = Math.min(y0, y); x1 = Math.max(x1, xx); y1 = Math.max(y1, y); }
+  }
+  if (x1 <= x0) return c.toDataURL('image/png');
+  const out = document.createElement('canvas');
+  out.width = x1 - x0 + 8; out.height = y1 - y0 + 8;
+  out.getContext('2d')!.drawImage(c, x0 - 4, y0 - 4, out.width, out.height, 0, 0, out.width, out.height);
+  return out.toDataURL('image/png');
+}
+
+function typedPng(text: string, font: string, ink: string): string | null {
+  if (!text.trim()) return null;
+  const c = document.createElement('canvas');
+  c.width = 1400; c.height = 300;
+  const x = c.getContext('2d')!;
+  x.font = `120px "${font}", cursive`;
+  x.fillStyle = ink;
+  x.textBaseline = 'middle';
+  x.fillText(text, 20, 150);
+  return trimmed(c);
+}
+
 export function PdfSignModal({ path, onClose }: { path: string; onClose: () => void }) {
-  const { info } = usePdfInfo(path);
+  const { count, err } = usePdfPages(path);
   const { busy, run } = useRun(onClose);
-  const [how, setHow] = useState<'draw' | 'type' | 'saved'>(readSaved() ? 'saved' : 'draw');
+  const [saved, setSaved] = useState(readSaved);
+  const [how, setHow] = useState<'draw' | 'type' | 'saved'>(saved ? 'saved' : 'draw');
   const [typed, setTyped] = useState('');
   const [font, setFont] = useState(SCRIPT_FONTS[0]);
   const [inkColor, setInkColor] = useState('#1a2a6c');
   const [remember, setRemember] = useState(true);
   const [page, setPage] = useState(0);
-  const [preview, setPreview] = useState<{ url: string; w: number; h: number } | null>(null);
   const [box, setBox] = useState({ x: 0.55, y: 0.8, w: 0.3, h: 0.08 });
   const [allPages, setAllPages] = useState(false);
-  const [drawn, setDrawn] = useState(false);
+  const [drawnUrl, setDrawnUrl] = useState<string | null>(null);
   const pad = useRef<HTMLCanvasElement>(null);
   const drawing = useRef<{ x: number; y: number } | null>(null);
   const drag = useRef<{ mode: 'move' | 'size'; sx: number; sy: number; start: typeof box } | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
+  const [aspect, setAspect] = useState(4);
+  const [viewW, setViewW] = useState(420);
+  const wrap = useRef<HTMLDivElement>(null);
 
+  const sigUrl = how === 'saved' ? saved : how === 'draw' ? drawnUrl : typedPng(typed, font, inkColor);
+
+  // Keep the box at the signature's shape.
   useEffect(() => {
-    invoke<[string, number, number]>('pdf_page_image', { path, page, width: 700 })
-      .then(([url, w, h]) => setPreview({ url, w, h })).catch(() => setPreview(null));
-  }, [path, page]);
+    if (!sigUrl) return;
+    const img = new Image();
+    img.onload = () => {
+      const a = img.width / img.height;
+      setAspect(a);
+      const r = pageRef.current?.getBoundingClientRect();
+      if (r) setBox(b => ({ ...b, h: Math.min(1 - b.y, (b.w * r.width) / a / r.height) }));
+    };
+    img.src = sigUrl;
+  }, [sigUrl]);
 
   // Signature pad
   useEffect(() => {
     const c = pad.current;
     if (!c) return;
-    const x = c.getContext('2d')!;
     c.width = 900; c.height = 260;
-    x.clearRect(0, 0, c.width, c.height);
-    setDrawn(false);
+    c.getContext('2d')!.clearRect(0, 0, c.width, c.height);
+    setDrawnUrl(null);
   }, [how]);
+
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const fit = () => setViewW(Math.max(240, Math.min(560, el.clientWidth - 8, (el.clientHeight - 40) / 1.414)));
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [count]);
+
+  if (count === null) return <Loading title="Sign" path={path} onClose={onClose} err={err} />;
 
   const padPoint = (e: React.PointerEvent) => {
     const r = pad.current!.getBoundingClientRect();
     return { x: ((e.clientX - r.left) / r.width) * 900, y: ((e.clientY - r.top) / r.height) * 260 };
   };
 
-  const signaturePng = (): string | null => {
-    if (how === 'saved') return readSaved();
-    if (how === 'draw') {
-      if (!drawn || !pad.current) return null;
-      return trimmed(pad.current);
-    }
-    if (!typed.trim()) return null;
-    const c = document.createElement('canvas');
-    c.width = 1200; c.height = 300;
-    const x = c.getContext('2d')!;
-    x.font = `120px "${font}", cursive`;
-    x.fillStyle = inkColor;
-    x.textBaseline = 'middle';
-    x.fillText(typed, 20, 150);
-    return trimmed(c);
-  };
-
-  // Crop the transparent edges so the box fits the ink.
-  function trimmed(c: HTMLCanvasElement): string {
-    const x = c.getContext('2d')!;
-    const d = x.getImageData(0, 0, c.width, c.height).data;
-    let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;
-    for (let y = 0; y < c.height; y++) for (let xx = 0; xx < c.width; xx++) {
-      if (d[(y * c.width + xx) * 4 + 3] > 10) { x0 = Math.min(x0, xx); y0 = Math.min(y0, y); x1 = Math.max(x1, xx); y1 = Math.max(y1, y); }
-    }
-    if (x1 <= x0) return c.toDataURL('image/png');
-    const out = document.createElement('canvas');
-    out.width = x1 - x0 + 8; out.height = y1 - y0 + 8;
-    out.getContext('2d')!.drawImage(c, x0 - 4, y0 - 4, out.width, out.height, 0, 0, out.width, out.height);
-    return out.toDataURL('image/png');
-  }
-
-  // Keep the box at the signature's aspect.
-  const [sigAspect, setSigAspect] = useState(4);
-  useEffect(() => {
-    const png = how === 'saved' ? readSaved() : null;
-    if (!png) return;
-    const img = new Image();
-    img.onload = () => setSigAspect(img.width / img.height);
-    img.src = png;
-  }, [how]);
-
   const apply = () => {
-    const png = signaturePng();
-    if (!png) return;
-    if (remember && how !== 'saved') { try { localStorage.setItem(SIG_KEY, png); } catch { /* storage off */ } }
-    void run('pdf_sign', { path, spec: { page, ...box, png, allPages } }, 'Signed');
+    if (!sigUrl) return;
+    if (remember && how !== 'saved') { try { localStorage.setItem(SIG_KEY, sigUrl); } catch { /* storage off */ } }
+    void run('pdf_sign', { path, spec: { page, ...box, png: sigUrl, allPages } }, 'Signed');
   };
 
   const onBoxDown = (e: React.PointerEvent, mode: 'move' | 'size') => {
@@ -324,29 +555,31 @@ export function PdfSignModal({ path, onClose }: { path: string; onClose: () => v
   const onBoxMove = (e: React.PointerEvent) => {
     const d = drag.current;
     const el = pageRef.current;
-    if (!d || !el || !preview) return;
+    if (!d || !el) return;
     const r = el.getBoundingClientRect();
     const dx = (e.clientX - d.sx) / r.width, dy = (e.clientY - d.sy) / r.height;
     if (d.mode === 'move') {
       setBox({ ...d.start, x: Math.min(1 - d.start.w, Math.max(0, d.start.x + dx)), y: Math.min(1 - d.start.h, Math.max(0, d.start.y + dy)) });
     } else {
       const w = Math.min(1 - d.start.x, Math.max(0.04, d.start.w + dx));
-      const h = (w * r.width) / sigAspect / r.height;
+      const h = (w * r.width) / aspect / r.height;
       setBox({ ...d.start, w, h: Math.min(1 - d.start.y, h) });
     }
   };
 
-  const sigPreview = how === 'saved' ? readSaved() : null;
+  const modes = (saved ? [['saved', 'My signature'], ['draw', 'Draw'], ['type', 'Type']] : [['draw', 'Draw'], ['type', 'Type']]) as [typeof how, string][];
 
   return (
-    <Modal title={`Sign "${basename(path)}"`} onClose={onClose} wide className="pdf-sign-modal">
+    <Modal title="Sign PDF" subtitle={sub(path, count)} onClose={onClose} size="xl" className="pdf-sign-modal"
+      note={sigUrl ? <>Drag the signature on the page to place it, and its corner to resize. <SavesNote name={outName(path, 'signed', 'pdf')} /></> : 'First draw or type your signature on the left.'}
+      footer={<Buttons onClose={onClose} busy={busy} disabled={!sigUrl} label={allPages ? `Sign All ${count} Pages` : `Sign Page ${page + 1}`} onRun={apply} />}>
       <div className="sign-layout">
         <div className="sign-left">
-          <ModeTabs modes={(readSaved() ? [['saved', 'Saved'], ['draw', 'Draw'], ['type', 'Type']] : [['draw', 'Draw'], ['type', 'Type']]) as [typeof how, string][]}
-            value={how} onChange={setHow} />
+          <div className="st-section-title">1 · Your signature</div>
+          <ModeTabs modes={modes} value={how} onChange={setHow} />
           {how === 'draw' && (
             <>
-              <canvas ref={pad} className="sign-pad" aria-label="Draw your signature"
+              <canvas ref={pad} className="sign-pad" aria-label="Draw your signature here"
                 onPointerDown={e => { try { (e.target as Element).setPointerCapture(e.pointerId); } catch { /* synthetic */ } drawing.current = padPoint(e); }}
                 onPointerMove={e => {
                   if (!drawing.current) return;
@@ -355,153 +588,295 @@ export function PdfSignModal({ path, onClose }: { path: string; onClose: () => v
                   x.strokeStyle = inkColor; x.lineWidth = 5; x.lineCap = 'round'; x.lineJoin = 'round';
                   x.beginPath(); x.moveTo(drawing.current.x, drawing.current.y); x.lineTo(p.x, p.y); x.stroke();
                   drawing.current = p;
-                  if (!drawn) setDrawn(true);
                 }}
                 onPointerUp={() => {
                   drawing.current = null;
-                  if (pad.current && drawn) {
-                    const img = new Image();
-                    img.onload = () => setSigAspect(img.width / img.height);
-                    img.src = trimmed(pad.current);
-                  }
+                  const c = pad.current;
+                  if (!c) return;
+                  const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+                  let any = false;
+                  for (let i = 3; i < d.length; i += 16) if (d[i] > 10) { any = true; break; }
+                  setDrawnUrl(any ? trimmed(c) : null);
                 }} />
-              <div className="tool-fields">
-                <button className="btn btn-ghost btn-sm" onClick={() => { pad.current?.getContext('2d')?.clearRect(0, 0, 900, 260); setDrawn(false); }}>Clear</button>
+              <div className="st-row">
+                <button className="btn btn-ghost btn-sm" onClick={() => { pad.current?.getContext('2d')?.clearRect(0, 0, 900, 260); setDrawnUrl(null); }}>Clear</button>
                 <Field label="Ink"><input type="color" value={inkColor} onChange={e => setInkColor(e.target.value)} /></Field>
+                {!drawnUrl && <span className="tool-hint">Sign with the trackpad or mouse.</span>}
               </div>
             </>
           )}
           {how === 'type' && (
             <>
-              <input className="modal-input sign-typed" placeholder="Your name" value={typed} autoFocus
+              <input className="modal-input sign-typed" placeholder="Type your name" value={typed} autoFocus
                 style={{ fontFamily: `"${font}", cursive`, color: inkColor }} onChange={e => setTyped(e.target.value)} />
-              <div className="tool-fields">
-                <Field label="Style">
-                  <select className="profile-terminal" value={font} onChange={e => setFont(e.target.value)}>
-                    {SCRIPT_FONTS.map(f => <option key={f} value={f}>{f}</option>)}
-                  </select>
-                </Field>
-                <Field label="Ink"><input type="color" value={inkColor} onChange={e => setInkColor(e.target.value)} /></Field>
+              <div className="sign-fonts" role="radiogroup" aria-label="Handwriting style">
+                {SCRIPT_FONTS.map(f => (
+                  <button key={f} role="radio" aria-checked={font === f} className={`chip${font === f ? ' active' : ''}`}
+                    style={{ fontFamily: `"${f}", cursive`, fontSize: 15 }} onClick={() => setFont(f)}>{typed.trim() || 'Signature'}</button>
+                ))}
               </div>
+              <Field label="Ink"><input type="color" value={inkColor} onChange={e => setInkColor(e.target.value)} /></Field>
             </>
           )}
-          {how === 'saved' && sigPreview && (
+          {how === 'saved' && saved && (
             <div className="sign-saved">
-              <img src={sigPreview} alt="Saved signature" />
-              <button className="btn btn-ghost btn-sm" onClick={() => { try { localStorage.removeItem(SIG_KEY); } catch { /* */ } setHow('draw'); }}>Forget</button>
+              <img src={saved} alt="Saved signature" />
+              <button className="btn btn-ghost btn-sm" onClick={() => { try { localStorage.removeItem(SIG_KEY); } catch { /* */ } setSaved(null); setHow('draw'); }}>Forget</button>
             </div>
           )}
           {how !== 'saved' && (
-            <label className="tool-check"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember this signature</label>
+            <label className="tool-check"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember it for next time</label>
           )}
-          <div className="tool-fields">
-            <Field label="Page">
-              <input className="modal-input tool-num" type="number" min={1} max={info?.pages ?? 1} value={page + 1}
-                onChange={e => setPage(Math.max(0, Math.min((info?.pages ?? 1) - 1, Number(e.target.value) - 1)))} />
-            </Field>
-            {info && <span className="tool-hint">of {info.pages}</span>}
-          </div>
+          <div className="st-section-title" style={{ marginTop: 6 }}>2 · Where</div>
           <label className="tool-check"><input type="checkbox" checked={allPages} onChange={e => setAllPages(e.target.checked)} /> Same place on every page</label>
-          <div className="tool-hint">Drag the box on the page to place it; drag its corner to resize.</div>
+          <div className="tool-hint">Pick a page in the strip, then drag the signature into place.</div>
         </div>
-        <div className="sign-page-wrap">
-          {preview ? (
-            <div ref={pageRef} className="sign-page" onPointerMove={onBoxMove} onPointerUp={() => { drag.current = null; }}>
-              <img src={preview.url} alt={`Page ${page + 1}`} draggable={false} />
-              <div className="sign-box" style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
-                onPointerDown={e => onBoxDown(e, 'move')}>
-                {sigPreview && how === 'saved' ? <img src={sigPreview} alt="" draggable={false} /> : <span>Signature</span>}
-                <div className="sign-handle" onPointerDown={e => onBoxDown(e, 'size')} />
+        {count > 1 && (
+          <div className="sg-strip" role="listbox" aria-label="Pages">
+            {Array.from({ length: count }, (_, i) => (
+              <div key={i} role="option" aria-selected={page === i} tabIndex={page === i ? 0 : -1}
+                className={`pg-cell${page === i ? ' on' : ''}`} onClick={() => setPage(i)}
+                onKeyDown={e => {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); setPage(p => Math.min(count - 1, p + 1)); }
+                  if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); setPage(p => Math.max(0, p - 1)); }
+                }}>
+                <div className="pg-frame"><PageImage path={path} page={i} width={64} /></div>
+                <span className="pg-num">{i + 1}</span>
               </div>
+            ))}
+          </div>
+        )}
+        <div className="sign-page-wrap" ref={wrap}>
+          <div ref={pageRef} className="sign-page" style={{ width: viewW }} onPointerMove={onBoxMove} onPointerUp={() => { drag.current = null; }}>
+            <PageImage path={path} page={page} width={Math.round(viewW)} eager />
+            <div className={`sign-box${sigUrl ? ' has-sig' : ''}`} style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
+              onPointerDown={e => onBoxDown(e, 'move')} title="Drag to move">
+              {sigUrl ? <img src={sigUrl} alt="" draggable={false} /> : <span>Signature</span>}
+              <div className="sign-handle" onPointerDown={e => onBoxDown(e, 'size')} title="Drag to resize" />
             </div>
-          ) : <div className="modal-text">Loading page…</div>}
+          </div>
+          <div className="st-nav">
+            <button className="btn btn-ghost btn-sm" disabled={page === 0} onClick={() => setPage(p => p - 1)} aria-label="Previous page">‹</button>
+            <span>Page {page + 1} of {count}</span>
+            <button className="btn btn-ghost btn-sm" disabled={page >= count - 1} onClick={() => setPage(p => p + 1)} aria-label="Next page">›</button>
+          </div>
         </div>
       </div>
-      <Actions onClose={onClose} busy={busy} label="Sign"
-        disabled={how === 'draw' ? !drawn : how === 'type' ? !typed.trim() : !sigPreview} onRun={apply} />
     </Modal>
   );
 }
 
 // ── Export pages as images ──────────────────────────────────
 
+const DPIS: [number, string, string][] = [
+  [72, 'Screen', 'Small files for slides or the web'],
+  [150, 'Standard', 'Sharp on screen, good for sharing'],
+  [300, 'Print', 'For printing or zooming in'],
+  [600, 'Maximum', 'Very large files'],
+];
+
 export function PdfImagesModal({ path, onClose }: { path: string; onClose: () => void }) {
-  const { info } = usePdfInfo(path);
+  const { count, err } = usePdfPages(path);
   const { busy, run } = useRun(onClose);
   const [format, setFormat] = useState<'png' | 'jpeg'>('png');
   const [dpi, setDpi] = useState(150);
   const [quality, setQuality] = useState(90);
-  const [pages, setPages] = useState('');
+  const [sel, setSel] = useState<Set<number> | null>(null);
+  const size = usePageSize(path);
+  useEffect(() => { if (count !== null && sel === null) setSel(new Set(Array.from({ length: count }, (_, i) => i))); }, [count, sel]);
+  if (count === null || sel === null) return <Loading title="Export Pages as Images" path={path} onClose={onClose} err={err} />;
+  const n = sel.size;
+  const all = n === count;
+  const px = (pt: number) => Math.round((pt * dpi) / 72);
+  const go = () => void run('pdf_to_images', { path, format, dpi, quality: quality / 100, pages: all ? null : formatPages(sel) },
+    'Exported pages', o => `Exported ${o.length} image${o.length !== 1 ? 's' : ''}`);
+  const stem = basename(path).replace(/\.[^.]+$/, '');
   return (
-    <Modal title={`Export pages of "${basename(path)}"`} onClose={onClose}>
-      <ModeTabs modes={[['png', 'PNG'], ['jpeg', 'JPEG']] as const} value={format} onChange={setFormat} />
-      <div className="tool-fields">
-        <Field label="Resolution">
-          <select className="profile-terminal" value={dpi} onChange={e => setDpi(Number(e.target.value))}>
-            <option value={72}>72 dpi (screen)</option><option value={150}>150 dpi</option>
-            <option value={300}>300 dpi (print)</option><option value={600}>600 dpi</option>
-          </select>
-        </Field>
+    <Modal title="Export Pages as Images" subtitle={sub(path, count)} onClose={onClose} size="lg"
+      note={n ? <>Saves {n === 1 ? 'an image' : `${n} images`} next to the original, named like <b>“{stem}-p001.{format === 'png' ? 'png' : 'jpg'}”</b></> : 'Pick at least one page.'}
+      footer={<Buttons onClose={onClose} busy={busy} disabled={!n} onRun={go} label={n === 1 ? 'Export 1 Image' : `Export ${n} Images`} />}>
+      <PagePicker path={path} count={count} value={sel} onChange={setSel} thumb={76} maxHeight="min(34vh, 300px)" />
+      <div className="st-row">
+        <ModeTabs modes={[['png', 'PNG — sharp text'], ['jpeg', 'JPEG — smaller']] as const} value={format} onChange={setFormat} />
         {format === 'jpeg' && (
           <label className="tool-check">Quality <input type="range" min={30} max={100} value={quality} onChange={e => setQuality(Number(e.target.value))} /> {quality}</label>
         )}
       </div>
-      <Field label="Pages" hint={info ? `all ${info.pages} if empty` : 'all if empty'}>
-        <input className="modal-input" placeholder="e.g. 1-3, 5" value={pages} onChange={e => setPages(e.target.value)} spellCheck={false} />
-      </Field>
-      <Actions onClose={onClose} busy={busy} label="Export" onRun={() => void run('pdf_to_images',
-        { path, format, dpi, quality: quality / 100, pages: pages || null }, 'Exported pages',
-        o => `Exported ${o.length} image${o.length !== 1 ? 's' : ''}`)} />
+      <div className="opt-cards" role="radiogroup" aria-label="Resolution">
+        {DPIS.map(([d, name, why]) => (
+          <button key={d} role="radio" aria-checked={dpi === d} className={`opt-card${dpi === d ? ' on' : ''}`} onClick={() => setDpi(d)}>
+            <b>{name} · {d} dpi</b>
+            <span>{size ? `${px(size.w)} × ${px(size.h)} px` : why}</span>
+            {size && <span>{why}</span>}
+          </button>
+        ))}
+      </div>
     </Modal>
   );
 }
 
 // ── Crop margins ────────────────────────────────────────────
 
+type Margins = { top: number; right: number; bottom: number; left: number };
+
 export function PdfCropModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const { count, err } = usePdfPages(path);
   const { busy, run } = useRun(onClose);
   const [mode, setMode] = useState<'auto' | 'manual'>('auto');
   const [unit, setUnit] = useState<'mm' | 'pt'>('mm');
-  const [m, setM] = useState({ top: 10, right: 10, bottom: 10, left: 10 });
-  const [preview, setPreview] = useState<{ url: string; w: number; h: number } | null>(null);
-  useEffect(() => {
-    invoke<[string, number, number]>('pdf_page_image', { path, page: 0, width: 320 })
-      .then(([url, w, h]) => setPreview({ url, w, h })).catch(() => {});
-  }, [path]);
-  const toPt = (v: number) => (unit === 'mm' ? v * 72 / 25.4 : v);
-  const pts = { top: toPt(m.top), right: toPt(m.right), bottom: toPt(m.bottom), left: toPt(m.left) };
+  const [m, setM] = useState<Margins>({ top: 10, right: 10, bottom: 10, left: 10 });
+  const [page, setPage] = useState(0);
+  const size = usePageSize(path, page);
+  const stage = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ edge: string; sx: number; sy: number; start: Margins } | null>(null);
+  if (count === null) return <Loading title="Crop Margins" path={path} onClose={onClose} err={err} />;
+  const toPt = (v: number) => (unit === 'mm' ? (v * 72) / 25.4 : v);
+  const fromPt = (v: number) => (unit === 'mm' ? (v * 25.4) / 72 : v);
+  const pts: Margins = { top: toPt(m.top), right: toPt(m.right), bottom: toPt(m.bottom), left: toPt(m.left) };
+  const W = 300;
+  const pw = size?.w ?? 595, ph = size?.h ?? 842;
+  const H = (W * ph) / pw;
+  const sx = W / pw;
+  const box = { l: pts.left * sx, t: pts.top * sx, r: W - pts.right * sx, b: H - pts.bottom * sx };
+  const tooBig = pts.left + pts.right >= pw - 20 || pts.top + pts.bottom >= ph - 20;
+
+  const onDown = (edge: string) => (e: React.PointerEvent) => {
+    e.preventDefault(); e.stopPropagation();
+    try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+    drag.current = { edge, sx: e.clientX, sy: e.clientY, start: m };
+  };
+  const onMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = fromPt((e.clientX - d.sx) / sx), dy = fromPt((e.clientY - d.sy) / sx);
+    const s = d.start, n = { ...s };
+    const clamp = (v: number) => Math.max(0, Math.round(v * 10) / 10);
+    if (d.edge.includes('l')) n.left = clamp(s.left + dx);
+    if (d.edge.includes('r')) n.right = clamp(s.right - dx);
+    if (d.edge.includes('t')) n.top = clamp(s.top + dy);
+    if (d.edge.includes('b')) n.bottom = clamp(s.bottom - dy);
+    if (d.edge === 'move') {
+      const mx = Math.max(-s.left, Math.min(s.right, dx)), my = Math.max(-s.top, Math.min(s.bottom, dy));
+      n.left = clamp(s.left + mx); n.right = clamp(s.right - mx); n.top = clamp(s.top + my); n.bottom = clamp(s.bottom - my);
+    }
+    setM(n);
+  };
+  const handles: [string, number, number][] = [
+    ['tl', box.l, box.t], ['t', (box.l + box.r) / 2, box.t], ['tr', box.r, box.t], ['r', box.r, (box.t + box.b) / 2],
+    ['br', box.r, box.b], ['b', (box.l + box.r) / 2, box.b], ['bl', box.l, box.b], ['l', box.l, (box.t + box.b) / 2],
+  ];
+  const cursor: Record<string, string> = { tl: 'nwse-resize', br: 'nwse-resize', tr: 'nesw-resize', bl: 'nesw-resize', t: 'ns-resize', b: 'ns-resize', l: 'ew-resize', r: 'ew-resize' };
   return (
-    <Modal title={`Crop margins of "${basename(path)}"`} onClose={onClose}>
-      <ModeTabs modes={[['auto', 'Trim white space'], ['manual', 'Fixed margins']] as const} value={mode} onChange={setMode} />
-      {mode === 'auto' ? (
-        <div className="modal-text">Finds the content on every page and trims the empty border around it.</div>
-      ) : (
-        <div className="crop-layout">
-          <div className="crop-fields">
-            {(['top', 'right', 'bottom', 'left'] as const).map(k => (
-              <Field key={k} label={k[0].toUpperCase() + k.slice(1)}>
-                <input className="modal-input tool-num" type="number" min={0} value={m[k]} onChange={e => setM({ ...m, [k]: Math.max(0, Number(e.target.value) || 0) })} />
-              </Field>
-            ))}
-            <Field label="Unit">
-              <select className="profile-terminal" value={unit} onChange={e => setUnit(e.target.value as 'mm' | 'pt')}>
-                <option value="mm">mm</option><option value="pt">points</option>
-              </select>
-            </Field>
-          </div>
-          {preview && (
-            <div className="crop-preview">
-              <img src={preview.url} alt="First page" />
-              <div className="crop-keep" style={{
-                left: `${(pts.left / preview.w) * 100}%`, right: `${(pts.right / preview.w) * 100}%`,
-                top: `${(pts.top / preview.h) * 100}%`, bottom: `${(pts.bottom / preview.h) * 100}%`,
-              }} />
-            </div>
+    <Modal title="Crop Margins" subtitle={sub(path, count)} onClose={onClose} size="lg"
+      note={<SavesNote name={outName(path, 'cropped', 'pdf')} />}
+      footer={<Buttons onClose={onClose} busy={busy} disabled={mode === 'manual' && tooBig} label="Crop All Pages"
+        onRun={() => void run('pdf_crop', { path, margins: mode === 'auto' ? null : pts }, 'Cropped')} />}>
+      <ModeTabs modes={[['auto', 'Trim white space automatically'], ['manual', 'Set the margins myself']] as const} value={mode} onChange={setMode} />
+      <div className="st-layout">
+        <div className="st-controls">
+          {mode === 'auto' ? (
+            <div className="modal-text">Finds the text and pictures on each page and trims the empty border around them, page by page. Good for scanned pages and slides with wide margins.</div>
+          ) : (
+            <>
+              <div className="modal-text">Drag the edges of the box on the page, or type the amounts. The same margins are cut from every page.</div>
+              <div className="crop-fields">
+                {(['top', 'right', 'bottom', 'left'] as const).map(k => (
+                  <Field key={k} label={k[0].toUpperCase() + k.slice(1)}>
+                    <input className="modal-input tool-num" type="number" min={0} value={m[k]} onChange={e => setM({ ...m, [k]: Math.max(0, Number(e.target.value) || 0) })} />
+                  </Field>
+                ))}
+                <ModeTabs modes={[['mm', 'mm'], ['pt', 'points']] as const} value={unit} onChange={u => {
+                  const conv = (v: number) => Math.round((u === 'mm' ? (v * 25.4) / 72 : (v * 72) / 25.4) * 10) / 10;
+                  setM({ top: conv(m.top), right: conv(m.right), bottom: conv(m.bottom), left: conv(m.left) });
+                  setUnit(u);
+                }} />
+              </div>
+              {tooBig && <div className="tool-hint hash-miss">Those margins would cut away the whole page.</div>}
+            </>
           )}
         </div>
+        <div className="st-preview">
+          <div ref={stage} className="cr-stage" style={{ width: W, height: H }} onPointerMove={onMove} onPointerUp={() => { drag.current = null; }}>
+            <PageImage path={path} page={page} width={W} eager />
+            {mode === 'manual' && !tooBig && (
+              <>
+                <div className="cr-shade" style={{ left: 0, top: 0, width: W, height: box.t }} />
+                <div className="cr-shade" style={{ left: 0, top: box.b, width: W, height: H - box.b }} />
+                <div className="cr-shade" style={{ left: 0, top: box.t, width: box.l, height: box.b - box.t }} />
+                <div className="cr-shade" style={{ left: box.r, top: box.t, width: W - box.r, height: box.b - box.t }} />
+                <div className="cr-box" style={{ left: box.l, top: box.t, width: box.r - box.l, height: box.b - box.t }} onPointerDown={onDown('move')} />
+                {handles.map(([k, x, y]) => (
+                  <div key={k} className="cr-handle" style={{ left: x, top: y, cursor: cursor[k] }} onPointerDown={onDown(k)} />
+                ))}
+              </>
+            )}
+          </div>
+          <div className="st-nav">
+            <button className="btn btn-ghost btn-sm" disabled={page === 0} onClick={() => setPage(p => p - 1)} aria-label="Previous page">‹</button>
+            <span>Page {page + 1} of {count}</span>
+            <button className="btn btn-ghost btn-sm" disabled={page >= count - 1} onClick={() => setPage(p => p + 1)} aria-label="Next page">›</button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Compress ────────────────────────────────────────────────
+
+const PRESETS: { key: string; name: string; why: string; dpi: number; q: number }[] = [
+  { key: 'smallest', name: 'Smallest', why: 'For email and upload limits. Images get soft.', dpi: 96, q: 40 },
+  { key: 'balanced', name: 'Balanced', why: 'Good on screen at a fraction of the size.', dpi: 120, q: 60 },
+  { key: 'high', name: 'High quality', why: 'Still fine to print. Saves less space.', dpi: 200, q: 85 },
+];
+const TARGETS = [500, 1024, 2048, 5120, 10240, 25600];
+
+export function PdfCompressModal({ path, onClose }: { path: string; onClose: () => void }) {
+  const pdfCompress = useAppStore(s => s.pdfCompress);
+  const bytes = useAppStore(s => s.entries.find(e => e.path === path)?.size);
+  const [mode, setMode] = useState<'preset' | 'target'>('preset');
+  const [preset, setPreset] = useState('balanced');
+  const [targetKb, setTargetKb] = useState(() => (bytes && bytes > 2.2 * 1024 * 1024 ? 1024 : 500));
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    const p = PRESETS.find(x => x.key === preset)!;
+    const ok = await pdfCompress(path, p.dpi, p.q / 100, mode === 'target' ? targetKb : undefined);
+    setBusy(false);
+    if (ok) onClose();
+  };
+  const fmtKb = (k: number) => (k >= 1024 ? `${k / 1024} MB` : `${k} KB`);
+  const targets = TARGETS.filter(k => !bytes || k * 1024 < bytes);
+  return (
+    <Modal title="Compress PDF" subtitle={`${basename(path)}${bytes ? ` · ${formatSize(bytes, false)}` : ''}`} onClose={onClose} size="md"
+      note={<SavesNote name={outName(path, 'compressed', 'pdf')} />}
+      footer={<Buttons onClose={onClose} busy={busy} busyLabel="Compressing…" label="Compress" onRun={() => void go()} disabled={mode === 'target' && !targets.length} />}>
+      <ModeTabs modes={[['preset', 'Choose a quality'], ['target', 'Fit under a size']] as const} value={mode} onChange={setMode} />
+      {mode === 'preset' ? (
+        <>
+        <div className="opt-cards" role="radiogroup" aria-label="Quality">
+          {PRESETS.map(p => (
+            <button key={p.key} role="radio" aria-checked={preset === p.key} className={`opt-card${preset === p.key ? ' on' : ''}`} onClick={() => setPreset(p.key)}>
+              <b>{p.name}</b><span>{p.why}</span>
+            </button>
+          ))}
+        </div>
+        <div className="tool-hint">Pages are turned into pictures to shrink them, so text can't be selected or searched in the copy.</div>
+        </>
+      ) : targets.length ? (
+        <>
+          <div className="chip-row" role="radiogroup" aria-label="Target size" style={{ margin: 0 }}>
+            {targets.map(k => (
+              <button key={k} role="radio" aria-checked={targetKb === k} className={`chip${targetKb === k ? ' active' : ''}`} onClick={() => setTargetKb(k)}>
+                Under {fmtKb(k)}
+              </button>
+            ))}
+          </div>
+          <div className="tool-hint">Tries smaller and smaller versions until one fits. Common limits: email 25 MB, many upload forms 2–10 MB. Text won't be selectable in the copy.</div>
+        </>
+      ) : (
+        <div className="modal-text">This PDF is already smaller than 500 KB.</div>
       )}
-      <Actions onClose={onClose} busy={busy} label="Crop" onRun={() =>
-        void run('pdf_crop', { path, margins: mode === 'auto' ? null : pts }, 'Cropped')} />
     </Modal>
   );
 }
@@ -509,6 +884,12 @@ export function PdfCropModal({ path, onClose }: { path: string; onClose: () => v
 // ── Fill form ───────────────────────────────────────────────
 
 interface FormField { id: string; page: number; name: string; kind: string; value: string; checked: boolean; options: string[]; readOnly: boolean }
+
+/** "first_name" / "FirstName" → "First name". */
+const pretty = (n: string) => {
+  const s = n.replace(/[_.]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
+  return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : '(unnamed)';
+};
 
 export function PdfFormModal({ path, onClose }: { path: string; onClose: () => void }) {
   const { busy, run } = useRun(onClose);
@@ -532,38 +913,45 @@ export function PdfFormModal({ path, onClose }: { path: string; onClose: () => v
   };
 
   const editable = (fields ?? []).filter(f => f.kind !== 'signature');
+  const pages = [...new Set(editable.map(f => f.page))].sort((a, b) => a - b);
+  const filled = editable.filter(f => (f.kind === 'checkbox' || f.kind === 'radio' ? values[f.id] === 'true' : (values[f.id] ?? '').trim())).length;
   return (
-    <Modal title={`Fill in "${basename(path)}"`} onClose={onClose} wide>
+    <Modal title="Fill In Form" subtitle={`${basename(path)}${fields ? ` · ${editable.length} field${editable.length === 1 ? '' : 's'}, ${filled} filled` : ''}`}
+      onClose={onClose} size="lg"
+      note={<SavesNote name={outName(path, 'filled', 'pdf')} />}
+      footer={<Buttons onClose={onClose} busy={busy} disabled={!editable.length} label="Save Filled Copy"
+        extra={<label className="tool-check" style={{ marginRight: 'auto' }}><input type="checkbox" checked={flatten} onChange={e => setFlatten(e.target.checked)} /> Lock answers</label>}
+        onRun={() => void run('pdf_form_fill', { path, values, flatten }, 'Filled in')} />}>
       {err && <div className="modal-text">{err}</div>}
-      {fields && !editable.length && <div className="modal-text">This PDF has no fillable fields.</div>}
-      {editable.length > 0 && (
-        <div className="form-fields">
-          {editable.map(f => (
-            <label key={f.id} className={`form-field${f.readOnly ? ' readonly' : ''}`}>
-              <span className="form-field-name" title={f.name}>{f.name || '(unnamed)'}{f.kind === 'radio' && f.value ? ` — ${f.value}` : ''}</span>
-              {f.kind === 'text' && (
-                <input className="modal-input" disabled={f.readOnly} value={values[f.id] ?? ''} onChange={e => setValues({ ...values, [f.id]: e.target.value })} />
-              )}
-              {f.kind === 'choice' && (
-                <select className="profile-terminal" disabled={f.readOnly} value={values[f.id] ?? ''} onChange={e => setValues({ ...values, [f.id]: e.target.value })}>
-                  <option value="" />
-                  {f.options.map(o => <option key={o} value={o}>{o}</option>)}
-                </select>
-              )}
-              {f.kind === 'checkbox' && (
-                <input type="checkbox" disabled={f.readOnly} checked={values[f.id] === 'true'} onChange={e => setValues({ ...values, [f.id]: String(e.target.checked) })} />
-              )}
-              {f.kind === 'radio' && (
-                <input type="radio" disabled={f.readOnly} checked={values[f.id] === 'true'} onChange={() => setRadio(f)} />
-              )}
-              <span className="tool-hint">p{f.page + 1}</span>
-            </label>
-          ))}
+      {!fields && !err && <div className="modal-text">Reading the form…</div>}
+      {fields && !editable.length && <div className="modal-text">This PDF has no fields to fill in. To write on it anyway, use Sign or Edit Image after exporting the page.</div>}
+      {pages.map(p => (
+        <div key={p} className="st-section">
+          {pages.length > 1 && <div className="st-section-title">Page {p + 1}</div>}
+          <div className="form-fields">
+            {editable.filter(f => f.page === p).map(f => (
+              <label key={f.id} className={`form-field${f.readOnly ? ' readonly' : ''}`}>
+                <span className="form-field-name" title={f.name}>{pretty(f.name)}{f.kind === 'radio' && f.value ? ` — ${f.value}` : ''}</span>
+                {f.kind === 'text' && (
+                  <input className="modal-input" disabled={f.readOnly} value={values[f.id] ?? ''} onChange={e => setValues({ ...values, [f.id]: e.target.value })} />
+                )}
+                {f.kind === 'choice' && (
+                  <select className="profile-terminal" disabled={f.readOnly} value={values[f.id] ?? ''} onChange={e => setValues({ ...values, [f.id]: e.target.value })}>
+                    <option value="">Choose…</option>
+                    {f.options.map(o => <option key={o} value={o}>{o}</option>)}
+                  </select>
+                )}
+                {f.kind === 'checkbox' && (
+                  <input type="checkbox" disabled={f.readOnly} checked={values[f.id] === 'true'} onChange={e => setValues({ ...values, [f.id]: String(e.target.checked) })} />
+                )}
+                {f.kind === 'radio' && (
+                  <input type="radio" disabled={f.readOnly} checked={values[f.id] === 'true'} onChange={() => setRadio(f)} />
+                )}
+              </label>
+            ))}
+          </div>
         </div>
-      )}
-      <label className="tool-check"><input type="checkbox" checked={flatten} onChange={e => setFlatten(e.target.checked)} /> Flatten (answers can't be changed afterwards)</label>
-      <Actions onClose={onClose} busy={busy} disabled={!editable.length} label="Save Filled Copy"
-        onRun={() => void run('pdf_form_fill', { path, values, flatten }, 'Filled in')} />
+      ))}
     </Modal>
   );
 }
