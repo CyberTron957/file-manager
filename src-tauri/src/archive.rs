@@ -58,6 +58,28 @@ pub fn split_archive_path(path: &str) -> Option<(PathBuf, String)> {
 }
 
 /// DOS-style (y/m/d h:m:s) → unix seconds. Good enough for display.
+/// Seconds east of UTC at `secs` in this Mac's time zone, daylight saving
+/// included. ZIP stores local wall-clock times with no zone, which is how
+/// Finder, `ditto` and every other unzipper read them.
+fn local_offset(secs: i64) -> i64 {
+    #[cfg(unix)]
+    unsafe {
+        let t = secs as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if !libc::localtime_r(&t, &mut tm).is_null() {
+            return tm.tm_gmtoff as i64;
+        }
+    }
+    let _ = secs;
+    0
+}
+
+/// A ZIP member's local wall-clock time as a real Unix timestamp.
+fn zip_local_to_unix(y: u16, mo: u8, d: u8, h: u8, mi: u8, s: u8) -> u64 {
+    let wall = dos_to_unix(y, mo, d, h, mi, s) as i64;
+    (wall - local_offset(wall)).max(0) as u64
+}
+
 fn dos_to_unix(y: u16, mo: u8, d: u8, h: u8, mi: u8, s: u8) -> u64 {
     // days-from-civil (Howard Hinnant's algorithm)
     let y = y as i64 - if mo <= 2 { 1 } else { 0 };
@@ -163,7 +185,7 @@ fn zip_members(archive: &Path) -> Result<Vec<(String, bool, u64, u64)>, String> 
         let mtime = zf
             .last_modified()
             .map(|dt| {
-                dos_to_unix(
+                zip_local_to_unix(
                     dt.year(),
                     dt.month(),
                     dt.day(),
@@ -265,7 +287,11 @@ fn zip_options<'k>(
         opts = opts.unix_permissions(meta.mode() & 0o777);
     }
     if let Ok(mtime) = meta.modified() {
-        let odt = time::OffsetDateTime::from(mtime);
+        // Store the local clock time (see `local_offset`); writing UTC made
+        // unzipped files 5½ hours off in India.
+        let utc = time::OffsetDateTime::from(mtime);
+        let secs = utc.unix_timestamp();
+        let odt = time::OffsetDateTime::from_unix_timestamp(secs + local_offset(secs)).unwrap_or(utc);
         let pdt = time::PrimitiveDateTime::new(odt.date(), odt.time());
         if let Ok(dt) = zip::DateTime::try_from(pdt) {
             opts = opts.last_modified_time(dt);
@@ -741,6 +767,28 @@ mod tests {
 
         let inner = list_zip(Path::new(&out), "sub", &format!("{out}/sub")).unwrap();
         assert_eq!(inner.entries[0].name, "nested.txt");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn zip_keeps_file_times_through_ditto() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("note.txt");
+        fs::write(&src, b"hello").unwrap();
+        // A fixed time, well away from any DST switch.
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_750_000_000);
+        fs::File::options().write(true).open(&src).unwrap().set_modified(when).unwrap();
+        let zip = compress_items_sync(&[s(&src)], &s(dir.path()), None, None).unwrap();
+        let out = dir.path().join("out");
+        let ok = std::process::Command::new("ditto").args(["-x", "-k"]).arg(&zip).arg(&out).status().unwrap();
+        assert!(ok.success());
+        let got = fs::metadata(out.join("note.txt")).unwrap().modified().unwrap();
+        let diff = got.duration_since(when).unwrap_or_else(|e| e.duration()).as_secs();
+        assert!(diff <= 2, "unzipped time is {diff} s off");
+        // The archive browser reads the same instant back.
+        let members = zip_members(Path::new(&zip)).unwrap();
+        let listed = members.iter().find(|m| m.0 == "note.txt").unwrap().3;
+        assert!((listed as i64 - 1_750_000_000).abs() <= 2, "listed {listed}");
     }
 
     #[test]

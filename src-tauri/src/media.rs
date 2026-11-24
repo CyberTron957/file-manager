@@ -249,6 +249,27 @@ pub async fn media_trim(path: String, start: f64, end: f64) -> Result<String, St
             dest.display().to_string(),
         ];
         run(&ffmpeg()?, &args)?;
+        // A stream copy can only cut at keyframes; in a clip with few of them
+        // the "trim" can come back as nearly the whole file. When it misses
+        // by more than half a second, cut exactly by re-encoding instead.
+        let want = end - start;
+        let got = probe(&dest).map(|i| i.duration_secs).unwrap_or(want);
+        let reencodable = matches!(ext.to_lowercase().as_str(), "mp4" | "mov" | "m4v" | "mkv");
+        if (got - want).abs() > 0.5 && reencodable {
+            let has_video = probe(&p).map(|i| !i.video_codec.is_empty()).unwrap_or(true);
+            let mut exact = vec![
+                "-y".to_string(),
+                "-ss".to_string(), format!("{start:.3}"),
+                "-i".to_string(), p.display().to_string(),
+                "-t".to_string(), format!("{want:.3}"),
+            ];
+            if has_video {
+                exact.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"].map(String::from));
+            }
+            exact.extend(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"].map(String::from));
+            exact.push(dest.display().to_string());
+            run(&ffmpeg()?, &exact)?;
+        }
         Ok(dest.display().to_string())
     })
     .await
@@ -700,6 +721,25 @@ pub async fn media_waveform(path: String, buckets: usize) -> Result<Vec<f32>, St
 
 #[cfg(test)]
 mod tests {
+
+    /// A clip with one keyframe: a stream copy can't cut inside it, so the
+    /// trim has to fall back to an exact re-encode.
+    #[test]
+    fn trim_is_exact_even_with_one_keyframe() {
+        let Ok(ff) = super::ffmpeg() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("clip.mp4");
+        let made = std::process::Command::new(&ff)
+            .args(["-y", "-f", "lavfi", "-i", "testsrc=duration=6:size=160x120:rate=25", "-c:v", "libx264", "-g", "1000", "-pix_fmt", "yuv420p"])
+            .arg(&src)
+            .output();
+        if !made.map(|o| o.status.success()).unwrap_or(false) {
+            return;
+        }
+        let out = tauri::async_runtime::block_on(super::media_trim(src.to_string_lossy().to_string(), 3.1, 6.0)).unwrap();
+        let got = super::probe(std::path::Path::new(&out)).unwrap().duration_secs;
+        assert!((got - 2.9).abs() < 0.3, "asked for 2.9 s, got {got}");
+    }
     #[test]
     fn plans() {
         assert_eq!(atempo_chain(1.5), "atempo=1.5000");

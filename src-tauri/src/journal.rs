@@ -119,6 +119,25 @@ fn move_back(from: &str, to: &str) -> Result<(), String> {
     move_one(Path::new(from), dst)
 }
 
+/// After undoing a batch move (Tidy Up's "Images/", "2024/"…), remove the
+/// folders the move created if they're now empty. A folder that holds, or
+/// is above, any original location is never touched, so undoing a flatten
+/// can't remove the folder being tidied.
+fn remove_emptied_dirs(pairs: &[(String, String)]) {
+    let mut dirs: Vec<&Path> = pairs.iter().filter_map(|(_, to)| Path::new(to).parent()).collect();
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs {
+        let holds_original = pairs.iter().any(|(from, _)| Path::new(from).starts_with(dir));
+        if holds_original {
+            continue;
+        }
+        let _ = fs::remove_file(dir.join(".DS_Store"));
+        // Only succeeds when the folder is empty.
+        let _ = fs::remove_dir(dir);
+    }
+}
+
 /// Trade the contents of each (file, backup) pair in place — writing
 /// rather than renaming keeps the file's inode, permissions and tags, and
 /// works when the backup lives on another volume.
@@ -272,6 +291,7 @@ fn unapply(op: &UndoableOp) -> Result<UndoableOp, String> {
             if errs.len() == pairs.len() {
                 return Err(errs.join("; "));
             }
+            remove_emptied_dirs(pairs);
             Ok(op.clone())
         }
 
@@ -350,5 +370,32 @@ pub fn redo_op(journal: State<'_, Journal>) -> Result<String, String> {
             Ok(format!("Redid {}", op.label()))
         }
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undoing_a_tidy_up_removes_the_folders_it_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let a = root.join("a.jpg");
+        std::fs::create_dir(root.join("Images")).unwrap();
+        let moved = root.join("Images/a.jpg");
+        std::fs::write(&moved, b"x").unwrap();
+        let op = UndoableOp::RenameBatch { pairs: vec![(a.to_string_lossy().into(), moved.to_string_lossy().into())] };
+        unapply(&op).unwrap();
+        assert!(a.exists());
+        assert!(!root.join("Images").exists(), "the emptied folder should be gone");
+
+        // Undoing a flatten moves files back down; the tidied folder stays.
+        let deep = root.join("sub/b.txt");
+        let flat = root.join("b.txt");
+        std::fs::write(&flat, b"y").unwrap();
+        let op = UndoableOp::RenameBatch { pairs: vec![(deep.to_string_lossy().into(), flat.to_string_lossy().into())] };
+        unapply(&op).unwrap();
+        assert!(deep.exists() && root.exists());
     }
 }
