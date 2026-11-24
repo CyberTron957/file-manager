@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
 import { formatSize } from '../../utils';
-import { Buttons, Field, Modal, ModeTabs, PasswordInput, SavesNote, Stepper, basename, outName } from './Modal';
+import { Buttons, Field, Modal, ModeTabs, PasswordInput, PasswordMeter, SavesNote, Stepper, basename, outName } from './Modal';
 import { PageImage, PagePicker, loadThumb, usePdfPages } from './PdfPages';
 import { cutsEvery, formatPages, groupsFromCuts, groupsSpec, pagesLabel } from './pages';
 
@@ -176,16 +176,6 @@ export function PdfSplitModal({ path, onClose }: { path: string; onClose: () => 
 
 // ── Password ────────────────────────────────────────────────
 
-function strength(pw: string): number {
-  if (!pw) return 0;
-  let s = 0;
-  if (pw.length >= 8) s++;
-  if (pw.length >= 12) s++;
-  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) s++;
-  if (/\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)) s++;
-  return Math.max(1, s);
-}
-
 export function PdfPasswordModal({ path, onClose }: { path: string; onClose: () => void }) {
   const { info, err } = usePdfInfo(path);
   const { busy, run } = useRun(onClose);
@@ -206,8 +196,6 @@ export function PdfPasswordModal({ path, onClose }: { path: string; onClose: () 
     );
   }
   const mismatch = pw2.length > 0 && pw !== pw2;
-  const st = strength(pw);
-  const meter = ['', '#ff453a', '#ff9f0a', '#30d158', '#30d158'][st];
   const go = () => { if (pw && pw === pw2) void run('pdf_protect', { path, password: pw, ownerPassword: owner || undefined }, 'Protected'); };
   return (
     <Modal title="Add a Password" subtitle={basename(path)} onClose={onClose} size="sm"
@@ -215,12 +203,7 @@ export function PdfPasswordModal({ path, onClose }: { path: string; onClose: () 
       footer={<Buttons onClose={onClose} busy={busy} disabled={!pw || pw !== pw2} label="Protect PDF" onRun={go} />}>
       <div className="modal-text">Anyone opening the copy will need this password. It's encrypted with AES, so don't lose it — it can't be recovered.</div>
       <Field label="Password" stack><PasswordInput value={pw} onChange={setPw} autoFocus label="Password" /></Field>
-      {pw && (
-        <div className="pw-meter" style={{ ['--meter' as string]: meter }} aria-live="polite">
-          {[1, 2, 3, 4].map(k => <i key={k} className={k <= st ? 'on' : ''} />)}
-          <span>{['', 'Weak', 'Fair', 'Good', 'Strong'][st]}</span>
-        </div>
-      )}
+      <PasswordMeter pw={pw} />
       <Field label="Type it again" stack><PasswordInput value={pw2} onChange={setPw2} onEnter={go} label="Confirm password" /></Field>
       {mismatch && <div className="tool-hint hash-miss">The passwords don't match yet.</div>}
       {!more ? (

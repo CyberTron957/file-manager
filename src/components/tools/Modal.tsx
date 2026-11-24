@@ -144,6 +144,30 @@ export function PasswordInput({ value, onChange, autoFocus, onEnter, label, plac
   );
 }
 
+/** 0 (empty) … 4 (strong): a rough guess from length and character mix. */
+export function pwStrength(pw: string): number {
+  if (!pw) return 0;
+  let s = 0;
+  if (pw.length >= 8) s++;
+  if (pw.length >= 12) s++;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) s++;
+  if (/\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)) s++;
+  return Math.max(1, s);
+}
+
+/** Four bars + Weak / Fair / Good / Strong under a new password. */
+export function PasswordMeter({ pw }: { pw: string }) {
+  if (!pw) return null;
+  const st = pwStrength(pw);
+  const meter = ['', '#ff453a', '#ff9f0a', '#30d158', '#30d158'][st];
+  return (
+    <div className="pw-meter" style={{ ['--meter' as string]: meter }} aria-live="polite">
+      {[1, 2, 3, 4].map(k => <i key={k} className={k <= st ? 'on' : ''} />)}
+      <span>{['', 'Weak', 'Fair', 'Good', 'Strong'][st]}</span>
+    </div>
+  );
+}
+
 /** A row of mutually exclusive mode buttons. */
 export function ModeTabs<T extends string>({ modes, value, onChange, columns }: {
   modes: readonly (readonly [T, string])[];

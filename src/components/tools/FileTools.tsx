@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
-import { formatSize } from '../../utils';
-import { Field, Modal, ModeTabs, basename, dirname } from './Modal';
+import { formatSize, getFileType } from '../../utils';
+import type { FileEntry, ItemInfo } from '../../types';
+import { FileIcon } from '../FileIcon';
+import { Field, Modal, PasswordInput, PasswordMeter, Stepper, basename, dirname, extOf } from './Modal';
 
 /**
  * File and folder dialogs: what's using space, large & old files, sort into
@@ -10,76 +12,176 @@ import { Field, Modal, ModeTabs, basename, dirname } from './Modal';
  * dates, encrypted disk image. Plus Finder tags and Copy Path for menus.
  */
 
-const fmtDate = (secs: number) => (secs > 0 ? new Date(secs * 1000).toLocaleDateString() : '—');
 const rel = (root: string, p: string) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : basename(p));
+/** "a/b" for "a/b/c.txt"; "" when there's no folder part. */
+const parentOf = (r: string) => { const i = r.lastIndexOf('/'); return i > 0 ? r.slice(0, i) : ''; };
+const size = (n: number) => formatSize(n, false);
+const plural = (n: number, word: string, many = `${word}s`) => `${n.toLocaleString()} ${n === 1 ? word : many}`;
+const kindOf = (name: string, isDir = false) => getFileType({ is_dir: isDir, ext: extOf(name) } as FileEntry);
+
+/** "3 months ago" from seconds since the epoch. */
+export function ago(secs: number, now = Date.now() / 1000): string {
+  if (!secs) return '—';
+  const days = (now - secs) / 86_400;
+  if (days < 1) return 'today';
+  if (days < 2) return 'yesterday';
+  if (days < 31) return `${Math.floor(days)} days ago`;
+  if (days < 365) { const m = Math.floor(days / 30.44); return `${m} month${m > 1 ? 's' : ''} ago`; }
+  const y = Math.floor(days / 365.25);
+  return `${y} year${y > 1 ? 's' : ''} ago`;
+}
+
+/** Size, dates etc. of a file, from the listing when it's there, else asked for. */
+function useItemInfo(path: string): ItemInfo | null {
+  const listed = useAppStore(s => s.entries.find(e => e.path === path));
+  const [info, setInfo] = useState<ItemInfo | null>(null);
+  useEffect(() => {
+    if (listed) return;
+    let dead = false;
+    invoke<ItemInfo>('get_item_info', { path }).then(i => { if (!dead) setInfo(i); }).catch(() => {});
+    return () => { dead = true; };
+  }, [path, listed]);
+  return (listed as unknown as ItemInfo | undefined) ?? info;
+}
+
+function ErrorCard({ text }: { text: string }) {
+  return (
+    <div className="validate-card bad">
+      <span className="validate-icon" aria-hidden="true">!</span>
+      <div><b>Something went wrong</b><div className="tool-hint">{text}</div></div>
+    </div>
+  );
+}
+
+function Loading({ text }: { text: string }) {
+  return <div className="ft-loading"><div className="spinner" />{text}</div>;
+}
 
 // ── Space usage ─────────────────────────────────────────────
 
 interface UsageItem { path: string; name: string; is_dir: boolean; size: number; files: number }
+
+/** The biggest few get a colour in the bar; the rest share grey. */
+const SEG_COLORS = ['#0a84ff', '#30d158', '#ff9f0a', '#bf5af2', '#ff375f', '#64d2ff'];
 
 export function SpaceUsageModal({ dir, onClose }: { dir: string; onClose: () => void }) {
   const { trashPaths, revealPath } = useAppStore();
   const [stack, setStack] = useState<string[]>([dir]);
   const [items, setItems] = useState<UsageItem[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [hover, setHover] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  // Going back up is instant: each folder is measured once until Rescan.
+  const cache = useRef(new Map<string, UsageItem[]>());
   const current = stack[stack.length - 1];
 
-  const load = useCallback(() => {
+  useEffect(() => {
+    const hit = cache.current.get(current);
+    setErr(null);
+    if (hit) { setItems(hit); return; }
     let dead = false;
     setItems(null);
-    setErr(null);
     invoke<UsageItem[]>('space_usage', { path: current })
-      .then(r => { if (!dead) setItems([...r].sort((a, b) => b.size - a.size)); })
+      .then(r => {
+        const sorted = [...r].sort((a, b) => b.size - a.size);
+        cache.current.set(current, sorted);
+        if (!dead) setItems(sorted);
+      })
       .catch(e => { if (!dead) setErr(String(e)); });
     return () => { dead = true; };
-  }, [current]);
-  useEffect(load, [load]);
+  }, [current, tick]);
 
   const total = (items ?? []).reduce((a, i) => a + i.size, 0);
+  const files = (items ?? []).reduce((a, i) => a + i.files, 0);
   const max = items?.[0]?.size || 1;
+  // Colour the items that are at least 2% of the folder, up to six.
+  const colors = new Map<string, string>();
+  for (const it of items ?? []) {
+    if (colors.size >= SEG_COLORS.length || !total || it.size / total < 0.02) break;
+    colors.set(it.path, SEG_COLORS[colors.size]);
+  }
+  const rest = total - (items ?? []).filter(i => colors.has(i.path)).reduce((a, i) => a + i.size, 0);
 
-  const trash = async (p: string) => {
-    if (await trashPaths([p])) setItems(list => list?.filter(i => i.path !== p) ?? null);
+  const open = (it: UsageItem) => { if (it.is_dir) setStack([...stack, it.path]); };
+  const trash = async (it: UsageItem) => {
+    if (!(await trashPaths([it.path]))) return;
+    const left = (items ?? []).filter(i => i.path !== it.path);
+    // Every folder above this one is now smaller: measure them again later.
+    cache.current.clear();
+    cache.current.set(current, left);
+    setItems(left);
   };
+  const rescan = () => { cache.current.clear(); setTick(t => t + 1); };
 
   return (
-    <Modal title="Space Usage" onClose={onClose} className="usage-modal">
-      <div className="usage-crumbs">
-        {stack.map((p, i) => (
-          <button key={p} className="btn btn-ghost usage-crumb" disabled={i === stack.length - 1} onClick={() => setStack(stack.slice(0, i + 1))}>
-            {i === 0 ? basename(p) || p : basename(p)}
-          </button>
-        ))}
-        {items && <span className="tool-hint usage-total">{formatSize(total, false)}</span>}
-      </div>
-      {err ? (
-        <div className="modal-text hash-miss">{err}</div>
-      ) : !items ? (
-        <div className="modal-text">Measuring… big folders take a moment.</div>
-      ) : items.length === 0 ? (
-        <div className="modal-text">This folder is empty.</div>
-      ) : (
-        <div className="usage-list">
-          {items.map(it => (
-            <div key={it.path} className={`usage-row${it.is_dir ? ' usage-dir' : ''}`}
-              onClick={() => { if (it.is_dir) setStack([...stack, it.path]); }}
-              title={it.is_dir ? 'Open' : it.path}>
-              <div className="usage-bar" style={{ width: `${Math.max(0.5, (it.size / max) * 100)}%` }} />
-              <span className="usage-name">{it.is_dir ? '📁 ' : ''}{it.name}</span>
-              <span className="usage-size">{formatSize(it.size, false)}</span>
-              <span className="usage-pct">{total ? `${Math.round((it.size / total) * 100)}%` : ''}</span>
-              <span className="usage-actions" onClick={e => e.stopPropagation()}>
-                <button className="btn btn-ghost btn-sm" onClick={() => { onClose(); void revealPath(it.path); }}>Show</button>
-                <button className="btn btn-ghost btn-sm danger" onClick={() => void trash(it.path)}>Trash</button>
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="modal-actions">
-        <button className="btn btn-ghost" onClick={load}>Rescan</button>
+    <Modal title="What's Using Space" subtitle={current} onClose={onClose} size="lg" className="ft-modal"
+      note="Click a folder to look inside. Anything you trash can be put back from the Trash."
+      footer={<>
+        <button className="btn btn-ghost" onClick={rescan}>Rescan</button>
         <button className="btn btn-primary" onClick={onClose}>Done</button>
+      </>}>
+      <div className="su-crumbs">
+        <button className="su-back" disabled={stack.length < 2} onClick={() => setStack(stack.slice(0, -1))} aria-label="Back" title="Back">
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5L4 6l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        </button>
+        {stack.map((p, i) => (
+          <span key={p} className="su-crumb-wrap">
+            {i > 0 && <span className="su-sep">›</span>}
+            <button className="su-crumb" disabled={i === stack.length - 1} onClick={() => setStack(stack.slice(0, i + 1))}>
+              {basename(p) || p}
+            </button>
+          </span>
+        ))}
       </div>
+
+      {err ? (
+        <ErrorCard text={err} />
+      ) : !items ? (
+        <Loading text={`Measuring “${basename(current)}”… big folders take a moment.`} />
+      ) : items.length === 0 ? (
+        <div className="ft-empty">This folder is empty.</div>
+      ) : (
+        <>
+          <div className="su-summary">
+            <div className="su-total"><b>{size(total)}</b><span>{plural(files, 'file')} in {plural(items.length, 'item')}</span></div>
+            <div className="su-bar" role="img" aria-label="Share of space by item">
+              {items.filter(i => colors.has(i.path)).map(i => (
+                <span key={i.path} className={hover === i.path ? 'hot' : ''} title={`${i.name} — ${size(i.size)}`}
+                  style={{ flexGrow: i.size, background: colors.get(i.path) }}
+                  onMouseEnter={() => setHover(i.path)} onMouseLeave={() => setHover(null)} onClick={() => open(i)} />
+              ))}
+              {rest > 0 && <span className="su-rest" style={{ flexGrow: rest }} title={`Everything else — ${size(rest)}`} />}
+            </div>
+          </div>
+          <div className="ft-list su-list">
+            {items.map(it => {
+              const pct = total ? (it.size / total) * 100 : 0;
+              return (
+                <div key={it.path} className={`su-row${it.is_dir ? ' is-dir' : ''}${hover === it.path ? ' hot' : ''}`}
+                  role={it.is_dir ? 'button' : undefined} tabIndex={it.is_dir ? 0 : undefined}
+                  onClick={() => open(it)} onKeyDown={e => { if (e.key === 'Enter') open(it); }}
+                  onMouseEnter={() => setHover(it.path)} onMouseLeave={() => setHover(null)}
+                  title={it.is_dir ? `Look inside “${it.name}”` : it.path}>
+                  <span className="su-dot" style={{ background: colors.get(it.path) ?? 'transparent' }} />
+                  <FileIcon type={kindOf(it.name, it.is_dir)} size={18} />
+                  <span className="su-name">
+                    <span>{it.name}</span>
+                    {it.is_dir && <small>{plural(it.files, 'file')}</small>}
+                  </span>
+                  <span className="su-meter"><i style={{ width: `${Math.max(1, (it.size / max) * 100)}%`, background: colors.get(it.path) }} /></span>
+                  <span className="su-size">{size(it.size)}</span>
+                  <span className="su-pct">{pct >= 1 ? `${Math.round(pct)}%` : pct > 0 ? '<1%' : ''}</span>
+                  <span className="ft-actions" onClick={e => e.stopPropagation()}>
+                    <button className="btn btn-ghost btn-sm" onClick={() => { onClose(); void revealPath(it.path); }}>Show</button>
+                    <button className="btn btn-ghost btn-sm danger" onClick={() => void trash(it)}>Trash</button>
+                  </span>
+                  <span className="su-chev" aria-hidden="true">{it.is_dir ? '›' : ''}</span>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </Modal>
   );
 }
@@ -88,89 +190,113 @@ export function SpaceUsageModal({ dir, onClose }: { dir: string; onClose: () => 
 
 interface FoundFile { path: string; size: number; modified: number; accessed: number }
 
-const AGES: [string, string][] = [['0', 'Any age'], ['30', '1 month'], ['90', '3 months'], ['180', '6 months'], ['365', '1 year'], ['730', '2 years']];
+const MIN_SIZES: [number, string][] = [[10, '10 MB'], [50, '50 MB'], [100, '100 MB'], [500, '500 MB'], [1000, '1 GB'], [5000, '5 GB']];
+const AGES: [number, string][] = [[0, 'Any time'], [30, '1 month'], [90, '3 months'], [180, '6 months'], [365, '1 year'], [730, '2 years']];
+const LIMIT = 500;
 
 export function LargeOldModal({ dir, onClose }: { dir: string; onClose: () => void }) {
   const { trashPaths, revealPath } = useAppStore();
   const [minMb, setMinMb] = useState(100);
-  const [age, setAge] = useState('0');
+  const [age, setAge] = useState(0);
   const [found, setFound] = useState<FoundFile[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const seq = useRef(0);
 
-  const search = async () => {
-    setBusy(true);
+  // Search again whenever a filter changes; only the latest answer counts.
+  useEffect(() => {
+    const n = ++seq.current;
+    setFound(null);
     setErr(null);
-    try {
-      setFound(await invoke<FoundFile[]>('find_large_old', { path: dir, minMb, olderThanDays: Number(age), limit: 500 }));
-      setPicked(new Set());
-    } catch (e) {
-      setErr(String(e));
-    }
-    setBusy(false);
-  };
-  // Search right away with the defaults.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { void search(); }, []);
+    invoke<FoundFile[]>('find_large_old', { path: dir, minMb, olderThanDays: age, limit: LIMIT })
+      .then(r => { if (n === seq.current) { setFound(r); setPicked(new Set()); } })
+      .catch(e => { if (n === seq.current) setErr(String(e)); });
+  }, [dir, minMb, age]);
 
   const toggle = (p: string) => setPicked(s => {
-    const n = new Set(s);
-    if (n.has(p)) n.delete(p); else n.add(p);
-    return n;
+    const next = new Set(s);
+    if (next.has(p)) next.delete(p); else next.add(p);
+    return next;
   });
-  const pickedSize = (found ?? []).filter(f => picked.has(f.path)).reduce((a, f) => a + f.size, 0);
+  const list = found ?? [];
+  const allOn = list.length > 0 && list.every(f => picked.has(f.path));
+  const pickedSize = list.filter(f => picked.has(f.path)).reduce((a, f) => a + f.size, 0);
+  const totalSize = list.reduce((a, f) => a + f.size, 0);
 
   const trash = async () => {
-    const paths = [...picked];
     setBusy(true);
-    if (await trashPaths(paths)) {
-      setFound(list => list?.filter(f => !picked.has(f.path)) ?? null);
+    if (await trashPaths([...picked])) {
+      setFound(l => l?.filter(f => !picked.has(f.path)) ?? null);
       setPicked(new Set());
     }
     setBusy(false);
   };
 
   return (
-    <Modal title={`Large & Old Files in “${basename(dir)}”`} onClose={onClose} className="usage-modal">
-      <div className="tool-fields">
-        <Field label="At least">
-          <select className="profile-terminal" value={minMb} onChange={e => setMinMb(Number(e.target.value))}>
-            {[10, 50, 100, 250, 500, 1000, 5000].map(n => <option key={n} value={n}>{n >= 1000 ? `${n / 1000} GB` : `${n} MB`}</option>)}
-          </select>
-        </Field>
-        <Field label="Untouched for">
-          <select className="profile-terminal" value={age} onChange={e => setAge(e.target.value)}>
-            {AGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-          </select>
-        </Field>
-        <button className="btn btn-ghost" disabled={busy} onClick={() => void search()}>{busy && !found ? 'Searching…' : 'Search'}</button>
+    <Modal title="Large & Old Files" subtitle={`In “${basename(dir)}” and its subfolders`} onClose={onClose} size="lg" className="ft-modal"
+      note={picked.size
+        ? <><b>{plural(picked.size, 'file')} · {size(pickedSize)}</b> will go to the Trash, so you can still put them back.</>
+        : 'Tick the files you no longer need. The biggest are at the top.'}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Done</button>
+        <button className="btn btn-primary danger" disabled={busy || picked.size === 0} onClick={() => void trash()}>
+          {busy ? 'Moving…' : picked.size ? `Move ${picked.size} to Trash` : 'Move to Trash'}
+        </button>
+      </>}>
+      <div className="lo-filters">
+        <div className="lo-filter">
+          <span className="lo-label">Bigger than</span>
+          <div className="chip-row" role="radiogroup" aria-label="Bigger than">
+            {MIN_SIZES.map(([n, l]) => (
+              <button key={n} role="radio" aria-checked={minMb === n} className={`chip${minMb === n ? ' active' : ''}`} onClick={() => setMinMb(n)}>{l}</button>
+            ))}
+          </div>
+        </div>
+        <div className="lo-filter">
+          <span className="lo-label">Not changed for</span>
+          <div className="chip-row" role="radiogroup" aria-label="Not changed for">
+            {AGES.map(([n, l]) => (
+              <button key={n} role="radio" aria-checked={age === n} className={`chip${age === n ? ' active' : ''}`} onClick={() => setAge(n)}>{n ? l : 'Any time'}</button>
+            ))}
+          </div>
+        </div>
       </div>
-      {err && <div className="modal-text hash-miss">{err}</div>}
-      {found && (found.length === 0 ? (
-        <div className="modal-text">Nothing that big{age !== '0' ? ' and that old' : ''} here.</div>
+
+      {err ? (
+        <ErrorCard text={err} />
+      ) : !found ? (
+        <Loading text="Looking through every subfolder…" />
+      ) : found.length === 0 ? (
+        <div className="ft-empty">
+          Nothing bigger than {MIN_SIZES.find(([n]) => n === minMb)?.[1]}{age ? ` that's been left alone for ${AGES.find(([n]) => n === age)?.[1]}` : ''}.
+          <span>Try a smaller size{age ? ' or a shorter time' : ''}.</span>
+        </div>
       ) : (
-        <div className="usage-list">
-          {found.map(f => (
-            <label key={f.path} className="usage-row found-row" title={f.path}>
+        <div className="ft-list lo-list">
+          <label className="lo-head">
+            <input type="checkbox" checked={allOn} onChange={() => setPicked(allOn ? new Set() : new Set(list.map(f => f.path)))} />
+            <span>{plural(list.length, 'file')} · {size(totalSize)}{list.length >= LIMIT ? ` (the ${LIMIT} biggest)` : ''}</span>
+            <span className="lo-col">Last changed</span>
+            <span className="lo-col lo-col-size">Size</span>
+          </label>
+          {list.map(f => (
+            <label key={f.path} className={`lo-row${picked.has(f.path) ? ' on' : ''}`} title={f.path}>
               <input type="checkbox" checked={picked.has(f.path)} onChange={() => toggle(f.path)} />
-              <span className="usage-name">{rel(dir, f.path)}</span>
-              <span className="usage-size">{formatSize(f.size, false)}</span>
-              <span className="found-date" title="Last modified">{fmtDate(f.modified)}</span>
-              <span className="usage-actions" onClick={e => e.preventDefault()}>
+              <FileIcon type={kindOf(f.path)} size={20} />
+              <span className="lo-name">
+                <span>{basename(f.path)}</span>
+                <small>{[basename(dir), parentOf(rel(dir, f.path))].filter(Boolean).join('/')}</small>
+              </span>
+              <span className="ft-actions" onClick={e => e.preventDefault()}>
                 <button className="btn btn-ghost btn-sm" onClick={() => { onClose(); void revealPath(f.path); }}>Show</button>
               </span>
+              <span className="lo-date" title={new Date(f.modified * 1000).toLocaleString()}>{ago(f.modified)}</span>
+              <span className="lo-size">{size(f.size)}</span>
             </label>
           ))}
         </div>
-      ))}
-      <div className="modal-actions">
-        {picked.size > 0 && <span className="tool-hint">{picked.size} selected · {formatSize(pickedSize, false)}</span>}
-        <button className="btn btn-ghost" onClick={onClose}>Done</button>
-        <button className="btn btn-primary danger" disabled={busy || picked.size === 0} onClick={() => void trash()}>
-          Move {picked.size || ''} to Trash
-        </button>
-      </div>
+      )}
     </Modal>
   );
 }
@@ -178,16 +304,13 @@ export function LargeOldModal({ dir, onClose }: { dir: string; onClose: () => vo
 // ── Sort into folders / flatten ─────────────────────────────
 
 type OrganizeMode = 'type' | 'ext' | 'month' | 'year' | 'flatten';
-const ORGANIZE_MODES: readonly (readonly [OrganizeMode, string])[] = [
-  ['type', 'By Kind'], ['ext', 'By Extension'], ['month', 'By Month'], ['year', 'By Year'], ['flatten', 'Flatten'],
+const ORGANIZE: readonly { mode: OrganizeMode; title: string; desc: string }[] = [
+  { mode: 'type', title: 'By kind', desc: 'Images, Documents, Videos, Music, Archives — one folder each.' },
+  { mode: 'ext', title: 'By extension', desc: 'One folder per file type: PDF, JPG, ZIP…' },
+  { mode: 'month', title: 'By month', desc: 'Folders like “2024-07”, from when each file last changed.' },
+  { mode: 'year', title: 'By year', desc: 'Folders like “2024”, from when each file last changed.' },
+  { mode: 'flatten', title: 'Flatten', desc: 'Pull every file out of the subfolders, then remove the empty folders.' },
 ];
-const ORGANIZE_HINT: Record<OrganizeMode, string> = {
-  type: 'Images, Documents, Videos, Music, Archives… one folder each.',
-  ext: 'One folder per file extension (PDF, JPG, ZIP…).',
-  month: 'Folders like “2024-07” by date modified.',
-  year: 'One folder per year, by date modified.',
-  flatten: 'Pull every file out of the subfolders into this folder, then remove the empty folders.',
-};
 
 export function OrganizeModal({ dir, initial, onClose }: { dir: string; initial?: OrganizeMode; onClose: () => void }) {
   const { addToast, refresh, refreshJournal } = useAppStore();
@@ -195,6 +318,7 @@ export function OrganizeModal({ dir, initial, onClose }: { dir: string; initial?
   const [moves, setMoves] = useState<[string, string][] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const flatten = mode === 'flatten';
 
   useEffect(() => {
     let dead = false;
@@ -215,7 +339,7 @@ export function OrganizeModal({ dir, initial, onClose }: { dir: string; initial?
         void refreshJournal();
       }
       await refresh();
-      addToast(`Moved ${r.moves.length} file${r.moves.length !== 1 ? 's' : ''} — ⌘Z to undo`, 'success');
+      addToast(`Moved ${plural(r.moves.length, 'file')} — ⌘Z to undo`, 'success');
       onClose();
     } catch (e) {
       setErr(String(e));
@@ -223,39 +347,69 @@ export function OrganizeModal({ dir, initial, onClose }: { dir: string; initial?
     }
   };
 
-  // Group the preview by destination folder.
-  const groups = new Map<string, string[]>();
-  for (const [from, to] of moves ?? []) {
-    const key = mode === 'flatten' ? '' : rel(dir, dirname(to));
-    groups.set(key, [...(groups.get(key) ?? []), mode === 'flatten' ? rel(dir, from) : basename(from)]);
-  }
+  // Sorting: group by the folder each file lands in. Flattening: by the
+  // subfolder it comes out of.
+  const groups = useMemo(() => {
+    const g = new Map<string, [string, string][]>();
+    for (const m of moves ?? []) {
+      const key = flatten ? rel(dir, dirname(m[0])) : rel(dir, dirname(m[1]));
+      g.set(key, [...(g.get(key) ?? []), m]);
+    }
+    return [...g].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+  }, [moves, dir, flatten]);
 
+  const n = moves?.length ?? 0;
   return (
-    <Modal title={`Sort “${basename(dir)}”`} onClose={onClose} className="organize-modal">
-      <ModeTabs modes={ORGANIZE_MODES} value={mode} onChange={setMode} />
-      <div className="tool-hint">{ORGANIZE_HINT[mode]}</div>
-      {err ? (
-        <div className="modal-text hash-miss">{err}</div>
-      ) : !moves ? (
-        <div className="modal-text">Planning…</div>
-      ) : moves.length === 0 ? (
-        <div className="modal-text">Nothing to move — already {mode === 'flatten' ? 'flat' : 'sorted'}.</div>
-      ) : (
-        <div className="organize-preview">
-          {[...groups].map(([folder, names]) => (
-            <div key={folder} className="organize-group">
-              {folder && <div className="organize-folder">📁 {folder} <span className="tool-hint">{names.length}</span></div>}
-              {names.slice(0, 8).map(n => <div key={n} className="organize-item">{n}</div>)}
-              {names.length > 8 && <div className="organize-item tool-hint">and {names.length - 8} more</div>}
-            </div>
+    <Modal title={`Tidy Up “${basename(dir)}”`} subtitle={dir} onClose={onClose} size="lg" className="ft-modal"
+      note={n === 0 ? 'Nothing will change.' : flatten
+        ? <>Moves <b>{plural(n, 'file')}</b> out of {plural(groups.length, 'subfolder')} into “{basename(dir)}”. ⌘Z undoes it.</>
+        : <>Moves <b>{plural(n, 'file')}</b> into {plural(groups.length, 'folder')} inside “{basename(dir)}”. ⌘Z undoes it.</>}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={busy || !n} onClick={() => void apply()}>
+          {busy ? 'Moving…' : n ? `Move ${plural(n, 'File')}` : 'Move Files'}
+        </button>
+      </>}>
+      <div className="og-layout">
+        <div className="og-modes" role="radiogroup" aria-label="How to sort">
+          {ORGANIZE.map(o => (
+            <button key={o.mode} role="radio" aria-checked={mode === o.mode} className={`opt-card og-mode${mode === o.mode ? ' on' : ''}`} onClick={() => setMode(o.mode)}>
+              <b>{o.title}</b>
+              <span>{o.desc}</span>
+            </button>
           ))}
         </div>
-      )}
-      <div className="modal-actions">
-        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || !moves?.length} onClick={() => void apply()}>
-          {busy ? 'Moving…' : `Move ${moves?.length ?? 0} File${moves?.length === 1 ? '' : 's'}`}
-        </button>
+        <div className="og-preview">
+          <div className="og-preview-title">{flatten ? 'Files that move up' : 'After'}</div>
+          {err ? (
+            <ErrorCard text={err} />
+          ) : !moves ? (
+            <Loading text="Working out what goes where…" />
+          ) : n === 0 ? (
+            <div className="ft-empty">Nothing to move — “{basename(dir)}” is already {flatten ? 'flat' : 'sorted this way'}.</div>
+          ) : (
+            <div className="ft-list og-tree">
+              {groups.map(([folder, items], gi) => (
+                <details key={folder} className="og-group" open={gi === 0 && groups.length < 4}>
+                  <summary>
+                    <span className="og-twist" aria-hidden="true">›</span>
+                    <FileIcon type="folder" size={18} />
+                    <span className="og-folder">{folder || basename(dir)}</span>
+                    <span className="og-count">{flatten ? `${items.length} out` : plural(items.length, 'file')}</span>
+                  </summary>
+                  {items.slice(0, 50).map(([from, to]) => (
+                    <div key={from} className="og-item" title={from}>
+                      <FileIcon type={kindOf(from)} size={14} />
+                      <span>{basename(from)}</span>
+                      {basename(to) !== basename(from) && <small>→ {basename(to)}</small>}
+                    </div>
+                  ))}
+                  {items.length > 50 && <div className="og-item og-more">and {items.length - 50} more</div>}
+                </details>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </Modal>
   );
@@ -264,137 +418,260 @@ export function OrganizeModal({ dir, initial, onClose }: { dir: string; initial?
 // ── Compare & sync folders ──────────────────────────────────
 
 interface FolderDiff { only_left: string[]; only_right: string[]; changed: [string, boolean][]; same: number }
+type CmpKind = 'left' | 'right' | 'newerLeft' | 'newerRight';
+type CmpFilter = 'all' | 'left' | 'right' | 'changed';
+const CMP_LABEL: Record<CmpKind, string> = { left: 'Only left', right: 'Only right', newerLeft: 'Newer left', newerRight: 'Newer right' };
+const CMP_MAX = 400;
 
-export function CompareFoldersModal({ left, right: initialRight, onClose }: { left: string; right?: string; onClose: () => void }) {
+export function CompareFoldersModal({ left: initialLeft, right: initialRight, onClose }: { left: string; right?: string; onClose: () => void }) {
   const { recordOutputs, addToast } = useAppStore();
+  const [left, setLeft] = useState(initialLeft);
   const [right, setRight] = useState<string | null>(initialRight ?? null);
   const [diff, setDiff] = useState<FolderDiff | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState<CmpFilter>('all');
+  const [tick, setTick] = useState(0);
   // A ref, not state: StrictMode's double effect must not open two sheets.
   const asked = useRef(false);
 
+  const pickRight = (first: boolean) => {
+    invoke<string | null>('choose_folder', { prompt: `Compare “${basename(left)}” with…`, start: dirname(left) })
+      .then(p => { if (p) setRight(p); else if (first) onClose(); })
+      .catch(e => setErr(String(e)));
+  };
   // No second folder yet: ask with the system sheet.
   useEffect(() => {
     if (right || asked.current) return;
     asked.current = true;
-    invoke<string | null>('choose_folder', { prompt: `Compare “${basename(left)}” with…`, start: dirname(left) })
-      .then(p => { if (p) setRight(p); else onClose(); })
-      .catch(e => setErr(String(e)));
-  }, [right, left, onClose]);
+    pickRight(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const compare = useCallback(() => {
+  useEffect(() => {
     if (!right) return;
+    let dead = false;
     setDiff(null);
     setErr(null);
-    invoke<FolderDiff>('compare_folders', { left, right }).then(setDiff).catch(e => setErr(String(e)));
-  }, [left, right]);
-  useEffect(compare, [compare]);
+    invoke<FolderDiff>('compare_folders', { left, right })
+      .then(d => { if (!dead) setDiff(d); })
+      .catch(e => { if (!dead) setErr(String(e)); });
+    return () => { dead = true; };
+  }, [left, right, tick]);
+
+  const toR = diff ? [...diff.only_left, ...diff.changed.filter(([, ln]) => ln).map(([r]) => r)] : [];
+  const toL = diff ? [...diff.only_right, ...diff.changed.filter(([, ln]) => !ln).map(([r]) => r)] : [];
 
   const sync = async (toRight: boolean) => {
-    if (!diff || !right) return;
-    const rels = toRight
-      ? [...diff.only_left, ...diff.changed.filter(([, leftNewer]) => leftNewer).map(([r]) => r)]
-      : [...diff.only_right, ...diff.changed.filter(([, leftNewer]) => !leftNewer).map(([r]) => r)];
+    if (!right) return;
+    const rels = toRight ? toR : toL;
+    const dest = toRight ? right : left;
     setBusy(true);
     try {
-      const created = await invoke<string[]>('sync_copy', { from: toRight ? left : right, to: toRight ? right : left, rels });
-      await recordOutputs(created, `Copied ${rels.length} item${rels.length !== 1 ? 's' : ''} to “${basename(toRight ? right : left)}”`);
-      compare();
+      const created = await invoke<string[]>('sync_copy', { from: toRight ? left : right, to: dest, rels });
+      await recordOutputs(created, `Copied ${plural(rels.length, 'item')} into “${basename(dest)}”`);
+      setTick(t => t + 1);
     } catch (e) {
-      addToast(`Sync failed: ${String(e)}`, 'error');
+      addToast(`Copy failed: ${String(e)}`, 'error');
     }
     setBusy(false);
   };
 
   if (!right) {
     return err ? (
-      <Modal title="Compare Folders" onClose={onClose}><div className="modal-text hash-miss">{err}</div></Modal>
+      <Modal title="Compare Folders" onClose={onClose} size="sm" footer={<button className="btn btn-primary" onClick={onClose}>OK</button>}>
+        <ErrorCard text={err} />
+      </Modal>
     ) : null;
   }
+
+  const rows: [string, CmpKind][] = diff ? [
+    ...diff.only_left.map(r => [r, 'left'] as [string, CmpKind]),
+    ...diff.only_right.map(r => [r, 'right'] as [string, CmpKind]),
+    ...diff.changed.map(([r, ln]) => [r, ln ? 'newerLeft' : 'newerRight'] as [string, CmpKind]),
+  ].sort((a, b) => a[0].localeCompare(b[0])) : [];
+  const shown = rows.filter(([, k]) => filter === 'all'
+    || (filter === 'left' && k === 'left') || (filter === 'right' && k === 'right')
+    || (filter === 'changed' && (k === 'newerLeft' || k === 'newerRight')));
+  const counts: Record<CmpFilter, number> = {
+    all: rows.length, left: diff?.only_left.length ?? 0, right: diff?.only_right.length ?? 0, changed: diff?.changed.length ?? 0,
+  };
   const L = basename(left);
   const R = basename(right);
-  const toRight = diff ? diff.only_left.length + diff.changed.filter(([, n]) => n).length : 0;
-  const toLeft = diff ? diff.only_right.length + diff.changed.filter(([, n]) => !n).length : 0;
 
-  const List = ({ title, items, cls }: { title: string; items: string[]; cls: string }) => (items.length ? (
-    <div className="cmp-group">
-      <div className={`cmp-title ${cls}`}>{title} <span className="tool-hint">{items.length}</span></div>
-      {items.slice(0, 200).map(i => <div key={i} className="cmp-item">{i}</div>)}
-      {items.length > 200 && <div className="cmp-item tool-hint">and {items.length - 200} more</div>}
+  const Side = ({ path, side }: { path: string; side: 'left' | 'right' }) => (
+    <div className={`cf-side cf-${side}`}>
+      <span className="cf-side-label">{side === 'left' ? 'Left' : 'Right'}</span>
+      <div className="cf-side-main">
+        <FileIcon type="folder" size={28} />
+        <span className="cf-side-text">
+          <b>{basename(path)}</b>
+          <small title={path} dir="rtl"><span dir="ltr">{dirname(path)}</span></small>
+        </span>
+      </div>
+      {side === 'right' && <button className="link-btn cf-change" onClick={() => pickRight(false)}>Change…</button>}
     </div>
-  ) : null);
+  );
 
   return (
-    <Modal title={`Compare “${L}” and “${R}”`} onClose={onClose} className="usage-modal">
-      {err ? (
-        <div className="modal-text hash-miss">{err}</div>
-      ) : !diff ? (
-        <div className="modal-text">Comparing…</div>
-      ) : (
-        <>
-          <div className="modal-text">
-            {diff.same} identical · {diff.changed.length} different · {diff.only_left.length} only in “{L}” · {diff.only_right.length} only in “{R}”
-          </div>
-          {diff.changed.length + diff.only_left.length + diff.only_right.length === 0 ? (
-            <div className="validate-ok">✓ The folders match.</div>
-          ) : (
-            <div className="cmp-lists">
-              <List title={`Only in “${L}”`} items={diff.only_left} cls="cmp-left" />
-              <List title={`Only in “${R}”`} items={diff.only_right} cls="cmp-right" />
-              <List title="Different" items={diff.changed.map(([r, ln]) => `${r}  (newer in “${ln ? L : R}”)`)} cls="cmp-changed" />
-            </div>
-          )}
-        </>
-      )}
-      <div className="modal-actions">
-        <button className="btn btn-ghost" disabled={busy || toLeft === 0} onClick={() => void sync(false)} title="Copy what's missing or newer">
-          ← Copy {toLeft} to “{L}”
+    <Modal title="Compare Folders" onClose={onClose} size="lg" className="ft-modal"
+      note="Copies what's missing or newer to the other side. An older copy it replaces goes to the Trash."
+      footer={<>
+        <button className="btn btn-ghost" disabled={busy || toL.length === 0} onClick={() => void sync(false)} title={`Copy into “${L}”`}>
+          ← Copy {toL.length} to Left
         </button>
-        <button className="btn btn-ghost" disabled={busy || toRight === 0} onClick={() => void sync(true)} title="Copy what's missing or newer">
-          Copy {toRight} to “{R}” →
+        <button className="btn btn-ghost" disabled={busy || toR.length === 0} onClick={() => void sync(true)} title={`Copy into “${R}”`}>
+          Copy {toR.length} to Right →
         </button>
         <button className="btn btn-primary" onClick={onClose}>Done</button>
+      </>}>
+      <div className="cf-pair">
+        <Side path={left} side="left" />
+        <button className="cf-swap" onClick={() => { setLeft(right); setRight(left); }} title="Swap left and right" aria-label="Swap left and right">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h9.5M10 3l2.5 2.5L10 8M13 10.5H3.5M6 8l-2.5 2.5L6 13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        </button>
+        <Side path={right} side="right" />
       </div>
+
+      {err ? (
+        <ErrorCard text={err} />
+      ) : !diff ? (
+        <Loading text="Comparing every file…" />
+      ) : rows.length === 0 ? (
+        <div className="validate-card ok">
+          <span className="validate-icon" aria-hidden="true">✓</span>
+          <div><b>The folders match</b><div className="tool-hint">{plural(diff.same, 'file')} — same names, same contents.</div></div>
+        </div>
+      ) : (
+        <>
+          <div className="cf-filters">
+            <div className="tool-modes" role="tablist">
+              {([['all', 'All differences'], ['left', 'Only left'], ['right', 'Only right'], ['changed', 'Different']] as [CmpFilter, string][]).map(([k, l]) => (
+                <button key={k} role="tab" aria-selected={filter === k} disabled={k !== 'all' && counts[k] === 0}
+                  className={`btn btn-ghost tool-mode${filter === k ? ' active' : ''}`} onClick={() => setFilter(k)}>
+                  {l} <span className="cf-n">{counts[k]}</span>
+                </button>
+              ))}
+            </div>
+            {diff.same > 0 && <span className="tool-hint">{plural(diff.same, 'file')} identical</span>}
+          </div>
+          <div className="ft-list cf-list">
+            {shown.slice(0, CMP_MAX).map(([r, k]) => {
+              const d = parentOf(r);
+              return (
+                <div key={`${k}:${r}`} className="cf-row" title={r}>
+                  <span className={`cf-badge cf-${k}`}>{CMP_LABEL[k]}</span>
+                  <FileIcon type={kindOf(r)} size={16} />
+                  <span className="cf-path">{d && <small>{d}/</small>}{basename(r)}</span>
+                </div>
+              );
+            })}
+            {shown.length > CMP_MAX && <div className="cf-row og-more">and {shown.length - CMP_MAX} more</div>}
+          </div>
+        </>
+      )}
     </Modal>
   );
 }
 
 // ── Split a big file ────────────────────────────────────────
 
-const PART_SIZES: [number, string][] = [
-  [10, '10 MB'], [25, '25 MB — email attachments'], [100, '100 MB'], [700, '700 MB — CD'],
-  [2000, '2 GB'], [4095, '4 GB — FAT32 drives'],
+const PART_PRESETS: { mb: number; title: string; desc: string }[] = [
+  { mb: 25, title: '25 MB', desc: 'Email attachments' },
+  { mb: 100, title: '100 MB', desc: 'Upload limits' },
+  { mb: 700, title: '700 MB', desc: 'A CD' },
+  { mb: 4095, title: '4 GB', desc: 'FAT32 USB drives' },
 ];
+const MB = 1024 * 1024;
 
 export function SplitFileModal({ path, onClose }: { path: string; onClose: () => void }) {
-  const { toolRun, entries } = useAppStore();
-  const [part, setPart] = useState(25);
+  const toolRun = useAppStore(s => s.toolRun);
+  const info = useItemInfo(path);
+  const [by, setBy] = useState<'size' | 'count'>('size');
+  const [partMb, setPartMb] = useState(25);
+  const [count, setCount] = useState(2);
   const [busy, setBusy] = useState(false);
-  const size = entries.find(e => e.path === path)?.size ?? 0;
-  const parts = size ? Math.ceil(size / (part * 1024 * 1024)) : 0;
+  const bytes = info?.size ?? 0;
+  const name = basename(path);
+  // Smaller than the smallest preset: start on "a number of parts".
+  const chose = useRef(false);
+  useEffect(() => {
+    if (!chose.current && bytes && bytes <= PART_PRESETS[0].mb * MB) setBy('count');
+  }, [bytes]);
+  const pick = (b: 'size' | 'count') => { chose.current = true; setBy(b); };
+
+  // Into N parts: part size rounded up so there are exactly N. MB is a power
+  // of two, so bytes → MB → bytes on the Rust side is exact.
+  const partBytes = by === 'size' ? Math.round(partMb * MB) : Math.ceil(bytes / Math.max(2, count));
+  const parts = bytes && partBytes ? Math.ceil(bytes / partBytes) : 0;
+  const last = parts ? bytes - partBytes * (parts - 1) : 0;
+  const ext = (i: number) => `.${String(i).padStart(3, '0')}`;
 
   const run = async () => {
     setBusy(true);
-    const out = await toolRun('split_file', { path, partMb: part }, 'Split', { done: o => `Split into ${o.length} parts` });
+    const out = await toolRun('split_file', { path, partMb: partBytes / MB }, 'Split', { done: o => `Split into ${o.length} parts` });
     setBusy(false);
     if (out) onClose();
   };
 
   return (
-    <Modal title={`Split “${basename(path)}”`} onClose={onClose}>
-      <Field label="Part size">
-        <select className="profile-terminal" value={part} onChange={e => setPart(Number(e.target.value))}>
-          {PART_SIZES.map(([n, l]) => <option key={n} value={n}>{l}</option>)}
-        </select>
-      </Field>
-      <div className="tool-hint">
-        {parts > 0 && `${parts} part${parts !== 1 ? 's' : ''} (.001, .002…). `}
-        Put them back together with Tools → Join Parts on the .001 file.
-      </div>
-      <div className="modal-actions">
+    <Modal title="Split into Parts" subtitle={<>{name}{bytes ? ` · ${size(bytes)}` : ''}</>} onClose={onClose} size="md" className="ft-modal"
+      note={parts >= 2 ? <>Saves <b>“{name}{ext(1)}”</b> to <b>“{ext(parts)}”</b> next to the original, which stays as it is.</> : 'Choose a part size smaller than the file.'}
+      footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || parts < 2} onClick={() => void run()}>{busy ? 'Splitting…' : 'Split'}</button>
+        <button className="btn btn-primary" disabled={busy || parts < 2} onClick={() => void run()}>
+          {busy ? 'Splitting…' : parts >= 2 ? `Split into ${parts} Parts` : 'Split'}
+        </button>
+      </>}>
+      <div className="tool-modes" role="tablist">
+        <button role="tab" aria-selected={by === 'size'} className={`btn btn-ghost tool-mode${by === 'size' ? ' active' : ''}`} onClick={() => pick('size')}>Parts of a size</button>
+        <button role="tab" aria-selected={by === 'count'} className={`btn btn-ghost tool-mode${by === 'count' ? ' active' : ''}`} onClick={() => pick('count')}>A number of parts</button>
+      </div>
+
+      {by === 'size' ? (
+        <>
+          <div className="opt-cards sf-presets" role="radiogroup" aria-label="Part size">
+            {PART_PRESETS.map(p => {
+              const tooBig = bytes > 0 && p.mb * MB >= bytes;
+              return (
+                <button key={p.mb} role="radio" aria-checked={partMb === p.mb} disabled={tooBig}
+                  className={`opt-card${partMb === p.mb ? ' on' : ''}${tooBig ? ' it-dim' : ''}`} onClick={() => setPartMb(p.mb)}>
+                  <b>{p.title}</b>
+                  <span>{tooBig ? 'Bigger than the file' : p.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+          <Field label="Or each part">
+            <input className="modal-input tool-num" type="number" min={1} value={partMb} aria-label="Part size in MB"
+              onChange={e => setPartMb(Math.max(1, Number(e.target.value) || 1))} />
+            <span>MB</span>
+          </Field>
+        </>
+      ) : (
+        <Field label="Split into">
+          <Stepper value={count} onChange={setCount} min={2} max={999} label="Number of parts" />
+          <span>parts{bytes ? ` of about ${size(partBytes)}` : ''}</span>
+        </Field>
+      )}
+
+      {parts >= 2 && (
+        <div className="sf-preview">
+          <div className="sf-bar" aria-hidden="true">
+            {Array.from({ length: Math.min(parts, 48) }, (_, i) => (
+              <span key={i} style={{ flexGrow: parts > 48 ? 1 : i === parts - 1 ? last : partBytes }} />
+            ))}
+          </div>
+          <div className="sf-names">
+            {(parts <= 4 ? Array.from({ length: parts }, (_, i) => i + 1) : [1, 2, 0, parts]).map(i => i === 0
+              ? <div key="gap" className="sf-gap">⋯ {parts - 3} more of {size(partBytes)}</div>
+              : <div key={i}><span>{name}{ext(i)}</span><b>{size(i === parts ? last : partBytes)}</b></div>)}
+          </div>
+        </div>
+      )}
+      <div className="tool-hint">
+        To put it back together, select the {ext(1)} file and choose Tools → Join Parts. On another Mac without this app:
+        <code className="sf-code">cat "{name}".0* &gt; "{name}"</code>
       </div>
     </Modal>
   );
@@ -409,23 +686,34 @@ const toLocalInput = (secs: number) => {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+const fromLocalInput = (v: string) => (v ? Math.floor(new Date(v).getTime() / 1000) : null);
+const longDate = (secs: number) => (secs ? new Date(secs * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—');
 
 export function FileDatesModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
-  const { entries, refresh, addToast } = useAppStore();
-  const first = entries.find(e => e.path === paths[0]);
-  const [modified, setModified] = useState(toLocalInput(first?.modified ?? 0));
-  const [created, setCreated] = useState(toLocalInput(first?.created ?? 0));
+  const { refresh, addToast } = useAppStore();
+  const info = useItemInfo(paths[0]);
+  const [modified, setModified] = useState('');
+  const [created, setCreated] = useState('');
   const [doModified, setDoModified] = useState(true);
   const [doCreated, setDoCreated] = useState(false);
   const [busy, setBusy] = useState(false);
+  const many = paths.length > 1;
 
-  const secs = (v: string) => (v ? Math.floor(new Date(v).getTime() / 1000) : null);
+  // Start from the first item's current dates once they're known.
+  const seeded = useRef(false);
+  useEffect(() => {
+    if (!info || seeded.current) return;
+    seeded.current = true;
+    setModified(toLocalInput(info.modified));
+    setCreated(toLocalInput(info.created));
+  }, [info]);
+
   const run = async () => {
     setBusy(true);
     try {
-      await invoke('set_file_dates', { paths, modified: doModified ? secs(modified) : null, created: doCreated ? secs(created) : null });
+      await invoke('set_file_dates', { paths, modified: doModified ? fromLocalInput(modified) : null, created: doCreated ? fromLocalInput(created) : null });
       await refresh();
-      addToast(`Changed dates of ${paths.length} item${paths.length !== 1 ? 's' : ''}`, 'success');
+      addToast(`Changed the dates of ${plural(paths.length, 'item')}`, 'success');
       onClose();
     } catch (e) {
       addToast(`Couldn't change dates: ${String(e)}`, 'error');
@@ -433,25 +721,47 @@ export function FileDatesModal({ paths, onClose }: { paths: string[]; onClose: (
     }
   };
   const now = () => toLocalInput(Math.floor(Date.now() / 1000));
+  const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return toLocalInput(d.getTime() / 1000); };
+  const m = fromLocalInput(modified);
+  const c = fromLocalInput(created);
+  const backwards = doModified && doCreated && m !== null && c !== null && c > m;
+  const which = [doModified && 'date modified', doCreated && 'date created'].filter(Boolean).join(' and ');
+  const ready = (doModified && !!modified) || (doCreated && !!created);
+
+  const Card = ({ on, setOn, title, current, value, setValue, other, otherLabel }: {
+    on: boolean; setOn: (b: boolean) => void; title: string; current?: number; value: string; setValue: (v: string) => void; other: string; otherLabel: string;
+  }) => (
+    <div className={`fd-card${on ? ' on' : ''}`}>
+      <label className="fd-head">
+        <input type="checkbox" checked={on} onChange={e => setOn(e.target.checked)} />
+        <b>{title}</b>
+        {!many && current !== undefined && <span>Currently {longDate(current)}</span>}
+      </label>
+      {on && (
+        <div className="fd-edit">
+          <input className="modal-input fd-input" type="datetime-local" value={value} onChange={e => setValue(e.target.value)} aria-label={title} />
+          <div className="chip-row">
+            <button className="chip" onClick={() => setValue(now())}>Now</button>
+            <button className="chip" onClick={() => setValue(startOfToday())}>Today, 00:00</button>
+            {other && <button className="chip" onClick={() => setValue(other)}>{otherLabel}</button>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 
   return (
-    <Modal title={paths.length > 1 ? `Change Dates of ${paths.length} Items` : `Change Dates — ${basename(paths[0])}`} onClose={onClose}>
-      <div className="tool-col">
-        <div className="tool-fields">
-          <label className="tool-check dates-label"><input type="checkbox" checked={doModified} onChange={e => setDoModified(e.target.checked)} />Modified</label>
-          <input className="modal-input dates-input" type="datetime-local" value={modified} disabled={!doModified} onChange={e => setModified(e.target.value)} />
-          <button className="btn btn-ghost btn-sm" disabled={!doModified} onClick={() => setModified(now())}>Now</button>
-        </div>
-        <div className="tool-fields">
-          <label className="tool-check dates-label"><input type="checkbox" checked={doCreated} onChange={e => setDoCreated(e.target.checked)} />Created</label>
-          <input className="modal-input dates-input" type="datetime-local" value={created} disabled={!doCreated} onChange={e => setCreated(e.target.value)} />
-          <button className="btn btn-ghost btn-sm" disabled={!doCreated} onClick={() => setCreated(now())}>Now</button>
-        </div>
-      </div>
-      <div className="modal-actions">
+    <Modal title="Change Dates" subtitle={many ? `${plural(paths.length, 'item')} — ${basename(paths[0])} and others` : basename(paths[0])}
+      onClose={onClose} size="md" className="ft-modal"
+      note={which ? <>Sets the {which} of {many ? <b>all {paths.length} items</b> : 'this item'}. The contents aren't touched.</> : 'Tick a date to change it.'}
+      footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || (!doModified && !doCreated)} onClick={() => void run()}>Change</button>
-      </div>
+        <button className="btn btn-primary" disabled={busy || !ready} onClick={() => void run()}>{busy ? 'Changing…' : 'Change Dates'}</button>
+      </>}>
+      {Card({ on: doModified, setOn: setDoModified, title: 'Date Modified', current: info?.modified, value: modified, setValue: setModified, other: created, otherLabel: 'Same as created' })}
+      {Card({ on: doCreated, setOn: setDoCreated, title: 'Date Created', current: info?.created, value: created, setValue: setCreated, other: modified, otherLabel: 'Same as modified' })}
+      {many && <div className="tool-hint">Every selected item gets the same date and time.</div>}
+      {backwards && <div className="tool-hint hash-miss">Created is later than modified. It works, but it looks odd in Finder.</div>}
     </Modal>
   );
 }
@@ -460,15 +770,30 @@ export function FileDatesModal({ paths, onClose }: { paths: string[]; onClose: (
 
 export function EncryptDmgModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const toolRun = useAppStore(s => s.toolRun);
+  const entries = useAppStore(s => s.entries);
   const [name, setName] = useState(paths.length === 1 ? basename(paths[0]).replace(/\.[^.]+$/, '') : 'Encrypted');
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
   const [busy, setBusy] = useState(false);
   const mismatch = pw2.length > 0 && pw !== pw2;
+  const short = pw.length > 0 && pw.length < 4;
+  const ok = pw.length >= 4 && pw === pw2;
+  const vol = name.trim().replace(/\//g, '-') || 'Encrypted';
+  // Folders outside the current listing still get a folder icon.
+  const [dirs, setDirs] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    let dead = false;
+    const unknown = paths.slice(0, 6).filter(p => !entries.some(e => e.path === p));
+    Promise.all(unknown.map(p => invoke<ItemInfo>('get_item_info', { path: p }).catch(() => null)))
+      .then(r => { if (!dead) setDirs(new Set(r.filter((i): i is ItemInfo => !!i?.is_dir).map(i => i.path))); });
+    return () => { dead = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paths]);
 
   const run = async () => {
+    if (!ok) return;
     setBusy(true);
-    const out = await toolRun('encrypt_to_dmg', { paths, password: pw, name: name.trim() || 'Encrypted' }, 'Created encrypted disk image', {
+    const out = await toolRun('encrypt_to_dmg', { paths, password: pw, name: vol }, 'Created encrypted disk image', {
       done: o => `Created “${basename(o[0])}” — double-click it and enter the password to open`,
     });
     setBusy(false);
@@ -476,21 +801,40 @@ export function EncryptDmgModal({ paths, onClose }: { paths: string[]; onClose: 
   };
 
   return (
-    <Modal title="Encrypt to Disk Image" onClose={onClose}>
-      <div className="tool-hint">
-        An AES-256 encrypted .dmg any Mac opens with a double-click and the password. The originals stay where they are.
-      </div>
-      <div className="tool-col">
-        <Field label="Name"><input className="modal-input" value={name} onChange={e => setName(e.target.value)} spellCheck={false} /></Field>
-        <input className="modal-input" type="password" placeholder="Password" value={pw} onChange={e => setPw(e.target.value)} autoFocus />
-        <input className="modal-input" type="password" placeholder="Repeat password" value={pw2} onChange={e => setPw2(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter' && pw && pw === pw2) void run(); }} />
-        {mismatch && <div className="tool-hint hash-miss">The passwords don’t match.</div>}
-      </div>
-      <div className="modal-actions">
+    <Modal title="Encrypt into a Disk Image" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'item')}
+      onClose={onClose} size="md" className="ft-modal"
+      note={<>Saves <b>“{vol}.dmg”</b> next to the originals, which stay as they are.</>}
+      footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || !pw || pw !== pw2} onClick={() => void run()}>{busy ? 'Encrypting…' : 'Create'}</button>
+        <button className="btn btn-primary" disabled={busy || !ok} onClick={() => void run()}>{busy ? 'Encrypting…' : 'Create Disk Image'}</button>
+      </>}>
+      <div className="modal-text">
+        Puts a copy of {paths.length === 1 ? 'this' : 'these'} inside an AES-256 encrypted .dmg. Any Mac opens it with a double-click and the password.
       </div>
+      <div className="ed-items">
+        {paths.slice(0, 6).map(p => {
+          const e = entries.find(x => x.path === p);
+          return (
+            <span key={p} className="ed-item" title={p}>
+              <FileIcon type={e ? getFileType(e) : kindOf(p, dirs.has(p))} size={16} />
+              <span>{basename(p)}</span>
+            </span>
+          );
+        })}
+        {paths.length > 6 && <span className="ed-item ed-more">+{paths.length - 6} more</span>}
+      </div>
+      <Field label="Name" stack>
+        <span className="ed-name">
+          <input className="modal-input" value={name} onChange={e => setName(e.target.value)} spellCheck={false} aria-label="Disk image name" />
+          <span>.dmg</span>
+        </span>
+      </Field>
+      <Field label="Password" stack><PasswordInput value={pw} onChange={setPw} autoFocus label="Password" /></Field>
+      <PasswordMeter pw={pw} />
+      <Field label="Type it again" stack><PasswordInput value={pw2} onChange={setPw2} onEnter={() => void run()} label="Confirm password" /></Field>
+      {short && <div className="tool-hint hash-miss">Use at least 4 characters.</div>}
+      {mismatch && !short && <div className="tool-hint hash-miss">The passwords don't match yet.</div>}
+      <div className="ed-warn">There's no way to open it without the password, so keep it somewhere safe.</div>
     </Modal>
   );
 }
