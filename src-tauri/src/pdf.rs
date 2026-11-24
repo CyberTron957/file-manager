@@ -410,15 +410,18 @@ mod imp {
                     ));
                     NSColor::blackColor().setFill();
                     for r in &rects {
-                        // PDF origin is bottom-left; bitmap is top-left.
-                        let x = r.origin.x * scale;
-                        let y = (bounds.size.height - r.origin.y - r.size.height) * scale;
+                        // A bitmap graphics context is unflipped (origin
+                        // bottom-left), the same as PDF space; only the
+                        // media box offset and the scale differ.
+                        let x = (r.origin.x - bounds.origin.x) * scale;
+                        let y = (r.origin.y - bounds.origin.y) * scale;
                         let rw = r.size.width * scale;
                         let rh = r.size.height * scale;
-                        // Pad slightly — glyph edges shouldn't peek out.
+                        // Pad a little so glyph edges can't peek out.
+                        let pad = 2.0;
                         NSRectFill(NSRect::new(
-                            NSPoint::new(x - 1.0, y - 1.0),
-                            NSSize::new(rw + 2.0, rh + 2.0),
+                            NSPoint::new(x - pad, y - pad),
+                            NSSize::new(rw + 2.0 * pad, rh + 2.0 * pad),
                         ));
                     }
                     ctx.restoreGraphicsState();
@@ -429,6 +432,9 @@ mod imp {
                     .ok_or("could not encode redacted page")?;
                 let img = NSImage::initWithData(NSImage::alloc(), &tiff)
                     .ok_or("redacted page image failed")?;
+                // The page takes the image's size in points: keep the
+                // original page size, not one point per pixel.
+                img.setSize(bounds.size);
                 let rpage = unsafe { PDFPage::initWithImage(PDFPage::alloc(), &img) }
                     .ok_or("could not rebuild redacted page")?;
                 let idx = unsafe { out.pageCount() };
@@ -496,6 +502,62 @@ mod imp {
             write_doc(&out, dest)
         })
     }
+
+    #[cfg(test)]
+    mod redact_tests {
+        use super::*;
+
+        /// A real text PDF (selectable words) made by the system's printing
+        /// filter, so redaction is tested against an actual text layer.
+        fn text_pdf(dir: &Path) -> Option<PathBuf> {
+            let txt = dir.join("letter.txt");
+            std::fs::write(&txt, "Codename Falcon\n\nNothing secret on this line.\n").unwrap();
+            let out = std::process::Command::new("/usr/sbin/cupsfilter").arg(&txt).output().ok()?;
+            if !out.status.success() || out.stdout.len() < 100 {
+                return None;
+            }
+            let pdf = dir.join("letter.pdf");
+            std::fs::write(&pdf, &out.stdout).unwrap();
+            Some(pdf)
+        }
+
+        #[test]
+        fn redaction_covers_the_word_and_keeps_the_page_size() {
+            let dir = tempfile::tempdir().unwrap();
+            let Some(src) = text_pdf(dir.path()) else { return };
+            autoreleasepool(|_| {
+                let doc = open_doc(&src).unwrap();
+                let page = unsafe { doc.pageAtIndex(0) }.unwrap();
+                let bounds = unsafe { page.boundsForBox(PDFDisplayBox::MediaBox) };
+                let sel = unsafe { doc.findString_withOptions(&NSString::from_str("Falcon"), NSStringCompareOptions::CaseInsensitiveSearch) };
+                let first = sel.iter().next().expect("the fixture has the word");
+                let r = unsafe { first.boundsForPage(&page) };
+
+                let dest = dir.path().join("out.pdf");
+                let (out, n) = redact(&src, &["Falcon".into()], &dest).unwrap();
+                assert!(n >= 1);
+                let red = open_doc(&out).unwrap();
+                let rp = unsafe { red.pageAtIndex(0) }.unwrap();
+                let rb = unsafe { rp.boundsForBox(PDFDisplayBox::MediaBox) };
+                // Same page size in points (it used to come out ~2× bigger).
+                assert!((rb.size.width - bounds.size.width).abs() < 1.0, "{:?} vs {:?}", rb.size, bounds.size);
+                assert!((rb.size.height - bounds.size.height).abs() < 1.0);
+                // The word is gone from the text layer.
+                assert!(!text_of(&out).unwrap_or_default().contains("Falcon"));
+
+                // And the pixels where the word was are black. Render at one
+                // pixel per point; image rows run top to bottom.
+                let png = render_page(&rp, rb.size.width, rb.size.height, None).unwrap();
+                let img = image::load_from_memory(&png).unwrap().to_rgba8();
+                let sx = img.width() as f64 / rb.size.width;
+                let sy = img.height() as f64 / rb.size.height;
+                let cx = ((r.origin.x - bounds.origin.x + r.size.width / 2.0) * sx) as u32;
+                let cy = ((bounds.size.height - (r.origin.y - bounds.origin.y + r.size.height / 2.0)) * sy) as u32;
+                let px = img.get_pixel(cx.min(img.width() - 1), cy.min(img.height() - 1));
+                assert!(px[0] < 60 && px[1] < 60 && px[2] < 60, "expected black over the word, got {px:?} at {cx},{cy}");
+            });
+        }
+    }
 }
 
 /// Non-macOS stub with the same surface so the commands compile everywhere.
@@ -530,7 +592,9 @@ fn auto_terms(text: &str) -> Vec<String> {
         // credit-card-ish 4×4 groups
         r"\b(?:\d{4}[- ]?){3}\d{4}\b",
         // US phone shapes
-        r"\b(?:\+1[-. ]?)?\(?\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b",
+        // (the country code and "(" sit before the word boundary, so they
+        // must be matched outside it or "+1 (" is left unredacted)
+        r"(?:\+\d{1,3}[-. ]?)?\(?\b\d{3}\)?[-. ]?\d{3}[-. ]\d{4}\b",
         // AWS-style access key
         r"\bAKIA[0-9A-Z]{16}\b",
     ];
@@ -862,4 +926,16 @@ pub async fn images_to_pdf(paths: Vec<String>) -> Result<String, String> {
         imp::images_to_pdf(&paths, &dest).map(|p| p.to_string_lossy().to_string())
     })
     .await
+}
+
+#[cfg(test)]
+mod auto_terms_tests {
+    use super::auto_terms;
+
+    #[test]
+    fn phone_numbers_include_the_country_code_and_bracket() {
+        let found = auto_terms("Call +1 (415) 555-0134 or 415-555-0199.");
+        assert!(found.contains(&"+1 (415) 555-0134".to_string()), "{found:?}");
+        assert!(found.contains(&"415-555-0199".to_string()), "{found:?}");
+    }
 }
