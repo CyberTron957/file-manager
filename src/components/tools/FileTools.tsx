@@ -196,8 +196,12 @@ const LIMIT = 500;
 
 export function LargeOldModal({ dir, onClose }: { dir: string; onClose: () => void }) {
   const { trashPaths, revealPath } = useAppStore();
-  const [minMb, setMinMb] = useState(100);
-  const [age, setAge] = useState(0);
+  // The last filters used come back next time (a per-viewer convenience).
+  const saved = (k: string, d: number) => { try { const v = Number(localStorage.getItem(k)); return Number.isFinite(v) && localStorage.getItem(k) !== null ? v : d; } catch { return d; } };
+  const [minMb, setMinMbState] = useState(() => saved('largeold_min', 100));
+  const [age, setAgeState] = useState(() => saved('largeold_age', 0));
+  const setMinMb = (v: number) => { setMinMbState(v); try { localStorage.setItem('largeold_min', String(v)); } catch { /* private mode */ } };
+  const setAge = (v: number) => { setAgeState(v); try { localStorage.setItem('largeold_age', String(v)); } catch { /* private mode */ } };
   const [found, setFound] = useState<FoundFile[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -270,7 +274,7 @@ export function LargeOldModal({ dir, onClose }: { dir: string; onClose: () => vo
       ) : found.length === 0 ? (
         <div className="ft-empty">
           Nothing bigger than {MIN_SIZES.find(([n]) => n === minMb)?.[1]}{age ? ` that's been left alone for ${AGES.find(([n]) => n === age)?.[1]}` : ''}.
-          <span>Try a smaller size{age ? ' or a shorter time' : ''}.</span>
+          <span>{minMb > MIN_SIZES[0][0] ? `Try a smaller size${age ? ' or a shorter time' : ''}.` : age ? 'Try a shorter time.' : 'This folder has no big files.'}</span>
         </div>
       ) : (
         <div className="ft-list lo-list">
@@ -360,7 +364,7 @@ export function OrganizeModal({ dir, initial, onClose }: { dir: string; initial?
 
   const n = moves?.length ?? 0;
   return (
-    <Modal title={`Tidy Up “${basename(dir)}”`} subtitle={dir} onClose={onClose} size="lg" className="ft-modal"
+    <Modal title={flatten ? `Flatten “${basename(dir)}”` : `Tidy Up “${basename(dir)}”`} subtitle={dir} onClose={onClose} size="lg" className="ft-modal"
       note={n === 0 ? 'Nothing will change.' : flatten
         ? <>Moves <b>{plural(n, 'file')}</b> out of {plural(groups.length, 'subfolder')} into “{basename(dir)}”. ⌘Z undoes it.</>
         : <>Moves <b>{plural(n, 'file')}</b> into {plural(groups.length, 'folder')} inside “{basename(dir)}”. ⌘Z undoes it.</>}

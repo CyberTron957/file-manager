@@ -4,7 +4,6 @@ import { useAppStore } from '../../store';
 import { formatSize, getFileType } from '../../utils';
 import type { ArchiveAnalysis, DocDiff, FileEntry, HashEntry, MetaGroup, RenamePreviewItem, RenameRule } from '../../types';
 import { FileIcon } from '../FileIcon';
-import { lineDiff } from './DataTools';
 import { Field, Modal, ModeTabs, PasswordInput, Stepper, basename, dirname, extOf, outName } from './Modal';
 
 /**
@@ -100,6 +99,26 @@ const FORMAT_PRESETS: [string, string][] = [['{name} {n}', 'Name + number'], ['P
 const TOKENS: [string, string][] = [['{name}', 'Name'], ['{n}', 'Number'], ['{date}', 'Date changed'], ['{ext}', 'Extension']];
 const today = () => new Date().toISOString().slice(0, 10);
 
+const isSep = (c: string | undefined) => c !== undefined && /[\s\-_.()[\]{},]/.test(c);
+/**
+ * The new name split into [unchanged start, changed middle, unchanged end],
+ * with the cuts moved to word boundaries so a rename reads as whole words
+ * ("L5-" changed in "L5-p1.pdf"), never as a letter-by-letter jumble.
+ */
+export function nameDiff(before: string, after: string): [string, string, string] {
+  let p = 0;
+  while (p < before.length && p < after.length && before[p] === after[p]) p++;
+  let q = 0;
+  while (q < before.length - p && q < after.length - p && before[before.length - 1 - q] === after[after.length - 1 - q]) q++;
+  let start = p;
+  let end = after.length - q;
+  const boundary = (i: number) => i <= 0 || i >= after.length || isSep(after[i - 1]) || isSep(after[i]);
+  while (start > 0 && !boundary(start)) start--;
+  while (end < after.length && !boundary(end)) end++;
+  if (end < start) end = start;
+  return [after.slice(0, start), after.slice(start, end), after.slice(end)];
+}
+
 export function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const applyBatchRename = useAppStore(s => s.applyBatchRename);
   const [mode, setMode] = useState<RenameMode>('replace');
@@ -161,7 +180,7 @@ export function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose:
 
   const sample = String(start).padStart(pad, '0');
   return (
-    <Modal title="Rename" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'item')} onClose={onClose} size="lg" className="ft-modal"
+    <Modal title={paths.length === 1 ? 'Rename' : `Rename ${paths.length} Items`} subtitle={paths.length === 1 ? basename(paths[0]) : undefined} onClose={onClose} size="lg" className="ft-modal"
       note={idle ? 'The preview updates as you type.' : <>
         <b>{plural(renameable.length, 'item')}</b> will be renamed{unchanged ? ` · ${unchanged} stay the same` : ''}
         {errors.length ? <> · <span className="hash-miss">{errors.length} can't be</span></> : ''}. ⌘Z undoes it.
@@ -246,13 +265,13 @@ export function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose:
           const a = basename(i.from);
           const b = basename(i.to);
           const changed = !i.error && a !== b;
-          const [pre, del, ins, post] = lineDiff(a, b);
+          const [pre, mid, post] = nameDiff(a, b);
           return (
             <div key={i.from} className={`br-item${i.error ? ' err' : changed ? ' changed' : ' same'}`}>
               <span className="br-from" title={i.from}><FileIcon type={kindOf(a)} size={14} />{a}</span>
               <span className="br-to-arrow" aria-hidden="true">→</span>
               <span className="br-to rp-diff" title={i.error ?? i.to}>
-                {i.error ? `⚠ ${i.error}` : changed ? <>{pre}<del>{del}</del><ins>{ins}</ins>{post}</> : <span className="br-unchanged">{b}</span>}
+                {i.error ? `⚠ ${i.error}` : changed ? <>{pre}{mid ? <ins>{mid}</ins> : <span className="br-cut" title="Text removed here" />}{post}</> : <span className="br-unchanged">{b}</span>}
               </span>
             </div>
           );
@@ -359,31 +378,46 @@ export function PdfRedactModal({ path, onClose }: { path: string; onClose: () =>
 
 // ── Document compare ────────────────────────────────────────
 
-type DiffChunk = { kind: 'lines'; lines: DocDiff['lines'] } | { kind: 'gap'; count: number };
+type DiffChunk = { kind: 'lines'; lines: DocDiff['lines'] } | { kind: 'gap'; count: number; start: number };
 const CONTEXT = 2;
 
-/** Changed lines with a little context; long unchanged runs fold into a gap. */
-function foldDiff(lines: DocDiff['lines'], all: boolean): DiffChunk[] {
+/**
+ * Changed lines with a little context; long unchanged runs fold into a gap
+ * (keyed by its first line) unless that gap was opened.
+ */
+export function foldDiff(lines: DocDiff['lines'], all: boolean, opened: ReadonlySet<number> = new Set()): DiffChunk[] {
   if (all) return [{ kind: 'lines', lines }];
   const keep = lines.map(() => false);
   lines.forEach((l, i) => {
     if (l.tag === 'same') return;
     for (let k = Math.max(0, i - CONTEXT); k <= Math.min(lines.length - 1, i + CONTEXT); k++) keep[k] = true;
   });
+  // Opened gaps show their lines too.
+  let runStart = -1;
+  for (let i = 0; i <= lines.length; i++) {
+    const folded = i < lines.length && !keep[i];
+    if (folded && runStart < 0) runStart = i;
+    if (!folded && runStart >= 0) {
+      if (opened.has(runStart)) for (let k = runStart; k < i; k++) keep[k] = true;
+      runStart = -1;
+    }
+  }
   const out: DiffChunk[] = [];
   let run: DocDiff['lines'] = [];
   let gap = 0;
+  let gapStart = 0;
   lines.forEach((l, i) => {
     if (keep[i]) {
-      if (gap) { out.push({ kind: 'gap', count: gap }); gap = 0; }
+      if (gap) { out.push({ kind: 'gap', count: gap, start: gapStart }); gap = 0; }
       run.push(l);
     } else {
       if (run.length) { out.push({ kind: 'lines', lines: run }); run = []; }
+      if (!gap) gapStart = i;
       gap++;
     }
   });
   if (run.length) out.push({ kind: 'lines', lines: run });
-  if (gap) out.push({ kind: 'gap', count: gap });
+  if (gap) out.push({ kind: 'gap', count: gap, start: gapStart });
   return out;
 }
 
@@ -391,6 +425,7 @@ export function CompareModal({ paths, onClose }: { paths: [string, string]; onCl
   const [diff, setDiff] = useState<DocDiff | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [all, setAll] = useState(false);
+  const [opened, setOpened] = useState<Set<number>>(new Set());
 
   useEffect(() => {
     let dead = false;
@@ -400,7 +435,7 @@ export function CompareModal({ paths, onClose }: { paths: [string, string]; onCl
     return () => { dead = true; };
   }, [paths]);
 
-  const chunks = useMemo(() => (diff ? foldDiff(diff.lines, all) : []), [diff, all]);
+  const chunks = useMemo(() => (diff ? foldDiff(diff.lines, all, opened) : []), [diff, all, opened]);
 
   return (
     <Modal title="Compare Documents" onClose={onClose} size="xl" className="ft-modal cd-modal"
@@ -430,7 +465,7 @@ export function CompareModal({ paths, onClose }: { paths: [string, string]; onCl
           </div>
           <div className="ft-list cd-list">
             {chunks.map((c, ci) => c.kind === 'gap' ? (
-              <button key={ci} className="cd-gap" onClick={() => setAll(true)}>⋯ {plural(c.count, 'unchanged line')}</button>
+              <button key={ci} className="cd-gap" onClick={() => setOpened(o => new Set(o).add(c.start))} title="Show these lines">⋯ {plural(c.count, 'unchanged line')}</button>
             ) : c.lines.map((l, i) => (
               <div key={`${ci}-${i}`} className={`diff-line ${l.tag}`}>
                 <span className="diff-sign">{l.tag === 'added' ? '+' : l.tag === 'removed' ? '−' : ' '}</span>

@@ -155,9 +155,9 @@ export function ImageToolsModal({ paths, onClose, initial }: { paths: string[]; 
   const TURN: Record<typeof turn, [string, string, Record<string, unknown>, string]> = {
     left: ['Rotate left', 'rotate(-90deg)', { op: 'rotate', degrees: -90 }, 'rotated'],
     right: ['Rotate right', 'rotate(90deg)', { op: 'rotate', degrees: 90 }, 'rotated'],
-    '180': ['Upside down', 'rotate(180deg)', { op: 'rotate', degrees: 180 }, 'rotated'],
-    flipH: ['Mirror', 'scaleX(-1)', { op: 'flip', vertical: false }, 'flipped'],
-    flipV: ['Flip upside down', 'scaleY(-1)', { op: 'flip', vertical: true }, 'flipped'],
+    '180': ['Rotate 180°', 'rotate(180deg)', { op: 'rotate', degrees: 180 }, 'rotated'],
+    flipH: ['Flip sideways', 'scaleX(-1)', { op: 'flip', vertical: false }, 'flipped'],
+    flipV: ['Flip vertically', 'scaleY(-1)', { op: 'flip', vertical: true }, 'flipped'],
   };
 
   // Footer label, note, action and validity per tool.

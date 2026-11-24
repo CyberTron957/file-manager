@@ -139,7 +139,7 @@ export function PasswordInput({ value, onChange, autoFocus, onEnter, label, plac
       <input className="modal-input" type={show ? 'text' : 'password'} value={value} autoFocus={autoFocus}
         aria-label={label} placeholder={placeholder} spellCheck={false} autoComplete="new-password"
         onChange={e => onChange(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && onEnter) onEnter(); }} />
-      <button type="button" className="pw-eye" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>
+      <button type="button" className="pw-eye" tabIndex={-1} aria-label={show ? 'Hide password' : 'Show password'} onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>
     </span>
   );
 }

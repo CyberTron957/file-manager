@@ -287,6 +287,8 @@ export function PdfStampModal({ path, onClose, initial }: { path: string; onClos
   const pw = pageSize?.w ?? 595, ph = pageSize?.h ?? 842;
   const margin = Math.min(42, Math.max(18, Math.min(pw, ph) * 0.045));
   const nOf = (p: number) => start + Math.max(0, chosen.indexOf(p));
+  // The last number printed, as the backend computes it for {total}.
+  const shownTotal = Math.max(0, start + chosen.length - 1);
   const stamped = chosen.includes(view);
 
   const insertToken = (tok: string) => {
@@ -315,7 +317,7 @@ export function PdfStampModal({ path, onClose, initial }: { path: string; onClos
                 <div className="chip-row" style={{ margin: 0 }}>
                   {NUMBER_FORMATS.map(f => (
                     <button key={f} className={`chip${fmt === f ? ' active' : ''}`} onClick={() => setFmt(f)}>
-                      {expandTokens(f, 3, total, file)}
+                      {expandTokens(f, Math.min(3, Math.max(start, shownTotal)), shownTotal, file)}
                     </button>
                   ))}
                 </div>
@@ -339,7 +341,7 @@ export function PdfStampModal({ path, onClose, initial }: { path: string; onClos
               <Field label="Text" stack><input className="modal-input" value={wmText} onChange={e => setWmText(e.target.value)} autoFocus /></Field>
               <div className="st-row">
                 <label className="tool-check">Size <input type="range" min={12} max={160} value={wmSize} onChange={e => setWmSize(Number(e.target.value))} /> {wmSize}pt</label>
-                <label className="tool-check">See-through <input type="range" min={5} max={100} value={wmOpacity} onChange={e => setWmOpacity(Number(e.target.value))} /> {wmOpacity}%</label>
+                <label className="tool-check">Opacity <input type="range" min={5} max={100} value={wmOpacity} onChange={e => setWmOpacity(Number(e.target.value))} /> {wmOpacity}%</label>
               </div>
               <div className="st-row">
                 <ModeTabs modes={[['45', 'Diagonal'], ['0', 'Across'], ['90', 'Up']] as const} value={String(wmAngle) as '45' | '0' | '90'} onChange={v => setWmAngle(Number(v))} />
@@ -397,13 +399,13 @@ export function PdfStampModal({ path, onClose, initial }: { path: string; onClos
                 else if (t.align === 'right') st.right = margin * scale;
                 else { st.left = '50%'; st.transform = 'translateX(-50%)'; }
                 if (t.vertical === 'top') st.top = margin * scale; else st.bottom = margin * scale;
-                return <span key={k} className="st-text" style={st}>{expandTokens(t.text, nOf(view), total, file)}</span>;
+                return <span key={k} className="st-text" style={st}>{expandTokens(t.text, nOf(view), shownTotal, file)}</span>;
               })}
               {stamped && watermark && watermark.text.trim() && (
                 <span className="st-wm" style={{
                   fontSize: watermark.size * scale, color: watermark.color, opacity: watermark.opacity,
                   transform: `translate(-50%, -50%) rotate(${-watermark.angle}deg)`,
-                }}>{expandTokens(watermark.text, nOf(view), total, file)}</span>
+                }}>{expandTokens(watermark.text, nOf(view), shownTotal, file)}</span>
               )}
               {mode === 'numbers' && POSITIONS.map(p => {
                 const [v, a] = p.split('-');
@@ -670,7 +672,8 @@ export function PdfImagesModal({ path, onClose }: { path: string; onClose: () =>
   if (count === null || sel === null) return <Loading title="Export Pages as Images" path={path} onClose={onClose} err={err} />;
   const n = sel.size;
   const all = n === count;
-  const px = (pt: number) => Math.round((pt * dpi) / 72);
+  // Each card shows the size at its own resolution, not the chosen one.
+  const px = (pt: number, at: number) => Math.round((pt * at) / 72);
   const go = () => void run('pdf_to_images', { path, format, dpi, quality: quality / 100, pages: all ? null : formatPages(sel) },
     'Exported pages', o => `Exported ${o.length} image${o.length !== 1 ? 's' : ''}`);
   const stem = basename(path).replace(/\.[^.]+$/, '');
@@ -689,7 +692,7 @@ export function PdfImagesModal({ path, onClose }: { path: string; onClose: () =>
         {DPIS.map(([d, name, why]) => (
           <button key={d} role="radio" aria-checked={dpi === d} className={`opt-card${dpi === d ? ' on' : ''}`} onClick={() => setDpi(d)}>
             <b>{name} · {d} dpi</b>
-            <span>{size ? `${px(size.w)} × ${px(size.h)} px` : why}</span>
+            <span>{size ? `${px(size.w, d)} × ${px(size.h, d)} px` : why}</span>
             {size && <span>{why}</span>}
           </button>
         ))}

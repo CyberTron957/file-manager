@@ -225,7 +225,7 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
       {one && VALIDATE_EXTS.has(one.ext) && (
         <>
           {!DATA_EXTS.has(one.ext) && <Label>Data</Label>}
-          <Item icon={I.check} onClick={act(() => openToolModal({ kind: 'validate', path: one.path }))}>Validate…</Item>
+          <Item icon={I.check} onClick={act(() => openToolModal({ kind: 'validate', path: one.path }))}>Check Syntax…</Item>
           {STRUCTURED_EXTS.has(one.ext) && (
             <>
               <Item icon={I.code} onClick={act(() => void toolRun('data_format', { path: one.path, mode: 'pretty' }, 'Formatted'))}>Format (Pretty Print)</Item>
@@ -277,7 +277,7 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
         Copy Path{selPaths.length > 1 ? 's' : ''}<span className="ctx-shortcut">⌥⌘C</span>
       </Item>
       {selEntries.length > 1 && (
-        <Item icon={I.rename} onClick={act(() => openToolModal({ kind: 'rename', paths: selPaths }))}>Batch Rename {selEntries.length} Items…</Item>
+        <Item icon={I.rename} onClick={act(() => openToolModal({ kind: 'rename', paths: selPaths }))}>Rename {selEntries.length} Items…</Item>
       )}
       {singleSelected && !targetIsDir && (
         <Item icon={I.hash} onClick={act(() => openToolModal({ kind: 'checksums', path: targetPath }))}>Checksums…</Item>

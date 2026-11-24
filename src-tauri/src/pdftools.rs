@@ -343,6 +343,10 @@ mod imp {
             };
             let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
             let start = spec.start.unwrap_or(1);
+            // {total} is the last number printed: skipping a cover page
+            // gives "1 / 13 … 13 / 13", not "1 / 14 … 13 / 14".
+            let stamped = only.as_ref().map_or(total, |l| l.len());
+            let total = (start + stamped as i64 - 1).max(0) as usize;
             rerender(&doc, dest, |ctx, i, w, h| {
                 let Some(pos) = (match &only { Some(list) => list.iter().position(|&p| p == i), None => Some(i) }) else {
                     return Ok(());

@@ -145,7 +145,8 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
       await journalCreated(outs, `${verb} "${String(args.path).split('/').pop()}"`);
       return true;
     } catch (e) {
-      get().addToast(`${verb} failed: ${String(e)}`, 'error');
+      // `verb` is past tense ("Trimmed"), so it can't introduce a failure.
+      get().addToast(`Couldn't finish with "${String(args.path).split('/').pop()}": ${String(e)}`, 'error');
       return false;
     }
   };
@@ -204,7 +205,10 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
         await journalCreated(outs, opts?.done ? opts.done(outs) : `${verb}${name}`, 'success', !!opts?.dirs);
         return outs;
       } catch (e) {
-        get().addToast(`${verb} failed: ${String(e)}`, 'error');
+        // `verb` is past tense ("Removed password from"), so it can't
+        // introduce a failure: name the file instead.
+        const file = typeof args.path === 'string' ? `“${args.path.split('/').pop()}”` : 'that';
+        get().addToast(`Couldn't finish with ${file}: ${String(e)}`, 'error');
         return null;
       }
     },
@@ -590,11 +594,9 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
       set({ dupesOpen: true, dupesScanning: true, dupeGroups: [], dupeChecked: new Set() });
       try {
         const groups: DuplicateGroup[] = await invoke('find_duplicates', { path });
-        // Default-check every copy after the first in each group — the
-        // "keep one" workflow is what everyone wants.
-        const checked = new Set<string>();
-        for (const g of groups) for (const p of g.paths.slice(1)) checked.add(p);
-        set({ dupeGroups: groups, dupesScanning: false, dupeChecked: checked });
+        // Nothing is ticked for the Trash until the user says so ("Keep one
+        // of each" ticks every extra copy in one click).
+        set({ dupeGroups: groups, dupesScanning: false, dupeChecked: new Set() });
         if (!groups.length) get().addToast('No duplicates found', 'info');
       } catch (e) {
         set({ dupesScanning: false });
