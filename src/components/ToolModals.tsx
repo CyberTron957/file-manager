@@ -2,31 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { formatSize } from '../utils';
+import { Modal } from './tools/Modal';
+import { ImageEditor } from './tools/ImageEditor';
+import { ImageToolsModal, QrNewModal, QrReadModal, StitchModal } from './tools/ImageTools';
 import type { ArchiveAnalysis, DocDiff, HashEntry, MediaInfo, MetaGroup, RenamePreviewItem, RenameRule } from '../types';
 
 const basename = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
 const dirname = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
-
-function Modal({ title, children, onClose, wide }: {
-  title: string;
-  children: React.ReactNode;
-  onClose: () => void;
-  wide?: boolean;
-}) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className={`modal tool-modal${wide ? ' tool-modal-wide' : ''}`} onClick={e => e.stopPropagation()}>
-        <div className="modal-title">{title}</div>
-        {children}
-      </div>
-    </div>
-  );
-}
 
 // ── Batch rename ────────────────────────────────────────────
 
@@ -175,84 +157,6 @@ function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose: () => 
 
 // Output formats only. macOS ImageIO (and so `sips`) can read WebP but has
 // no WebP encoder, so offering it as a target could only ever fail.
-const IMG_FORMATS = ['jpeg', 'png', 'heic', 'tiff', 'bmp', 'gif'];
-
-function ImageToolsModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
-  const { imageConvert, imageCompress, imageStrip } = useAppStore();
-  const [mode, setMode] = useState<'convert' | 'compress' | 'strip'>('convert');
-  const [format, setFormat] = useState('jpeg');
-  const [quality, setQuality] = useState(80);
-  const [maxDim, setMaxDim] = useState('');
-  const [targetKb, setTargetKb] = useState(500);
-  const [busy, setBusy] = useState(false);
-
-  const run = async () => {
-    setBusy(true);
-    try {
-      if (mode === 'convert') {
-        await imageConvert(paths, format, quality, maxDim ? Number(maxDim) : undefined);
-      } else if (mode === 'compress') {
-        await imageCompress(paths, targetKb);
-      } else {
-        await imageStrip(paths);
-      }
-      onClose();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal title={`Image tools — ${paths.length} item${paths.length !== 1 ? 's' : ''}`} onClose={onClose}>
-      <div className="tool-modes">
-        {(['convert', 'compress', 'strip'] as const).map(m => (
-          <button key={m} className={`btn btn-ghost tool-mode${mode === m ? ' active' : ''}`}
-            onClick={() => setMode(m)}>
-            {m === 'convert' ? 'Convert' : m === 'compress' ? 'Fit under size' : 'Strip metadata'}
-          </button>
-        ))}
-      </div>
-
-      {mode === 'convert' && (
-        <div className="tool-fields">
-          <select className="profile-terminal" value={format} onChange={e => setFormat(e.target.value)}>
-            {IMG_FORMATS.map(f => <option key={f} value={f}>{f.toUpperCase()}</option>)}
-          </select>
-          <label className="tool-check" title="JPEG/HEIC only">
-            quality <input type="range" min={10} max={100} value={quality}
-              onChange={e => setQuality(Number(e.target.value))} /> {quality}
-          </label>
-          <input className="modal-input tool-num" type="number" min={0} placeholder="max px"
-            title="Fit within this many pixels (optional)" value={maxDim}
-            onChange={e => setMaxDim(e.target.value)} />
-        </div>
-      )}
-
-      {mode === 'compress' && (
-        <div className="tool-fields">
-          <span className="tool-hint">Fit each image under</span>
-          <input className="modal-input tool-num" type="number" min={16} value={targetKb}
-            onChange={e => setTargetKb(Math.max(16, Number(e.target.value) || 16))} />
-          <span className="tool-hint">KB (output is JPEG)</span>
-        </div>
-      )}
-
-      {mode === 'strip' && (
-        <div className="modal-text">
-          Writes a copy with EXIF, GPS and IPTC metadata removed. Originals are untouched.
-        </div>
-      )}
-
-      <div className="modal-actions">
-        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy} onClick={() => void run()}>
-          {busy ? 'Working…' : 'Apply'}
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
 // ── PDF dialogs ─────────────────────────────────────────────
 
 function PdfExtractModal({ path, onClose }: { path: string; onClose: () => void }) {
@@ -1474,5 +1378,9 @@ export function ToolModals() {
     case 'workflow': return <WorkflowModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'find': return <FindModal dir={toolModal.dir} onClose={closeToolModal} />;
     case 'transcribe': return <TranscribeModal path={toolModal.path} onClose={closeToolModal} />;
+    case 'imageEdit': return <ImageEditor path={toolModal.path} onClose={closeToolModal} />;
+    case 'stitch': return <StitchModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'qrNew': return <QrNewModal dir={toolModal.dir} onClose={closeToolModal} />;
+    case 'qrRead': return <QrReadModal path={toolModal.path} codes={toolModal.codes} onClose={closeToolModal} />;
   }
 }

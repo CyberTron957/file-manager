@@ -6,6 +6,7 @@ import { isArchiveName, archiveSplit } from '../utils';
 import { annotateMenu, useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import type { GroupBy, SortCol } from '../types';
 import { AppIcon, appLabels, useAppsFor } from './OpenWith';
+import { ToolsMenuItems } from './ToolsMenu';
 
 // Glyphs shared by several rows (Material-style 24×24 paths, like the rest).
 const TERMINAL_ICON = 'M20 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V6a2 2 0 00-2-2zm0 14H4V8h16v10zm-2-1h-6v-2h6v2zM7.5 17l-1.41-1.41L8.67 13l-2.59-2.59L7.5 9l4 4-4 4z';
@@ -102,9 +103,8 @@ export function ContextMenu() {
     viewMode, resetColumnWidths,
     extractArchive, newTab, groupBy, setGroupBy,
     agentProfiles, launchAgent, profileInstalled,
-    openToolModal, pdfMerge, pdfRotate, pdfToImages, imagesToPdf, openDupes,
-    ocrExtract, ocrSearchable, removeBackground, ensureMediaTools,
-    sanitizeFile, shareFiles, ensureAiAgents,
+    openToolModal, openDupes,
+    shareFiles, ensureAiAgents,
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -174,9 +174,6 @@ export function ContextMenu() {
 
   // Tool actions operate on the effective selection — the right-clicked item
   // if it isn't part of the current selection.
-  const IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff', 'tif', 'heic', 'heif', 'webp', 'avif']);
-  const DOC_EXTS = new Set(['txt', 'md', 'markdown', 'html', 'htm', 'rtf', 'rtfd', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'odt', 'ods', 'odp', 'csv']);
-  const MEDIA_EXTS = new Set(['mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v', 'mp3', 'm4a', 'wav', 'flac', 'ogg', 'aac', 'wma', 'aiff', 'mts', 'm2ts', '3gp', 'mpg', 'mpeg', 'wmv', 'flv']);
   const selPaths = targetPath
     ? (selected.has(targetPath) ? [...selected] : [targetPath])
     : [...selected];
@@ -184,10 +181,6 @@ export function ContextMenu() {
     .map(p => entries.find(e => e.path === p))
     .filter((e): e is NonNullable<typeof e> => Boolean(e));
   const files = selEntries.filter(e => !e.is_dir);
-  const allImages = files.length > 0 && files.every(e => IMG_EXTS.has(e.ext));
-  const pdfs = files.filter(e => e.ext === 'pdf');
-  const allPdfs = files.length > 0 && pdfs.length === files.length;
-  const convertible = files.filter(e => DOC_EXTS.has(e.ext) || IMG_EXTS.has(e.ext));
 
   // Clamp to viewport — cap height at the viewport minus margins and let
   // the CSS scroll the overflow (menus on small files can run 600px+).
@@ -384,171 +377,15 @@ export function ContextMenu() {
             <>
               <div className="ctx-separator" />
               <Submenu label="Tools" icon={<Icon d={TOOLS_ICON} />}>
-
-              {allPdfs && pdfs.length > 1 && (
-                <div className="ctx-item" onClick={action(() => void pdfMerge(pdfs.map(e => e.path)))}>
-                  <span className="ctx-item-icon">
-                    <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zM8 12h8v2H8v-2zm0 4h8v2H8v-2zm5-9v5.5L18.5 8H13z" />
-                  </span>
-                  Merge {pdfs.length} PDFs
-                </div>
-              )}
-
-              {allPdfs && pdfs.length === 1 && (
-                <>
-                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'pdfExtract', path: pdfs[0].path }))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm-1 14v-2h-4v-4h2v4h4V9h2v7h-2zM6 20V4h7v5h5v11H6z" />
-                    </span>
-                    Extract Pages…
-                  </div>
-                  <div className="ctx-item" onClick={action(() => void pdfRotate(pdfs[0].path, 90))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M7.11 8.53L5.7 7.11C4.8 8.27 4.24 9.61 4.07 11h2.02c.14-.87.49-1.72 1.02-2.47zM6.09 13H4.07c.17 1.39.72 2.73 1.62 3.89l1.41-1.42c-.52-.75-.87-1.59-1.01-2.47zm1.01 5.32c1.16.9 2.51 1.45 3.9 1.61v-2.02c-.87-.15-1.71-.49-2.46-1.03l-1.44 1.44zM13 4.07V1L8.45 5.55 13 10V6.09c2.84.48 5 2.94 5 5.91s-2.16 5.43-5 5.91v2.02c3.95-.49 7-3.85 7-7.93s-3.05-7.44-7-7.93z" />
-                    </span>
-                    Rotate 90°
-                  </div>
-                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'pdfCompress', path: pdfs[0].path }))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 6h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z" />
-                    </span>
-                    Compress PDF…
-                  </div>
-                  <div className="ctx-item" onClick={action(() => void pdfToImages(pdfs[0].path, 'png'))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z" />
-                    </span>
-                    Pages → PNG Images
-                  </div>
-                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'pdfOrganize', path: pdfs[0].path }))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M4 11h5V5H4v6zm0 7h5v-6H4v6zm6 0h5v-6h-5v6zm6 0h5v-6h-5v6zm-6-7h5V5h-5v6zm6-6v6h5V5h-5z" />
-                    </span>
-                    Organize Pages…
-                  </div>
-                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'pdfRedact', path: pdfs[0].path }))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zM7 11h10v3H7v-3zm0 5h6v2H7v-2zm6-7V3.5L18.5 9H13z" />
-                    </span>
-                    Redact…
-                  </div>
-                  <div className="ctx-item" onClick={action(() => void ocrSearchable(pdfs[0].path))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 10-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1114 9.5 4.5 4.5 0 019.5 14z" />
-                    </span>
-                    Make Searchable (OCR)
-                  </div>
-                </>
-              )}
-
-              {files.length === 1 && (IMG_EXTS.has(files[0].ext) || files[0].ext === 'pdf') && (
-                <div className="ctx-item" onClick={action(() => void ocrExtract(files[0].path))}>
-                  <span className="ctx-item-icon">
-                    <Icon d="M4 5h16v2H4V5zm0 4h16v2H4V9zm0 4h10v2H4v-2zm0 4h10v2H4v-2z" />
-                  </span>
-                  Extract Text (OCR)
-                </div>
-              )}
-
-              {files.length === 1 && IMG_EXTS.has(files[0].ext) && (
-                <div className="ctx-item" onClick={action(() => void removeBackground(files[0].path))}>
-                  <span className="ctx-item-icon">
-                    <Icon d="M7.5 5.6L10 7 8.6 4.5 10 2 7.5 3.4 5 2l1.4 2.5L5 7zm12 9.8L17 14l1.4 2.5L17 19l2.5-1.4L22 19l-1.4-2.5L22 14zM22 2l-2.5 1.4L17 2l1.4 2.5L17 7l2.5-1.4L22 7l-1.4-2.5zm-7.63 5.29a1 1 0 00-1.41 0L1.29 18.96a1 1 0 000 1.41l2.34 2.34c.39.39 1.02.39 1.41 0L16.7 11.05a1 1 0 000-1.41l-2.33-2.35zm-1.03 5.49l-2.12-2.12 2.44-2.44 2.12 2.12-2.44 2.44z" />
-                  </span>
-                  Remove Background
-                </div>
-              )}
-
-              {files.length === 1 && MEDIA_EXTS.has(files[0].ext) && (
-                <>
-                  <div className="ctx-item" onClick={action(() => {
-                    void ensureMediaTools();
-                    openToolModal({ kind: 'media', path: files[0].path });
-                  })}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M8 5v14l11-7L8 5zM19 5h2v14h-2V5z" />
-                    </span>
-                    Media Tools…
-                  </div>
-                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'transcribe', path: files[0].path }))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M12 14a3 3 0 003-3V5a3 3 0 00-6 0v6a3 3 0 003 3zm5-3a5 5 0 01-10 0H5a7 7 0 006 6.92V21h2v-3.08A7 7 0 0019 11h-2z" />
-                    </span>
-                    Transcribe Speech…
-                  </div>
-                </>
-              )}
-
-              {convertible.length > 0 && convertible.length === files.length && !allPdfs && (
-                <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'toPdf', paths: convertible.map(e => e.path) }))}>
-                  <span className="ctx-item-icon">
-                    <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zM8 12h8v2H8v-2zm0 4h8v2H8v-2zm5-9v5.5L18.5 8H13z" />
-                  </span>
-                  Convert to PDF
-                </div>
-              )}
-
-              {files.length === 2 && selEntries.length === 2 && (
-                <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'compare', paths: [files[0].path, files[1].path] }))}>
-                  <span className="ctx-item-icon">
-                    <Icon d="M10 3H5a2 2 0 00-2 2v14a2 2 0 002 2h5v-2H5V5h5V3zm9 0h-5v2h5v14h-5v2h5a2 2 0 002-2V5a2 2 0 00-2-2z" />
-                  </span>
-                  Compare Documents…
-                </div>
-              )}
-
-              {allImages && (
-                <>
-                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'image', paths: files.map(e => e.path) }))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z" />
-                    </span>
-                    Image Tools…
-                  </div>
-                  <div className="ctx-item" onClick={action(() => void imagesToPdf(files.map(e => e.path)))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zM6 20V4h7v5h5v11H6z" />
-                    </span>
-                    Combine into PDF
-                  </div>
-                </>
-              )}
-
-              {selEntries.length > 1 && (
-                <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'rename', paths: selPaths }))}>
-                  <span className="ctx-item-icon">
-                    <Icon d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z" />
-                  </span>
-                  Batch Rename {selEntries.length} Items…
-                </div>
-              )}
-
-              {singleSelected && !targetIsDir && (
-                <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'checksums', path: targetPath }))}>
-                  <span className="ctx-item-icon">
-                    <Icon d="M20 10V8h-4V4h-2v4h-4V4H8v4H4v2h4v4H4v2h4v4h2v-4h4v4h2v-4h4v-2h-4v-4h4zm-6 4h-4v-4h4v4z" />
-                  </span>
-                  Checksums…
-                </div>
-              )}
-
-              {files.length === 1 && (
-                <>
-                  <div className="ctx-separator" />
-                  <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'meta', path: files[0].path }))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M4 4h16v4H4V4zm0 6h16v2H4v-2zm0 4h16v2H4v-2zm0 4h10v2H4v-2z" />
-                    </span>
-                    Inspect Metadata…
-                  </div>
-                  <div className="ctx-item" onClick={action(() => void sanitizeFile(files[0].path))}>
-                    <span className="ctx-item-icon">
-                      <Icon d="M12 2l8 4v6c0 5-3.5 9.4-8 10-4.5-.6-8-5-8-10V6l8-4zm-1 13.6l5-5-1.4-1.4-3.6 3.6-1.6-1.6-1.4 1.4 3 3z" />
-                    </span>
-                    Sanitized Copy
-                  </div>
-                </>
-              )}
+                <ToolsMenuItems
+                  files={files}
+                  selEntries={selEntries}
+                  selPaths={selPaths}
+                  targetPath={targetPath}
+                  singleSelected={singleSelected}
+                  targetIsDir={targetIsDir}
+                  close={close}
+                />
               </Submenu>
             </>
           )}

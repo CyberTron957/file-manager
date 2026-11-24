@@ -112,6 +112,25 @@ export interface ToolsSlice {
 
   /** Permanently erase files (no undo — that's the point). Returns per-file errors. */
   secureDelete: (paths: string[], passes: number) => Promise<boolean>;
+
+  /**
+   * Journal tool outputs as a Create (so Cmd+Z trashes them), refresh, select
+   * the first one and toast. `dirs` marks outputs that are folders.
+   */
+  recordOutputs: (paths: string[], toast: string, opts?: { dirs?: boolean }) => Promise<void>;
+  /**
+   * Invoke a backend tool that writes new file(s) and returns their path(s);
+   * journals + toasts on success, toasts the error otherwise. `done` builds
+   * the success toast. Returns the outputs, or null on failure.
+   */
+  toolRun: (
+    cmd: string, args: Record<string, unknown>, verb: string,
+    opts?: { dirs?: boolean; done?: (out: string[]) => string },
+  ) => Promise<string[] | null>;
+  /** Run one backend tool per path (one combined toast, errors collected). */
+  toolRunEach: (
+    paths: string[], cmd: string, args: (p: string) => Record<string, unknown>, verb: string,
+  ) => Promise<string[]>;
 }
 
 export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
@@ -133,11 +152,11 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
 
   /** Journal the output files as a Create so Cmd+Z trashes them. */
   const journalCreated = async (
-    paths: string[], toast: string, type: 'success' | 'info' = 'success',
+    paths: string[], toast: string, type: 'success' | 'info' = 'success', dirs = false,
   ) => {
     if (paths.length) {
       fire('journal_record', {
-        op: { kind: 'create', items: paths.map(p => [p, false]) },
+        op: { kind: 'create', items: paths.map(p => [p, dirs]) },
       });
       void get().refreshJournal();
     }
@@ -173,6 +192,26 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
   };
 
   return {
+    recordOutputs: async (paths, toast, opts) => {
+      await journalCreated(paths, toast, 'success', !!opts?.dirs);
+    },
+
+    toolRun: async (cmd, args, verb, opts) => {
+      try {
+        const res: string | string[] = await invoke(cmd, args);
+        const outs = Array.isArray(res) ? res : [res];
+        const name = typeof args.path === 'string' ? ` "${args.path.split('/').pop()}"` : '';
+        await journalCreated(outs, opts?.done ? opts.done(outs) : `${verb}${name}`, 'success', !!opts?.dirs);
+        return outs;
+      } catch (e) {
+        get().addToast(`${verb} failed: ${String(e)}`, 'error');
+        return null;
+      }
+    },
+
+    toolRunEach: (paths, cmd, args, verb) =>
+      perFile(paths, p => invoke<string>(cmd, args(p)), verb),
+
     folderSizes: {},
     folderSizesFor: null,
     toolModal: null,

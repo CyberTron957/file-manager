@@ -1,0 +1,126 @@
+/* ── Tools added for "do it here, not on a website" ───────────────────
+   Shared by the dialogs under src/components/tools/. Uses the app's tokens
+   only, so light/dark follow the rest of the UI. */
+
+.tool-modes.tool-modes-grid { display: grid; gap: 4px; }
+.tool-modes-grid .tool-mode { padding: 5px 6px; font-size: 12px; white-space: nowrap; }
+
+.tool-field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+.tool-field-label { white-space: nowrap; }
+.tool-field .modal-input:not(.tool-num) { flex: 1; min-width: 0; }
+.tool-field textarea.modal-input { resize: vertical; font-family: var(--font-ui); }
+.tool-field input[type="color"],
+.swatches input[type="color"] {
+  width: 26px; height: 22px; padding: 0; border: 1px solid var(--border-strong);
+  border-radius: 5px; background: none; cursor: pointer;
+}
+
+.btn.btn-sm { padding: 3px 9px; font-size: 12px; }
+
+button.chip { padding: 2px 10px; cursor: pointer; color: var(--text-primary); font-family: var(--font-ui); }
+button.chip:hover { background: var(--bg-active); }
+button.chip.active { background: var(--accent); border-color: transparent; color: var(--text-on-accent); }
+.color-chip { gap: 6px; padding-left: 4px; font-variant-numeric: tabular-nums; }
+.color-chip .swatch { width: 14px; height: 14px; }
+
+.swatches { display: flex; align-items: center; gap: 4px; }
+.swatch {
+  width: 18px; height: 18px; border-radius: 50%; padding: 0; cursor: pointer;
+  border: 1px solid var(--border-strong); display: inline-block; flex-shrink: 0;
+}
+.swatch.active { box-shadow: 0 0 0 2px var(--bg-overlay), 0 0 0 4px var(--accent); }
+
+.tool-grid-buttons { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+
+.modal.image-tools-modal { width: 520px; max-width: calc(100vw - 32px); }
+
+/* Watermark */
+.wm-layout { display: flex; gap: 12px; align-items: flex-start; }
+.wm-controls { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
+.wm-preview {
+  max-width: 220px; max-height: 200px; border-radius: 6px; border: 1px solid var(--border);
+  background: repeating-conic-gradient(rgba(128,128,128,0.16) 0 25%, transparent 0 50%) 0 0 / 12px 12px, var(--bg-base);
+}
+@media (max-width: 640px) { .wm-layout { flex-direction: column; } .wm-preview { max-width: 100%; } }
+
+/* Stitch */
+.stitch-layout { display: flex; gap: 12px; min-height: 0; }
+.stitch-order {
+  list-style: none; margin: 0; padding: 4px; width: 200px; flex-shrink: 0;
+  max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-base); font-size: 12px;
+}
+.stitch-order li { display: flex; align-items: center; gap: 4px; padding: 2px 4px; }
+.stitch-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.stitch-preview-wrap {
+  flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center;
+  min-height: 160px; border-radius: 6px;
+  background: repeating-conic-gradient(rgba(128,128,128,0.16) 0 25%, transparent 0 50%) 0 0 / 12px 12px, var(--bg-base);
+}
+.stitch-preview { max-width: 100%; max-height: 260px; box-shadow: var(--shadow-lg); }
+@media (max-width: 640px) { .stitch-layout { flex-direction: column; } .stitch-order { width: auto; } }
+
+/* QR */
+.qr-text { min-height: 60px; }
+.qr-preview { display: flex; align-items: center; justify-content: center; min-height: 170px; }
+.qr-preview img { width: 160px; height: 160px; image-rendering: pixelated; border-radius: 6px; }
+.qr-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; }
+.qr-results li { display: flex; align-items: flex-start; gap: 8px; }
+.qr-payload {
+  flex: 1; min-width: 0; word-break: break-all; font-size: 12px; padding: 6px 8px;
+  background: var(--bg-raised); border-radius: 6px; color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; user-select: text;
+}
+.qr-actions { display: flex; gap: 4px; flex-shrink: 0; }
+
+/* ── Image editor ─────────────────────────────────────────── */
+.modal-backdrop.img-editor-backdrop { z-index: 850; }
+.modal.img-editor {
+  width: min(1180px, calc(100vw - 24px));
+  height: calc(100vh - 24px);
+  padding: 0; gap: 0; overflow: hidden;
+}
+.img-editor-bar, .img-editor-opts, .img-editor-foot {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 12px; border-bottom: 1px solid var(--border);
+}
+.img-editor-opts { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
+.img-editor-foot { border-bottom: none; border-top: 1px solid var(--border); }
+.img-editor-group {
+  display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--bg-raised);
+}
+.img-editor-spacer { flex: 1; }
+.img-editor-name {
+  font-size: 12px; color: var(--text-muted); max-width: 260px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.img-editor-dim { font-variant-numeric: tabular-nums; }
+.img-tool {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 28px; border: none; border-radius: 6px; cursor: pointer;
+  background: transparent; color: var(--text-primary);
+}
+.img-tool:hover:not(:disabled) { background: var(--bg-active); }
+.img-tool.active { background: var(--accent); color: var(--text-on-accent); }
+.img-tool:disabled { opacity: 0.35; cursor: default; }
+.img-tool:focus-visible, button.chip:focus-visible, .swatch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.img-tool.lock { width: 26px; background: transparent; color: var(--text-muted); }
+.img-tool.lock.active { background: transparent; color: var(--accent); }
+.img-editor-stage {
+  position: relative; flex: 1; min-height: 0;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+  /* Opaque: the glass dialog would otherwise show the file list behind the photo. */
+  background:
+    repeating-conic-gradient(rgba(128,128,128,0.16) 0 25%, transparent 0 50%) 0 0 / 16px 16px,
+    var(--bg-base);
+}
+.img-editor-canvas { display: block; touch-action: none; box-shadow: 0 2px 16px rgba(0,0,0,0.25); }
+.img-editor-text {
+  position: absolute; min-width: 140px; min-height: 1.4em; padding: 2px 4px;
+  background: rgba(0,0,0,0.25); border: 1px dashed rgba(255,255,255,0.8); border-radius: 3px;
+  font-weight: 600; font-family: -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif;
+  line-height: 1.2; resize: both; outline: none; z-index: 2;
+}
+.img-editor-text::placeholder { color: rgba(255,255,255,0.7); font-weight: 400; }
+.img-editor-size { display: flex; align-items: center; gap: 6px; }
+.img-editor-foot .tool-num { width: 76px; }

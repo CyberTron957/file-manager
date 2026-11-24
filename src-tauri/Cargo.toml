@@ -54,6 +54,12 @@ urlencoding = "2"
 dirs = "6"
 objc2-web-kit = { version = "0.3.2", features = ["WKWebView", "WKSnapshotConfiguration", "block2"] }
 tiny_http = "0.12"
+# Image encoders macOS doesn't ship: ImageIO reads WebP/AVIF but can't write them.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+webp = { version = "0.3", default-features = false }
+ravif = { version = "0.13", default-features = false, features = ["threading"] }
+rgb = "0.8"
+qrcode = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
@@ -63,3 +69,28 @@ objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", features = ["NSFileManager", "NSError", "NSURL", "NSString", "NSArray"] }
 objc2-quick-look-thumbnailing = { version = "0.3.2", default-features = false, features = ["std", "QLThumbnailGenerator", "QLThumbnailGenerationRequest", "QLThumbnailRepresentation", "QLThumbnailErrors", "bitflags", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
 
+
+# The AVIF/WebP encoders and PNG/JPEG codecs are unusably slow unoptimized;
+# optimize just these in dev so a debug build can still convert a photo.
+[profile.dev.package.rav1e]
+opt-level = 3
+[profile.dev.package.ravif]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.libwebp-sys]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.adler2]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3

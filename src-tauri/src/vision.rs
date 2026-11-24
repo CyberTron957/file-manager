@@ -39,8 +39,8 @@ mod imp {
     use objc2_image_io::{CGImageDestination, CGImageSource};
     use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
     use objc2_vision::{
-        VNGenerateForegroundInstanceMaskRequest, VNImageRequestHandler, VNRecognizeTextRequest,
-        VNRequest, VNRequestTextRecognitionLevel,
+        VNDetectBarcodesRequest, VNGenerateForegroundInstanceMaskRequest, VNImageRequestHandler,
+        VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel,
     };
     use std::path::{Path, PathBuf};
 
@@ -92,6 +92,33 @@ mod imp {
     /// Recognized lines joined into plain text.
     pub fn ocr_lines_joined(lines: &[Line]) -> String {
         lines.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Decode every QR code / barcode in an image → payload strings.
+    pub fn read_barcodes(path: &Path) -> Result<Vec<String>, String> {
+        autoreleasepool(|_| unsafe {
+            let img = source_cgimage(path)?;
+            let handler = VNImageRequestHandler::initWithCGImage_options(
+                VNImageRequestHandler::alloc(),
+                &img,
+                &NSDictionary::new(),
+            );
+            let req = VNDetectBarcodesRequest::new();
+            let base: &VNRequest = &req;
+            handler
+                .performRequests_error(&NSArray::from_slice(&[base]))
+                .map_err(|e| format!("barcode scan failed: {}", e.localizedDescription()))?;
+            let mut out: Vec<String> = Vec::new();
+            for o in req.results().unwrap_or_default().iter() {
+                if let Some(s) = o.payloadStringValue() {
+                    let s = s.to_string();
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+            Ok(out)
+        })
     }
 
     /// OCR an image file → plain text.
@@ -281,6 +308,9 @@ mod imp {
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
+    pub fn read_barcodes(_: &std::path::Path) -> Result<Vec<String>, String> {
+        Err("barcode reading needs macOS".into())
+    }
     use std::path::{Path, PathBuf};
     pub fn ocr_image_text(_: &Path) -> Result<String, String> {
         Err("OCR is macOS-only".into())
@@ -343,4 +373,26 @@ pub async fn image_remove_background(path: String) -> Result<String, String> {
         return Err("not a file".into());
     }
     blocking(move || imp::remove_background(&p).map(|d| d.display().to_string())).await
+}
+
+/// Read QR codes and barcodes in an image (Vision, on-device).
+#[command]
+pub async fn qr_read(path: String) -> Result<Vec<String>, String> {
+    let p = PathBuf::from(&path);
+    if !p.is_file() {
+        return Err("not a file".into());
+    }
+    blocking(move || imp::read_barcodes(&p)).await
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod qr_tests {
+    #[test]
+    fn reads_back_a_generated_qr() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("q.png");
+        let png = crate::images::qr_png_for_tests("hello from files");
+        std::fs::write(&p, png).unwrap();
+        assert_eq!(super::imp::read_barcodes(&p).unwrap(), vec!["hello from files".to_string()]);
+    }
 }
