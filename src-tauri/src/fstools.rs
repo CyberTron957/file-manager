@@ -68,6 +68,39 @@ pub async fn choose_folder(prompt: Option<String>, start: Option<String>) -> Res
     .await
 }
 
+/// The system "Choose a File" sheet. `types` are extensions ("pdf");
+/// `multiple` allows several. `None` when cancelled.
+#[command]
+pub async fn choose_files(
+    prompt: Option<String>,
+    types: Option<Vec<String>>,
+    start: Option<String>,
+    multiple: Option<bool>,
+) -> Result<Option<Vec<String>>, String> {
+    blocking(move || {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut script = format!("set f to (choose file with prompt \"{}\"", esc(prompt.as_deref().unwrap_or("Choose a file")));
+        if let Some(t) = types.filter(|t| !t.is_empty()) {
+            let list: Vec<String> = t.iter().map(|x| format!("\"{}\"", esc(x.trim_start_matches('.')))).collect();
+            script.push_str(&format!(" of type {{{}}}", list.join(", ")));
+        }
+        if let Some(st) = start.filter(|s| Path::new(s).is_dir()) {
+            script.push_str(&format!(" default location (POSIX file \"{}\")", esc(&st)));
+        }
+        if multiple.unwrap_or(false) {
+            script.push_str(" with multiple selections allowed");
+        }
+        script.push_str(")\nset out to \"\"\nif class of f is list then\nrepeat with x in f\nset out to out & POSIX path of x & linefeed\nend repeat\nelse\nset out to POSIX path of f\nend if\nreturn out");
+        let out = std::process::Command::new("osascript").args(["-e", &script]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let paths: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+        Ok((!paths.is_empty()).then_some(paths))
+    })
+    .await
+}
+
 // ── Space usage ─────────────────────────────────────────────
 
 #[derive(Serialize)]

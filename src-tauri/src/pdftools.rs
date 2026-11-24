@@ -892,6 +892,25 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn compose_mixes_files_repeats_and_rotates() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = fixture(dir.path(), 3);
+        let b_dir = dir.path().join("b");
+        std::fs::create_dir(&b_dir).unwrap();
+        let b = fixture(&b_dir, 2);
+        let (a, b) = (s(a), s(b));
+        let items = vec![(a.clone(), 2, 0), (b.clone(), 0, 90), (a.clone(), 0, 0), (a.clone(), 0, 180)];
+        let out = crate::pdf::compose_pub(&items, &dir.path().join("out.pdf")).unwrap();
+        let info = imp::info(&out).unwrap();
+        assert_eq!(info.pages, 4);
+        // Rotating one copy of page 1 must not rotate the other copy.
+        assert_eq!(crate::pdf::page_rotations(&out).unwrap(), vec![0, 90, 0, 180]);
+        assert!(crate::pdf::compose_pub(&[(a.clone(), 9, 0)], &dir.path().join("bad.pdf")).is_err());
+        assert!(crate::pdf::compose_pub(&[], &dir.path().join("empty.pdf")).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn split_protect_unlock_stamp_sign_crop() {
         let dir = tempfile::tempdir().unwrap();
         let src = fixture(dir.path(), 3);

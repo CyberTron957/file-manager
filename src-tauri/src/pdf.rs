@@ -455,6 +455,47 @@ mod imp {
             write_doc(&out, dest)
         })
     }
+
+    /// Build a new PDF from (path, 0-based page, extra rotation) items —
+    /// pages may come from several documents, repeat, or be rotated
+    /// independently (each page is copied before it's inserted).
+    #[cfg(test)]
+    pub fn rotations(path: &Path) -> Result<Vec<isize>, String> {
+        autoreleasepool(|_| {
+            let doc = open_doc(path)?;
+            Ok((0..unsafe { doc.pageCount() })
+                .filter_map(|i| unsafe { doc.pageAtIndex(i) })
+                .map(|p| unsafe { p.rotation() })
+                .collect())
+        })
+    }
+
+    pub fn compose(items: &[(String, usize, i64)], dest: &Path) -> Result<PathBuf, String> {
+        autoreleasepool(|_| {
+            let mut docs: std::collections::HashMap<&str, Retained<PDFDocument>> = Default::default();
+            let out = unsafe { PDFDocument::new() };
+            for (path, page, rot) in items {
+                if !docs.contains_key(path.as_str()) {
+                    docs.insert(path.as_str(), open_doc(Path::new(path))?);
+                }
+                let doc = &docs[path.as_str()];
+                let count = unsafe { doc.pageCount() };
+                let pg = unsafe { doc.pageAtIndex(*page) }.ok_or_else(|| {
+                    format!("page {} doesn't exist — \"{}\" has {count} pages", page + 1,
+                        Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+                })?;
+                let copy: Retained<PDFPage> = objc2_foundation::NSCopying::copy(&*pg);
+                let cur = unsafe { copy.rotation() };
+                unsafe { copy.setRotation((cur + *rot as isize).rem_euclid(360)) };
+                let idx = unsafe { out.pageCount() };
+                unsafe { out.insertPage_atIndex(&copy, idx) };
+            }
+            if unsafe { out.pageCount() } == 0 {
+                return Err("there are no pages to save".into());
+            }
+            write_doc(&out, dest)
+        })
+    }
 }
 
 /// Non-macOS stub with the same surface so the commands compile everywhere.
@@ -473,6 +514,7 @@ mod imp {
     pub fn pages_to_images(_p: &Path, _f: &str, _d: &Path, _dpi: f64, _q: f64, _o: Option<&[usize]>) -> Result<Vec<PathBuf>, String> { unsupported() }
     pub fn images_to_pdf(_p: &[String], _d: &Path) -> Result<PathBuf, String> { unsupported() }
     pub fn organize(_p: &Path, _o: &[usize], _r: &[(usize, i64)], _i: Option<(&Path, usize, &[usize])>, _d: &Path) -> Result<PathBuf, String> { unsupported() }
+    pub fn compose(_i: &[(String, usize, i64)], _d: &Path) -> Result<PathBuf, String> { unsupported() }
     pub fn text_of(_p: &Path) -> Result<String, String> { unsupported() }
     pub fn redact(_p: &Path, _t: &[String], _d: &Path) -> Result<(PathBuf, usize), String> { unsupported() }
 }
@@ -513,6 +555,13 @@ pub fn doc_text(path: &Path) -> Result<String, String> {
 
 pub(crate) fn parse_ranges_pub(spec: &str, pages: usize) -> Result<Vec<usize>, String> {
     parse_ranges(spec, pages)
+}
+pub(crate) fn compose_pub(items: &[(String, usize, i64)], dest: &Path) -> Result<PathBuf, String> {
+    imp::compose(items, dest)
+}
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn page_rotations(path: &Path) -> Result<Vec<isize>, String> {
+    imp::rotations(path)
 }
 pub(crate) fn page_count_pub(path: &Path) -> Result<usize, String> {
     imp::page_count(path)
@@ -702,6 +751,31 @@ pub async fn pdf_organize(
             .map(|(p, at, idxs)| (p.as_path(), *at, idxs.as_slice()));
         imp::organize(src, &order, &rotations, insert_ref, &dest)
             .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+pub struct ComposePage {
+    pub path: String,
+    /// 0-based page index in `path`.
+    pub page: usize,
+    /// Extra clockwise rotation, multiple of 90.
+    #[serde(default)]
+    pub rotate: i64,
+}
+
+/// Save a new PDF built from pages in any order, rotation and source file
+/// (the visual page organizer). Written next to `base` as "<stem> <suffix>.pdf".
+#[tauri::command]
+pub async fn pdf_compose(pages: Vec<ComposePage>, base: String, suffix: Option<String>) -> Result<String, String> {
+    blocking(move || {
+        if pages.iter().any(|p| p.rotate % 90 != 0) {
+            return Err("rotation must be a multiple of 90°".into());
+        }
+        let dest = dest_for(Path::new(&base), suffix.as_deref().unwrap_or("edited"), "pdf");
+        let items: Vec<(String, usize, i64)> = pages.into_iter().map(|p| (p.path, p.page, p.rotate)).collect();
+        imp::compose(&items, &dest).map(|p| p.to_string_lossy().to_string())
     })
     .await
 }
