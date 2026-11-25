@@ -5,6 +5,7 @@ import { useAppStore } from './store';
 import { previewTarget, dirtyPaths } from './store/selectors';
 import { useDragResize } from './hooks/useDragResize';
 import { useModalFocus } from './hooks/useModalFocus';
+import { useSidebarWidth } from './hooks/useSidebarWidth';
 import { rowId } from './components/FileList';
 import { PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH, ICON_SIZE_STEP } from './store/settings';
 import { Sidebar }          from './components/Sidebar';
@@ -143,9 +144,9 @@ export default function App() {
 
   const density = useAppStore(s => s.density);
   const sidebarDefault = density === 'compact' ? SIDEBAR_W_COMPACT : SIDEBAR_W_DEFAULT;
-  const [sidebarWidth, setSidebarWidth] = useState(sidebarDefault);
-  // Switching layouts resets the sidebar to that layout's width.
-  useEffect(() => setSidebarWidth(sidebarDefault), [sidebarDefault]);
+  // Remembered per layout, so switching layouts lands on that layout's width.
+  const [sidebarWidth, setSidebarWidth, commitSidebarWidth] =
+    useSidebarWidth(density, sidebarDefault, SIDEBAR_W_MIN, SIDEBAR_W_MAX);
   const [newItemModal, setNewItemModal] = useState<'folder' | 'file' | null>(null);
   const [closePrompt, setClosePrompt] = useState<string[] | null>(null);
 
@@ -154,6 +155,7 @@ export default function App() {
     min: SIDEBAR_W_MIN,
     max: SIDEBAR_W_MAX,
     onChange: setSidebarWidth,
+    onCommit: commitSidebarWidth,
     resetTo: sidebarDefault,
     label: 'Resize sidebar',
   });
