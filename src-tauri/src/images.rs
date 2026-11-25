@@ -141,8 +141,28 @@ pub(crate) fn personal_metadata(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Write the metadata-free copy into a private scratch folder, then move it
+/// to `dest`: ImageIO leaves its own atomic-write scratch file
+/// (".name-XXXX") beside whatever URL it writes to, and that must not land
+/// next to the user's photos.
 #[cfg(target_os = "macos")]
 pub(crate) fn strip_in_place(src: &Path, dest: &Path) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let scratch = std::env::temp_dir().join(format!("fm-strip-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    let out = scratch.join(dest.file_name().unwrap_or_else(|| std::ffi::OsStr::new("clean")));
+    let r = strip_into(src, &out).and_then(|_| {
+        std::fs::rename(&out, dest)
+            .or_else(|_| std::fs::copy(&out, dest).map(|_| ()))
+            .map_err(|e| format!("write {}: {e}", dest.display()))
+    });
+    let _ = std::fs::remove_dir_all(&scratch);
+    r
+}
+
+#[cfg(target_os = "macos")]
+fn strip_into(src: &Path, dest: &Path) -> Result<(), String> {
     use objc2::rc::autoreleasepool;
     use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL};
     use objc2_foundation::{NSString, NSURL};
@@ -938,6 +958,12 @@ mod tests {
         assert_eq!(personal_metadata(&dest), Vec::<String>::new());
         let img = image::open(&dest).unwrap();
         assert_eq!((img.width(), img.height()), (40, 30));
+        // ImageIO's atomic-write scratch file (".gps photo clean.jpg-XXXX") must not be left behind.
+        let mut names: Vec<String> = std::fs::read_dir(dir.path()).unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        names.sort();
+        names.retain(|n| n != "src.png");
+        assert_eq!(names, vec!["gps photo clean.jpg".to_string(), "gps photo.jpg".to_string()]);
     }
 
     fn fixture_png(dir: &Path, w: u32, h: u32, alpha: bool) -> PathBuf {
