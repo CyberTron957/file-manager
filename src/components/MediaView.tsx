@@ -4,6 +4,7 @@ import type { FileEntry } from '../types';
 import type { PreviewKind } from '../preview/kind';
 import { FileIcon } from './FileIcon';
 import { getFileType, formatSize, archiveSplit } from '../utils';
+import { PdfPagesView } from './PdfPagesView';
 
 /**
  * Turns a filesystem path into an `asset:` URL the WebView can load.
@@ -183,11 +184,17 @@ export function MediaView({ entry, kind, zoom = 1 }: MediaViewProps) {
     );
   }
 
-  // PDF. `<embed>` hands off to WebKit's built-in viewer, which gives paging and
-  // text selection for free rather than shipping a JS renderer.
+  // PDF: pages rendered by PDFKit, so the preview's zoom and pinch are the
+  // only zoom. A PDF PDFKit can't open goes to WebKit's own viewer.
   return (
-    <div className="preview-media">
-      <PdfEmbed key={`${entry.path}|${version}`} url={url} />
+    <div className="preview-media preview-media-pdf">
+      <PdfPagesView
+        key={entry.path}
+        path={resolved}
+        version={version}
+        zoom={zoom}
+        fallback={() => <PdfEmbed key={`${entry.path}|${version}`} url={url} />}
+      />
     </div>
   );
 }

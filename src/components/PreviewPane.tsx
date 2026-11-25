@@ -9,7 +9,8 @@ import { previewKind, isMediaKind, needsTextRead } from '../preview/kind';
 import type { CursorInfo } from '../editor/CodeView';
 import { FileIcon } from './FileIcon';
 import { MediaView, fileVersion } from './MediaView';
-import { DocumentView } from './DocumentView';
+import { DocumentView, HtmlSiteView } from './DocumentView';
+import { isPinchMessage } from '../preview/frameDoc';
 import { PreviewFooter } from './PreviewFooter';
 import { getFileType, formatSize, formatDate } from '../utils';
 import { MAX_PREVIEW_BYTES } from './previewConstants';
@@ -106,8 +107,9 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
   const kind = target ? previewKind(target) : 'text';
   const isMedia = Boolean(target) && !target!.is_dir && isMediaKind(kind);
 
-  /** Rendered by default for Markdown; a toggle switches to source. */
+  /** Rendered by default for Markdown and HTML; a toggle switches to source. */
   const [showSource, setShowSource] = useState(false);
+  const isHtml = Boolean(target) && !target!.is_dir && kind === 'text' && /^(html?|xhtml)$/i.test(target!.ext);
 
   // Media never goes through the text reader — no point pulling a 40 MB video
   // through IPC to decide it is not text.
@@ -144,6 +146,9 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
 
   // Editing Markdown implies looking at the source.
   const markdownRendered = kind === 'markdown' && !showSource && !editing;
+  // HTML shows as the website it is; Source (or editing) shows the markup.
+  const htmlRendered = isHtml && !showSource && !editing;
+  const rendered = markdownRendered || htmlRendered;
 
   // The live editor, for the footer's find and go-to-line buttons. A ref rather
   // than state: the view identity never changes, and storing it would re-render
@@ -182,7 +187,8 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
   // 1 = fitted. Every file opens fitted, as in Finder's Quick Look.
   const [zoom, setZoom] = useState(1);
   useEffect(() => { setZoom(1); }, [target?.path]);
-  const zoomable = Boolean(target) && !target!.is_dir && kind !== 'video' && kind !== 'audio' &&
+  // Everything that has something to look at zooms; only audio doesn't.
+  const zoomable = Boolean(target) && !target!.is_dir && kind !== 'audio' &&
     (isMedia || kind === 'document' || (status === 'ready' && data !== null));
   const zoomBy = useCallback((dir: 1 | -1) => setZoom(z => stepZoom(z, dir)), []);
   // CodeMirror caches line heights; a font-size change needs a re-measure.
@@ -203,32 +209,54 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
   }, [standalone, zoomable, zoomBy]);
 
   // Trackpad pinch: WebKit's gesture events, and ctrl+wheel (how a pinch
-  // arrives in other engines and from some mice).
+  // arrives in other engines and from some mice). Framed previews (Office
+  // files, HTML) forward theirs by postMessage — see preview/frameDoc.ts.
   const bodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = bodyRef.current;
     if (!el || !zoomable) return;
     let start = 1;
-    const onStart = (e: Event) => { e.preventDefault(); setZoom(z => (start = z)); };
+    const begin = () => setZoom(z => (start = z));
+    const pinch = (scale: number) => { if (scale > 0) setZoom(clampZoom(start * scale)); };
+    const wheel = (dy: number) => setZoom(z => clampZoom(z * Math.exp(-dy / 100)));
+    const onStart = (e: Event) => { e.preventDefault(); begin(); };
     const onChange = (e: Event) => {
       e.preventDefault();
-      const scale = (e as unknown as { scale: number }).scale;
-      if (scale > 0) setZoom(clampZoom(start * scale));
+      pinch((e as unknown as { scale: number }).scale);
     };
+    const onEnd = (e: Event) => e.preventDefault();
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
-      setZoom(z => clampZoom(z * Math.exp(-e.deltaY / 100)));
+      wheel(e.deltaY);
+    };
+    const onMessage = (e: MessageEvent) => {
+      if (!isPinchMessage(e.data)) return;
+      const frame = [...el.querySelectorAll('iframe')].some(f => f.contentWindow === e.source);
+      if (!frame) return;
+      const d = e.data;
+      if (d.__pz === 'start') begin();
+      else if (d.__pz === 'change') pinch(d.v);
+      else if (d.__pz === 'wheel') wheel(d.v);
+      else if (d.__pz === 'key') {
+        if (d.v === '=' || d.v === '+') zoomBy(1);
+        else if (d.v === '-' || d.v === '_') zoomBy(-1);
+        else if (d.v === '0') setZoom(1);
+      }
     };
     el.addEventListener('gesturestart', onStart);
     el.addEventListener('gesturechange', onChange);
+    el.addEventListener('gestureend', onEnd);
     el.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('message', onMessage);
     return () => {
       el.removeEventListener('gesturestart', onStart);
       el.removeEventListener('gesturechange', onChange);
+      el.removeEventListener('gestureend', onEnd);
       el.removeEventListener('wheel', onWheel);
+      window.removeEventListener('message', onMessage);
     };
-  }, [zoomable]);
+  }, [zoomable, zoomBy]);
   const zoomed = zoomable && Math.abs(zoom - 1) > 0.001;
 
   return (
@@ -276,6 +304,17 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
             title={showSource ? 'Show rendered Markdown' : 'Show Markdown source'}
           >
             {showSource ? 'Rendered' : 'Source'}
+          </button>
+        )}
+
+        {isHtml && isText && !editing && (
+          <button
+            className="preview-action preview-action-ghost"
+            onClick={() => setShowSource(v => !v)}
+            title={showSource ? 'Show the page as a website' : 'Show the HTML source'}
+            aria-pressed={!showSource}
+          >
+            {showSource ? 'Website' : 'Source'}
           </button>
         )}
 
@@ -409,7 +448,16 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
           </Suspense>
         )}
 
-        {isText && !markdownRendered && (
+        {isText && htmlRendered && (
+          <HtmlSiteView
+            entry={target!}
+            html={shownContent}
+            truncated={data!.truncated}
+            zoom={zoomed ? zoom : 1}
+          />
+        )}
+
+        {isText && !rendered && (
           <div className="preview-code-wrap">
             <Suspense fallback={
               <div className="preview-empty"><div className="preview-empty-hint">Loading editor…</div></div>
@@ -435,7 +483,7 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
         )}
       </div>
 
-      {isText && !markdownRendered && (
+      {isText && !rendered && (
         <PreviewFooter
           language={language}
           lineCount={data!.line_count}

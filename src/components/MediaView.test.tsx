@@ -1,9 +1,19 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { FileEntry } from '../types';
 
 const convertFileSrc = vi.hoisted(() => vi.fn());
-vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc, invoke: vi.fn() }));
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc, invoke }));
+
+// jsdom has no layout: give the PDF column a width to fit pages to.
+class FakeResizeObserver {
+  constructor(private cb: ResizeObserverCallback) {}
+  observe() { this.cb([{ contentRect: { width: 600, height: 800 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+  disconnect() {}
+  unobserve() {}
+}
+vi.stubGlobal('ResizeObserver', FakeResizeObserver);
 
 import { MediaView } from './MediaView';
 
@@ -22,6 +32,7 @@ function entry(over: Partial<FileEntry> = {}): FileEntry {
 }
 
 beforeEach(() => {
+  invoke.mockReset();
   convertFileSrc.mockReset();
   convertFileSrc.mockImplementation((p: string) => `asset://localhost${p}`);
 });
@@ -65,22 +76,39 @@ describe('MediaView', () => {
     expect(screen.getByText('song.mp3')).toBeInTheDocument();
   });
 
-  it('hands a PDF to the built-in viewer', () => {
+  it('shows PDF pages rendered by PDFKit, so the preview zoom is the only zoom', async () => {
+    invoke.mockImplementation(async (cmd: string, args: { page?: number }) => {
+      if (cmd === 'pdf_page_count') return 2;
+      if (cmd === 'pdf_page_image') return [`data:image/png;base64,P${args.page}`, 612, 792];
+      throw new Error(cmd);
+    });
+    render(<MediaView entry={entry({ name: 'doc.pdf', path: '/dir/doc.pdf', ext: 'pdf' })} kind="pdf" />);
+    const pages = await screen.findAllByAltText(/^Page \d$/);
+    expect(pages.map(p => p.getAttribute('src'))).toEqual(['data:image/png;base64,P0', 'data:image/png;base64,P1']);
+    expect(invoke).toHaveBeenCalledWith('pdf_page_image', expect.objectContaining({ path: '/dir/doc.pdf', page: 0 }));
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+  });
+
+  it('falls back to the built-in viewer for a PDF PDFKit can\'t open', async () => {
+    invoke.mockRejectedValue('locked');
     const { container } = render(
       <MediaView entry={entry({ name: 'doc.pdf', path: '/dir/doc.pdf', ext: 'pdf' })} kind="pdf" />
     );
-
+    await waitFor(() => expect(container.querySelector('embed')).not.toBeNull());
     const embed = container.querySelector('embed')!;
     expect(embed.getAttribute('src')).toMatch(/^asset:\/\/localhost\/dir\/doc\.pdf\?v=0-4096&n=\d+$/);
     expect(embed).toHaveAttribute('type', 'application/pdf');
   });
 
-  it('gives every showing of a PDF its own URL, so WebKit repaints it', () => {
+  it('gives every showing of a fallback PDF its own URL, so WebKit repaints it', async () => {
+    invoke.mockRejectedValue('locked');
     const pdf = entry({ name: 'doc.pdf', path: '/dir/doc.pdf', ext: 'pdf' });
     const first = render(<MediaView entry={pdf} kind="pdf" />);
+    await waitFor(() => expect(first.container.querySelector('embed')).not.toBeNull());
     const a = first.container.querySelector('embed')!.getAttribute('src');
     first.unmount();
     const second = render(<MediaView entry={pdf} kind="pdf" />);
+    await waitFor(() => expect(second.container.querySelector('embed')).not.toBeNull());
     const b = second.container.querySelector('embed')!.getAttribute('src');
     expect(a).not.toBe(b);
   });

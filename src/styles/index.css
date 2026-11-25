@@ -571,6 +571,9 @@ input {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
+/* The place a sidebar menu is open for. */
+.sidebar-item.ctx-target { background: var(--bg-active); }
+
 .sidebar-item.drop-target {
   background: var(--accent-dim);
   outline: 1px solid var(--accent);
@@ -959,8 +962,8 @@ input {
 /* ── Preview zoom ──
  * Each format zooms the way it can:
  *  - images: sized in MediaView (fitted size × zoom), sharp at any zoom;
- *  - PDFs: WebKit's viewer ignores CSS zoom, so it is scaled by a transform
- *    inside a sizer of the zoomed size (PdfEmbed);
+ *  - PDFs: pages re-rendered at the zoomed width (PdfPagesView);
+ *  - video: the player is sized up;
  *  - Office/iWork frames: laid out smaller and scaled up (DocumentView);
  *  - Markdown: CSS zoom (it reflows);
  *  - code: a bigger font — CodeMirror maps clicks with its own measurements.
@@ -971,21 +974,13 @@ input {
   justify-content: flex-start;
   align-items: flex-start;
 }
-.pdf-sizer {
-  position: relative;
+/* Video: the player grows and the pane scrolls over it. */
+.preview-body.is-zoomed .preview-video {
+  width: calc(100% * var(--pz));
+  max-width: none;
+  max-height: none;
   flex-shrink: 0;
-  width: calc(100% * var(--pz, 1));
-  height: calc(100% * var(--pz, 1));
   margin: auto;
-}
-.pdf-sizer > .preview-pdf {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: calc(100% / var(--pz, 1));
-  height: calc(100% / var(--pz, 1));
-  transform: scale(var(--pz, 1));
-  transform-origin: 0 0;
 }
 .preview-body.is-zoomed .preview-markdown { zoom: var(--pz); }
 .preview-body.is-zoomed .cm-editor { font-size: calc(12px * var(--pz)) !important; }
@@ -3075,4 +3070,53 @@ html:not([data-input='keyboard']) .group-by-select:focus-visible { border-color:
 html:not([data-input='keyboard']) .resize-handle:focus-visible:not(:hover):not(.dragging) {
   background: transparent;
   box-shadow: none;
+}
+
+/* ── PDF pages (PdfPagesView) ─────────────────── */
+/* Rendered pages on a neutral desk. The column scrolls by itself; zoom only
+   widens the pages, so the pane never needs a second scrollbar. */
+.preview-media-pdf,
+.preview-body.is-zoomed .preview-media-pdf { overflow: hidden; align-items: stretch; }
+.pdf-pages-wrap {
+  position: relative;
+  flex: 1;
+  align-self: stretch;
+  width: 100%;
+  min-height: 0;
+  display: flex;
+}
+.pdf-pages {
+  flex: 1;
+  overflow: auto;
+  outline: none;
+  background: color-mix(in srgb, var(--text-primary) 7%, var(--bg-base));
+}
+.pdf-pages-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 0 auto;
+}
+.pdf-page {
+  flex-shrink: 0;
+  background: #fff;
+  border-radius: 2px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.12);
+  overflow: hidden;
+}
+.pdf-page img { display: block; width: 100%; height: 100%; }
+.pdf-page-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(20, 20, 24, 0.62);
+  color: #fff;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }

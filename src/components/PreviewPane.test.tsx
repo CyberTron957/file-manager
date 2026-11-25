@@ -520,8 +520,11 @@ describe('PreviewPane', () => {
       const { container } = render(<PreviewPane />);
       await settlePreview();
 
+      // A PDF first asks PDFKit for its page count (stubbed to fail here, so
+      // the system viewer stands in) — one more settle for that answer.
+      await settlePreview();
       expect(container.querySelector(tag)).not.toBeNull();
-      expect(invoke).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalledWith('read_text_preview', expect.anything());
       expect(screen.queryByTestId('code-view')).not.toBeInTheDocument();
     });
 
@@ -745,9 +748,15 @@ describe('zoom', () => {
     expect(level()).toHaveTextContent('100%');
   });
 
-  it('offers no zoom for audio, video or folders', async () => {
+  it('zooms video too', async () => {
+    focusEntry(entry({ name: 'clip.mp4', path: '/dir/clip.mp4', ext: 'mp4' }));
+    render(<PreviewPane />);
+    await settlePreview();
+    expect(level()).toHaveTextContent('100%');
+  });
+
+  it('offers no zoom for audio or folders', async () => {
     for (const e of [
-      entry({ name: 'clip.mp4', path: '/dir/clip.mp4', ext: 'mp4' }),
       entry({ name: 'song.mp3', path: '/dir/song.mp3', ext: 'mp3' }),
       entry({ name: 'sub', path: '/dir/sub', ext: '', is_dir: true }),
     ]) {
