@@ -24,6 +24,7 @@ mod pdf;
 mod pdftools;
 mod printing;
 mod rename;
+mod rules;
 mod security;
 mod semantic;
 mod speech;
@@ -56,6 +57,8 @@ pub fn run() {
             // automation (see debug.rs). Never compiled into release.
             #[cfg(debug_assertions)]
             debug::start_poller(app.handle().clone());
+            // Folder Rules: sort new files in folders that have rules.
+            rules::start(app.handle().clone());
             // The configured window starts hidden (tauri.conf.json) so it can
             // be put where the user left the last one before it appears.
             #[allow(unused_mut)]
@@ -261,6 +264,14 @@ pub fn run() {
             ai_tools::ai_suggest_names,
             ai_tools::ai_suggest_tags,
             ai_tools::ai_ask_folder,
+            rules::rules_get,
+            rules::rules_set,
+            rules::rules_activity,
+            rules::rules_preview,
+            rules::rules_apply,
+            rules::rules_accept,
+            rules::rules_dismiss,
+            rules::rules_undo,
             semantic::semantic_search,
             chatgpt::chatgpt_status,
             chatgpt::chatgpt_sign_in,

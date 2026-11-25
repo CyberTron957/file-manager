@@ -299,6 +299,43 @@ export interface ChatGptModel {
   name: string;
 }
 
+/** What a Folder Rule does to a file that fits it. */
+export type RuleAction = { kind: 'move'; dest: string } | { kind: 'tag'; tag: string } | { kind: 'rename' };
+
+export interface FolderRule {
+  id: string;
+  /** Which files it's for, in the user's words: "a receipt or invoice". */
+  when: string;
+  action: RuleAction;
+}
+
+/** A folder's rules, as rules.rs stores them. */
+export interface FolderRules {
+  dir: string;
+  enabled: boolean;
+  /** Act as soon as a file fits, rather than asking first. */
+  auto: boolean;
+  agent: string;
+  rules: FolderRule[];
+}
+
+/** One thing Folder Rules did or suggests. */
+export interface RuleActivity {
+  id: string;
+  time: number;
+  dir: string;
+  path: string;
+  ruleId: string | null;
+  when: string | null;
+  action: RuleAction | null;
+  status: 'done' | 'suggested' | 'none' | 'failed' | 'skipped' | 'undone' | 'dismissed';
+  to: string | null;
+  tags: [string[], string[]] | null;
+  note: string | null;
+}
+
+export interface RuleProposal { path: string; ruleId: string | null; reason: string }
+
 /** An AI answer, or why there isn't one ("CANCELLED" when stopped). */
 export type AiAnswer = { text: string } | { error: string };
 
@@ -371,6 +408,7 @@ export type ToolModal =
   | { kind: 'ai'; paths: string[] }
   | { kind: 'autoTag'; paths: string[] }
   | { kind: 'askFolder'; dir: string; project?: boolean }
+  | { kind: 'folderRules'; dir: string }
   | { kind: 'workflow'; paths: string[] }
   | { kind: 'find'; dir: string; mode?: 'meaning' }
   | { kind: 'transcribe'; path: string }

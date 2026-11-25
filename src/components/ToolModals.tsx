@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from '../store';
 import { TOOL_WINDOWS, toolShowFor, type ToolSelect, type ToolToast } from '../toolWindows';
-import type { ToolModal } from '../types';
+import type { RuleActivity, ToolModal } from '../types';
 import { ImageEditor } from './tools/ImageEditor';
 import { ImageToolsModal, QrNewModal, QrReadModal, StitchModal } from './tools/ImageTools';
 import { JoinModal } from './tools/MediaExtras';
@@ -13,7 +14,7 @@ import { PdfEditor } from './tools/PdfEditor';
 import { MediaToolsModal } from './tools/MediaTools';
 import { PdfCompressModal, PdfCropModal, PdfExtractModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
 import { PrintModal } from './tools/PrintModal';
-import { AiModal, AutoTagModal } from './tools/AiTools';
+import { AiModal, AutoTagModal, FolderRulesModal, activityText } from './tools/AiTools';
 import {
   ArchiveInfoModal, BatchRenameModal, ChecksumsModal, CompareModal, CompressModal, DuplicatesModal, FindModal, MetaModal,
   OcrTextModal, PdfRedactModal, SecureDeleteModal, ToPdfModal, TranscribeModal, WorkflowModal,
@@ -29,8 +30,34 @@ export function ToolModals() {
   const closeToolModal = useAppStore(s => s.closeToolModal);
   useCopyPathShortcut();
   useToolWindowHost(toolModal);
+  useFolderRulesToasts();
   if (!toolModal || TOOL_WINDOWS) return null;
   return <ToolModalView modal={toolModal} onClose={closeToolModal} />;
+}
+
+/**
+ * Tell the user when Folder Rules sorted a new file, or has one to ask
+ * about. Only the focused window says so, so several windows don't all toast.
+ */
+function useFolderRulesToasts() {
+  useEffect(() => {
+    if (!TOOL_WINDOWS) return;
+    const un = listen<RuleActivity[]>('rules:activity', e => {
+      if (!document.hasFocus()) return;
+      const s = useAppStore.getState();
+      const done = e.payload.filter(a => a.status === 'done');
+      const asks = e.payload.filter(a => a.status === 'suggested');
+      if (done.length) {
+        s.addToast(`Folder Rules: ${activityText(done[0])}${done.length > 1 ? ` and ${done.length - 1} more` : ''}`, 'success');
+      }
+      if (asks.length) {
+        const folder = asks[0].dir.split('/').pop();
+        s.addToast(`Folder Rules: ${asks.length === 1 ? `${activityText(asks[0])} Open Folder Rules for “${folder}” to do it.` : `${asks.length} new files in “${folder}” fit your rules. Open Folder Rules to review them.`}`, 'info');
+      }
+      if (e.payload.some(a => a.dir === s.currentPath || (a.to && a.to.startsWith(`${s.currentPath}/`)))) void s.refresh();
+    });
+    return () => { void un.then(f => f()); };
+  }, []);
 }
 
 /** Opens tool dialogs in their own windows, and carries out what they send back. */
@@ -122,6 +149,7 @@ export function ToolModalView({ modal: toolModal, onClose: closeToolModal }: { m
     case 'ai': return <AiModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'autoTag': return <AutoTagModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'askFolder': return <AiModal paths={[toolModal.dir]} folder project={toolModal.project} onClose={closeToolModal} />;
+    case 'folderRules': return <FolderRulesModal dir={toolModal.dir} onClose={closeToolModal} />;
     case 'workflow': return <WorkflowModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'find': return <FindModal dir={toolModal.dir} initial={toolModal.mode} onClose={closeToolModal} />;
     case 'transcribe': return <TranscribeModal path={toolModal.path} onClose={closeToolModal} />;

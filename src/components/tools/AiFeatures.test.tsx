@@ -7,8 +7,8 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}
 
 import { useAppStore } from '../../store';
 import { BatchRenameModal, FindModal } from './GeneralTools';
-import { AiModal, AutoTagModal } from './AiTools';
-import type { AiAgent, ChatGptStatus, RenameRule } from '../../types';
+import { AiModal, AutoTagModal, FolderRulesModal, activityText } from './AiTools';
+import type { AiAgent, ChatGptStatus, FolderRules, RenameRule, RuleActivity } from '../../types';
 
 const ready: ChatGptStatus = {
   signedIn: true, planUsage: true, name: null, email: 'me@example.com', model: null, showWelcome: false, signingIn: false,
@@ -158,5 +158,53 @@ describe('Ask a folder', () => {
     expect(calls('ai_ask_folder')).toHaveLength(1);
     expect(calls('ai_ask_folder')[0][1]).toMatchObject({ dir: '/d/app', question: '', project: true });
     expect(screen.getByRole('button', { name: 'Copy code' })).toBeInTheDocument();
+  });
+});
+
+describe('Folder Rules', () => {
+  const dir = '/Users/me/Downloads';
+  const activity: RuleActivity = {
+    id: 'a1', time: Date.now() / 1000, dir, path: `${dir}/bill.pdf`, ruleId: 'r1', when: 'a receipt',
+    action: { kind: 'move', dest: '~/Documents/Receipts' }, status: 'done', to: '/Users/me/Documents/Receipts/bill.pdf', tags: null, note: null,
+  };
+
+  it('describes what it did in plain words', () => {
+    expect(activityText(activity)).toBe('Moved “bill.pdf” to Receipts');
+    expect(activityText({ ...activity, status: 'suggested' })).toBe('“bill.pdf” looks like a receipt: move to Receipts?');
+    expect(activityText({ ...activity, status: 'none' })).toBe('No rule fit “bill.pdf”');
+  });
+
+  it('saves rules as you write them, previews them, and sorts the chosen files', async () => {
+    let saved: FolderRules | null = null;
+    backend({
+      rules_get: () => ({ dir, enabled: true, auto: false, agent: 'chatgpt', rules: [] }),
+      rules_activity: () => [activity],
+      get_home_dir: () => '/Users/me',
+      rules_set: ({ rules }) => { saved = rules as FolderRules; return null; },
+      rules_preview: () => [{ path: `${dir}/inv.pdf`, ruleId: (saved as FolderRules | null)?.rules[0].id ?? null, reason: 'An electricity invoice' }, { path: `${dir}/cat.jpg`, ruleId: null, reason: 'A photo' }],
+      rules_apply: ({ items }) => (items as [string, string][]).map(([p]) => ({ ...activity, id: 'a2', path: p })),
+      rules_undo: () => ({ ...activity, status: 'undone' }),
+    });
+    render(<FolderRulesModal dir={dir} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Receipts & invoices → Documents/Receipts' }));
+    expect(screen.getByLabelText('Rule 1: which files')).toHaveValue('a receipt, invoice or bill');
+    expect(screen.getByLabelText('Rule 1: folder')).toHaveValue('~/Documents/Receipts');
+    await waitFor(() => expect(saved?.rules).toHaveLength(1), { timeout: 2000 });
+    expect(saved!.rules[0]).toMatchObject({ when: 'a receipt, invoice or bill', action: { kind: 'move', dest: '~/Documents/Receipts' } });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Do it right away' }));
+    await waitFor(() => expect(saved?.auto).toBe(true), { timeout: 2000 });
+
+    const tryIt = screen.getByRole('button', { name: 'Try on Files Already Here' });
+    await waitFor(() => expect(tryIt).toBeEnabled());
+    fireEvent.click(tryIt);
+    expect(await screen.findByText('An electricity invoice')).toBeInTheDocument();
+    expect(screen.getByText('No rule fits')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sort 1 File' }));
+    await waitFor(() => expect(calls('rules_apply')).toHaveLength(1));
+    expect((calls('rules_apply')[0][1] as { items: unknown }).items).toEqual([[`${dir}/inv.pdf`, saved!.rules[0].id]]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls('rules_undo')).toEqual([['rules_undo', { id: 'a1' }]]));
   });
 });
