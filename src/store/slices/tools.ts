@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import type { CompressResult, DuplicateGroup, RenameResult, ToolModal } from '../../types';
 import type { SliceCreator } from '../types';
 import { archiveSplit, formatSize } from '../../utils';
+import { wfOrder, wfPassThrough } from '../workflow';
+import { convertToPdf } from '../../markdown';
 
 /**
  * Honest summary of a PDF compression. Rasterizing a text/vector PDF often
@@ -65,6 +67,12 @@ export interface ToolsSlice {
   dupeChecked: Set<string>;
 
   loadFolderSizes: (path: string, opts?: { force?: boolean }) => Promise<void>;
+  /**
+   * Forget the Size column's total for every listed folder that holds one of
+   * `paths`, so the next refresh measures them again. For changes deep inside
+   * a subfolder, which the folder watcher doesn't see.
+   */
+  dropFolderSizesUnder: (paths: string[]) => void;
   openToolModal: (m: ToolModal) => void;
   closeToolModal: () => void;
 
@@ -295,6 +303,13 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
       }
     },
 
+    dropFolderSizesUnder: (paths) => {
+      const sizes = get().folderSizes;
+      const keep = Object.fromEntries(Object.entries(sizes)
+        .filter(([d]) => !paths.some(p => p === d || p.startsWith(`${d}/`))));
+      if (Object.keys(keep).length !== Object.keys(sizes).length) set({ folderSizes: keep });
+    },
+
     openToolModal: (m) => set({ toolModal: m }),
     closeToolModal: () => set({ toolModal: null }),
 
@@ -380,8 +395,7 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
 
     convertToPdf: async (paths) => {
       try {
-        const results: { source: string; output: string | null; warning: string | null; error: string | null }[] =
-          await invoke('convert_to_pdf', { paths });
+        const results = await convertToPdf(paths);
         const outPaths = results.map(r => r.output).filter((p): p is string => !!p);
         if (outPaths.length) {
           await journalCreated(outPaths, `Converted ${outPaths.length} file${outPaths.length !== 1 ? 's' : ''} to PDF`);
@@ -500,51 +514,56 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
      *  chains are fans, not pipes, since e.g. sanitize+to-pdf on the same
      *  source is the common case). */
     runWorkflow: async (paths, steps, onStep) => {
+      // A pipeline: each step works on what the previous one made. Files made
+      // along the way are moved to the Trash at the end, so only the results stay.
+      let cur = paths;
+      const made: string[] = [];
       let ok = true;
-      for (const step of steps) {
+      for (const step of wfOrder(steps)) {
         onStep?.(step, 'run');
         try {
+          const next: string[] = [];
+          const each = async (fn: (p: string) => Promise<string>) => {
+            for (const p of cur) next.push(wfPassThrough(step, p) ? p : await fn(p));
+          };
           switch (step) {
-            case 'ocr':
-              for (const p of paths) await invoke('ocr_searchable_pdf', { path: p });
-              break;
+            case 'ocr': await each(p => invoke<string>('ocr_searchable_pdf', { path: p })); break;
+            case 'pdfCompress': await each(p => invoke<string>('pdf_compress', { path: p, dpi: 120, quality: 0.6, targetKb: null })); break;
+            case 'stripMeta': await each(p => invoke<string>('image_strip_metadata', { path: p })); break;
+            case 'sanitize': await each(p => invoke<string>('sanitize_file', { path: p })); break;
+            case 'toJpg': await each(p => invoke<string>('image_convert', { path: p, format: 'jpeg', quality: 85, maxDim: null })); break;
+            case 'toPng': await each(p => invoke<string>('image_convert', { path: p, format: 'png', quality: null, maxDim: null })); break;
             case 'toPdf': {
-              const rs: { output: string | null; error: string | null }[] =
-                await invoke('convert_to_pdf', { paths });
-              if (rs.every(r => r.error)) throw new Error(rs[0]?.error ?? 'conversion failed');
+              const todo = cur.filter(p => !wfPassThrough(step, p));
+              const rs = todo.length ? await convertToPdf(todo) : [];
+              made.push(...rs.flatMap(r => (r.output ? [r.output] : [])));
+              const failed = rs.find(r => r.error);
+              if (failed) throw new Error(failed.error ?? 'conversion failed');
+              let k = 0;
+              for (const p of cur) next.push(wfPassThrough(step, p) ? p : rs[k++].output as string);
               break;
             }
-            case 'sanitize':
-              for (const p of paths) await invoke('sanitize_file', { path: p });
+            case 'zip':
+              next.push(await invoke<string>('compress_items', { paths: cur, destDir: dirname(cur[0]), level: 6, password: null }));
               break;
-            case 'pdfCompress':
-              for (const p of paths) await invoke('pdf_compress', { path: p, dpi: 120, quality: 0.6, targetKb: null });
-              break;
-            case 'stripMeta':
-              for (const p of paths) await invoke('image_strip_metadata', { path: p });
-              break;
-            case 'toJpg':
-              for (const p of paths) await invoke('image_convert', { path: p, format: 'jpeg', quality: 85, maxDim: null });
-              break;
-            case 'toPng':
-              for (const p of paths) await invoke('image_convert', { path: p, format: 'png', quality: null, maxDim: null });
-              break;
-            case 'zip': {
-              const dir = dirname(paths[0]);
-              await invoke('compress_items', { paths, destDir: dir, level: 6, password: null });
-              break;
-            }
             default:
               throw new Error(`unknown step "${step}"`);
           }
+          if (step !== 'toPdf') made.push(...next.filter(p => !cur.includes(p)));
+          cur = next;
           onStep?.(step, 'ok');
         } catch (e) {
           onStep?.(step, 'err', String(e));
           ok = false;
+          break; // later steps need this one's results
         }
       }
-      await get().refresh();
-      get().addToast(ok ? 'Workflow complete' : 'Workflow finished with errors', ok ? 'success' : 'error');
+      const finals = ok ? cur.filter(p => !paths.includes(p)) : made;
+      const between = ok ? made.filter(p => !finals.includes(p)) : [];
+      if (between.length) await invoke('trash_items', { paths: between }).catch(() => {});
+      await journalCreated(finals, ok
+        ? `Workflow done: ${finals.length === 1 ? `"${finals[0].split('/').pop()}"` : `${finals.length} new files`}`
+        : 'The workflow stopped at a step that failed. What it made so far is kept.', ok ? 'success' : 'info');
       return ok;
     },
 
@@ -620,6 +639,7 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
           void get().refreshJournal();
         }
         const trashedSet = new Set(trashed.map(([o]) => o));
+        get().dropFolderSizesUnder([...trashedSet]);
         const groups = get().dupeGroups
           .map(g => ({ ...g, paths: g.paths.filter(p => !trashedSet.has(p)) }))
           .filter(g => g.paths.length > 1);
@@ -670,6 +690,7 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
         const results: [string, string | null][] = await invoke('secure_delete', { paths, passes });
         const errs = results.filter(([, e]) => e);
         const ok = results.length - errs.length;
+        get().dropFolderSizesUnder(paths);
         await get().refresh();
         if (ok) get().addToast(`Securely deleted ${ok} file${ok !== 1 ? 's' : ''}`, 'success');
         if (errs.length) {

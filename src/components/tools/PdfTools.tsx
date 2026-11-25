@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
 import { formatSize } from '../../utils';
-import { Buttons, Field, Modal, ModeTabs, PasswordInput, PasswordMeter, SavesNote, Stepper, basename, outName } from './Modal';
+import { Buttons, Field, Modal, ModeTabs, OutName, PasswordInput, PasswordMeter, SavesNote, Stepper, basename, dirname, outName } from './Modal';
 import { PageImage, PagePicker, loadThumb, usePdfPages } from './PdfPages';
 import { cutsEvery, formatPages, groupsFromCuts, groupsSpec, pagesLabel } from './pages';
 
@@ -79,7 +79,8 @@ export function PdfExtractModal({ path, onClose }: { path: string; onClose: () =
       onClose={onClose}
       size="lg"
       note={n === 0 ? 'Click pages to pick them — drag across to pick several, Shift-click for a run.'
-        : each === 'each' && n > 1 ? <SavesNote count={n} /> : <SavesNote name={outName(path, 'pages', 'pdf')} />}
+        : each === 'each' && n > 1 ? <>Saves {n} PDFs next to the original: <OutName dir={dirname(path)} name={outName(path, `p${pages[0] + 1}`, 'pdf')} />, <OutName dir={dirname(path)} name={outName(path, `p${pages[1] + 1}`, 'pdf')} />{n > 2 ? '…' : ''}</>
+        : <SavesNote src={path} name={outName(path, 'pages', 'pdf')} />}
       footer={<Buttons onClose={onClose} busy={busy} disabled={!n} onRun={go}
         label={n ? (each === 'each' && n > 1 ? `Extract ${n} Files` : `Extract ${n} Page${n === 1 ? '' : 's'}`) : 'Extract'} />}
     >
@@ -130,7 +131,7 @@ export function PdfSplitModal({ path, onClose }: { path: string; onClose: () => 
       subtitle={sub(path, count)}
       onClose={onClose}
       size="lg"
-      note={files > 1 ? <>Saves {files} PDFs next to the original, named like <b>“{outName(path, groups[0].length > 1 ? `p${groups[0][0] + 1}-${groups[0][groups[0].length - 1] + 1}` : `p${groups[0][0] + 1}`, 'pdf')}”</b></> : 'Click between two pages to cut the PDF there.'}
+      note={files > 1 ? <>Saves {files} PDFs next to the original, named like <OutName dir={dirname(path)} name={outName(path, groups[0].length > 1 ? `p${groups[0][0] + 1}-${groups[0][groups[0].length - 1] + 1}` : `p${groups[0][0] + 1}`, 'pdf')} /></> : 'Click between two pages to cut the PDF there.'}
       footer={<Buttons onClose={onClose} busy={busy} disabled={files < 2} label={files > 1 ? `Split into ${files} Files` : 'Split'}
         onRun={() => void run('pdf_split', { path, mode: 'ranges', spec: groupsSpec(groups) }, 'Split', o => `Split into ${o.length} PDFs`)} />}
     >
@@ -146,7 +147,7 @@ export function PdfSplitModal({ path, onClose }: { path: string; onClose: () => 
       </div>
       <div className="sp-flow" style={{ maxHeight: 'min(50vh, 440px)' }} role="group" aria-label="Pages and cut points">
         {Array.from({ length: count }, (_, i) => (
-          <div key={i} style={{ display: 'contents' }}>
+          <div key={i} className="sp-unit">
             <div className="sp-page" style={{ ['--grp' as string]: GROUP_COLORS[(groupOf.get(i) ?? 0) % GROUP_COLORS.length] }}>
               <PageImage path={path} page={i} width={64} />
               <span className="pg-num">{i + 1}</span>
@@ -183,15 +184,32 @@ export function PdfPasswordModal({ path, onClose }: { path: string; onClose: () 
   const [pw2, setPw2] = useState('');
   const [owner, setOwner] = useState('');
   const [more, setMore] = useState(false);
+  const recordOutputs = useAppStore(s => s.recordOutputs);
+  const [unlocking, setUnlocking] = useState(false);
+  const [wrong, setWrong] = useState<string | null>(null);
   if (!info) return <Loading title="Password" path={path} onClose={onClose} err={err} />;
   if (info.encrypted) {
-    const go = () => { if (pw) void run('pdf_unlock', { path, password: pw }, 'Removed password from'); };
+    // A wrong password is answered here, next to the field, not in a toast.
+    const go = async () => {
+      if (!pw || unlocking) return;
+      setUnlocking(true);
+      setWrong(null);
+      try {
+        const out = await invoke<string>('pdf_unlock', { path, password: pw });
+        await recordOutputs([out], `Removed the password: saved "${basename(out)}"`);
+        onClose();
+      } catch (e) {
+        setWrong(/wrong password/i.test(String(e)) ? "That password isn't right. Check it and try again." : `Couldn't remove the password: ${String(e)}`);
+        setUnlocking(false);
+      }
+    };
     return (
       <Modal title="Remove Password" subtitle={basename(path)} onClose={onClose} size="sm"
-        note={<SavesNote name={outName(path, 'unlocked', 'pdf')} />}
-        footer={<Buttons onClose={onClose} busy={busy} disabled={!pw} label="Remove Password" onRun={go} />}>
+        note={<SavesNote src={path} name={outName(path, 'unlocked', 'pdf')} />}
+        footer={<Buttons onClose={onClose} busy={unlocking} disabled={!pw} label="Remove Password" onRun={() => void go()} />}>
         <div className="modal-text">Enter the current password once. The copy will open without one.</div>
-        <Field label="Current password" stack><PasswordInput value={pw} onChange={setPw} autoFocus onEnter={go} label="Current password" /></Field>
+        <Field label="Current password" stack><PasswordInput value={pw} onChange={v => { setPw(v); setWrong(null); }} autoFocus onEnter={() => void go()} label="Current password" /></Field>
+        {wrong && <div className="tool-hint hash-miss" role="alert">{wrong}</div>}
       </Modal>
     );
   }
@@ -199,7 +217,7 @@ export function PdfPasswordModal({ path, onClose }: { path: string; onClose: () 
   const go = () => { if (pw && pw === pw2) void run('pdf_protect', { path, password: pw, ownerPassword: owner || undefined }, 'Protected'); };
   return (
     <Modal title="Add a Password" subtitle={basename(path)} onClose={onClose} size="sm"
-      note={<SavesNote name={outName(path, 'protected', 'pdf')} />}
+      note={<SavesNote src={path} name={outName(path, 'protected', 'pdf')} />}
       footer={<Buttons onClose={onClose} busy={busy} disabled={!pw || pw !== pw2} label="Protect PDF" onRun={go} />}>
       <div className="modal-text">Anyone opening the copy will need this password. It's encrypted with AES, so don't lose it — it can't be recovered.</div>
       <Field label="Password" stack><PasswordInput value={pw} onChange={setPw} autoFocus label="Password" /></Field>
@@ -304,7 +322,7 @@ export function PdfStampModal({ path, onClose, initial }: { path: string; onClos
       subtitle={sub(path, count)}
       onClose={onClose}
       size="lg"
-      note={<SavesNote name={outName(path, suffix, 'pdf')} />}
+      note={<SavesNote src={path} name={outName(path, suffix, 'pdf')} />}
       footer={<Buttons onClose={onClose} busy={busy} disabled={empty || !chosen.length} onRun={apply}
         label={chosen.length === total ? 'Apply to All Pages' : `Apply to ${chosen.length} Page${chosen.length === 1 ? '' : 's'}`} />}
     >
@@ -322,7 +340,7 @@ export function PdfStampModal({ path, onClose, initial }: { path: string; onClos
                   ))}
                 </div>
               </Field>
-              <div className="st-row">
+              <div className="st-row st-row-top">
                 <Field label="Where" stack>
                   <div className="pos-grid" role="radiogroup" aria-label="Position">
                     {POSITIONS.map(p => {
@@ -399,7 +417,7 @@ export function PdfStampModal({ path, onClose, initial }: { path: string; onClos
                 else if (t.align === 'right') st.right = margin * scale;
                 else { st.left = '50%'; st.transform = 'translateX(-50%)'; }
                 if (t.vertical === 'top') st.top = margin * scale; else st.bottom = margin * scale;
-                return <span key={k} className="st-text" style={st}>{expandTokens(t.text, nOf(view), shownTotal, file)}</span>;
+                return <span key={k} className={`st-text${mode === 'numbers' ? ' st-picked' : ''}`} style={st}>{expandTokens(t.text, nOf(view), shownTotal, file)}</span>;
               })}
               {stamped && watermark && watermark.text.trim() && (
                 <span className="st-wm" style={{
@@ -410,7 +428,7 @@ export function PdfStampModal({ path, onClose, initial }: { path: string; onClos
               {mode === 'numbers' && POSITIONS.map(p => {
                 const [v, a] = p.split('-');
                 return (
-                  <button key={p} className={`st-spot${pos === p ? ' on' : ''}`} aria-label={`Put numbers ${p.replace('-', ' ')}`}
+                  <button key={p} className={`st-spot${pos === p ? ' on' : ''}${pos === p && stamped ? ' by-text' : ''}`} aria-label={`Put numbers ${p.replace('-', ' ')}`}
                     style={{ left: a === 'left' ? margin * scale + 11 : a === 'right' ? PW - margin * scale - 11 : PW / 2, top: v === 'top' ? margin * scale + 6 : (PW * ph / pw) - margin * scale - 6 }}
                     onClick={() => setPos(p)} />
                 );
@@ -556,7 +574,7 @@ export function PdfSignModal({ path, onClose }: { path: string; onClose: () => v
 
   return (
     <Modal title="Sign PDF" subtitle={sub(path, count)} onClose={onClose} size="xl" className="pdf-sign-modal"
-      note={sigUrl ? <>Drag the signature on the page to place it, and its corner to resize. <SavesNote name={outName(path, 'signed', 'pdf')} /></> : 'First draw or type your signature on the left.'}
+      note={sigUrl ? <>Drag the signature on the page to place it, and its corner to resize. <SavesNote src={path} name={outName(path, 'signed', 'pdf')} /></> : 'First draw or type your signature on the left.'}
       footer={<Buttons onClose={onClose} busy={busy} disabled={!sigUrl} label={allPages ? `Sign All ${count} Pages` : `Sign Page ${page + 1}`} onRun={apply} />}>
       <div className="sign-layout">
         <div className="sign-left">
@@ -679,7 +697,7 @@ export function PdfImagesModal({ path, onClose }: { path: string; onClose: () =>
   const stem = basename(path).replace(/\.[^.]+$/, '');
   return (
     <Modal title="Export Pages as Images" subtitle={sub(path, count)} onClose={onClose} size="lg"
-      note={n ? <>Saves {n === 1 ? 'an image' : `${n} images`} next to the original, named like <b>“{stem}-p001.{format === 'png' ? 'png' : 'jpg'}”</b></> : 'Pick at least one page.'}
+      note={n ? <>Saves {n === 1 ? 'an image' : `${n} images`} next to the original, named like <OutName dir={dirname(path)} name={`${stem}-p${String(Math.min(...sel) + 1).padStart(3, '0')}.${format === 'png' ? 'png' : 'jpg'}`} /></> : 'Pick at least one page.'}
       footer={<Buttons onClose={onClose} busy={busy} disabled={!n} onRun={go} label={n === 1 ? 'Export 1 Image' : `Export ${n} Images`} />}>
       <PagePicker path={path} count={count} value={sel} onChange={setSel} thumb={76} maxHeight="min(34vh, 300px)" />
       <div className="st-row">
@@ -754,7 +772,7 @@ export function PdfCropModal({ path, onClose }: { path: string; onClose: () => v
   const cursor: Record<string, string> = { tl: 'nwse-resize', br: 'nwse-resize', tr: 'nesw-resize', bl: 'nesw-resize', t: 'ns-resize', b: 'ns-resize', l: 'ew-resize', r: 'ew-resize' };
   return (
     <Modal title="Crop Margins" subtitle={sub(path, count)} onClose={onClose} size="lg"
-      note={<SavesNote name={outName(path, 'cropped', 'pdf')} />}
+      note={<SavesNote src={path} name={outName(path, 'cropped', 'pdf')} />}
       footer={<Buttons onClose={onClose} busy={busy} disabled={mode === 'manual' && tooBig} label="Crop All Pages"
         onRun={() => void run('pdf_crop', { path, margins: mode === 'auto' ? null : pts }, 'Cropped')} />}>
       <ModeTabs modes={[['auto', 'Trim white space automatically'], ['manual', 'Set the margins myself']] as const} value={mode} onChange={setMode} />
@@ -815,7 +833,7 @@ const PRESETS: { key: string; name: string; why: string; dpi: number; q: number 
   { key: 'balanced', name: 'Balanced', why: 'Good on screen at a fraction of the size.', dpi: 120, q: 60 },
   { key: 'high', name: 'High quality', why: 'Still fine to print. Saves less space.', dpi: 200, q: 85 },
 ];
-const TARGETS = [500, 1024, 2048, 5120, 10240, 25600];
+const TARGETS = [100, 200, 500, 1024, 2048, 5120, 10240, 25600];
 
 export function PdfCompressModal({ path, onClose }: { path: string; onClose: () => void }) {
   const pdfCompress = useAppStore(s => s.pdfCompress);
@@ -827,15 +845,17 @@ export function PdfCompressModal({ path, onClose }: { path: string; onClose: () 
   const go = async () => {
     setBusy(true);
     const p = PRESETS.find(x => x.key === preset)!;
-    const ok = await pdfCompress(path, p.dpi, p.q / 100, mode === 'target' ? targetKb : undefined);
+    const ok = await pdfCompress(path, p.dpi, p.q / 100, mode === 'target' ? tk : undefined);
     setBusy(false);
     if (ok) onClose();
   };
   const fmtKb = (k: number) => (k >= 1024 ? `${k / 1024} MB` : `${k} KB`);
   const targets = TARGETS.filter(k => !bytes || k * 1024 < bytes);
+  // The picked size, or the nearest one below the file when that isn't offered.
+  const tk = targets.includes(targetKb) ? targetKb : targets[targets.length - 1];
   return (
     <Modal title="Compress PDF" subtitle={`${basename(path)}${bytes ? ` · ${formatSize(bytes, false)}` : ''}`} onClose={onClose} size="md"
-      note={<SavesNote name={outName(path, 'compressed', 'pdf')} />}
+      note={<SavesNote src={path} name={outName(path, 'compressed', 'pdf')} />}
       footer={<Buttons onClose={onClose} busy={busy} busyLabel="Compressing…" label="Compress" onRun={() => void go()} disabled={mode === 'target' && !targets.length} />}>
       <ModeTabs modes={[['preset', 'Choose a quality'], ['target', 'Fit under a size']] as const} value={mode} onChange={setMode} />
       {mode === 'preset' ? (
@@ -853,7 +873,7 @@ export function PdfCompressModal({ path, onClose }: { path: string; onClose: () 
         <>
           <div className="chip-row" role="radiogroup" aria-label="Target size" style={{ margin: 0 }}>
             {targets.map(k => (
-              <button key={k} role="radio" aria-checked={targetKb === k} className={`chip${targetKb === k ? ' active' : ''}`} onClick={() => setTargetKb(k)}>
+              <button key={k} role="radio" aria-checked={tk === k} className={`chip${tk === k ? ' active' : ''}`} onClick={() => setTargetKb(k)}>
                 Under {fmtKb(k)}
               </button>
             ))}
@@ -861,7 +881,10 @@ export function PdfCompressModal({ path, onClose }: { path: string; onClose: () 
           <div className="tool-hint">Tries smaller and smaller versions until one fits. Common limits: email 25 MB, many upload forms 2–10 MB. Text won't be selectable in the copy.</div>
         </>
       ) : (
-        <div className="modal-text">This PDF is already smaller than 500 KB.</div>
+        <div className="modal-text">
+          At {bytes ? formatSize(bytes, false) : 'this size'} the PDF is already under every size limit.{' '}
+          <button className="link-btn" onClick={() => setMode('preset')}>Choose a quality</button> to try making it smaller anyway.
+        </div>
       )}
     </Modal>
   );
@@ -882,12 +905,16 @@ export function PdfFormModal({ path, onClose }: { path: string; onClose: () => v
   const [fields, setFields] = useState<FormField[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
+  const [initial, setInitial] = useState<Record<string, string>>({});
   const [flatten, setFlatten] = useState(false);
+  const [ask, setAsk] = useState(false);
   useEffect(() => {
     invoke<FormField[]>('pdf_form_fields', { path })
       .then(f => {
         setFields(f);
-        setValues(Object.fromEntries(f.map(x => [x.id, x.kind === 'checkbox' || x.kind === 'radio' ? String(x.checked) : x.value])));
+        const v = Object.fromEntries(f.map(x => [x.id, x.kind === 'checkbox' || x.kind === 'radio' ? String(x.checked) : x.value]));
+        setValues(v);
+        setInitial(v);
       })
       .catch(e => setErr(String(e)));
   }, [path]);
@@ -904,11 +931,17 @@ export function PdfFormModal({ path, onClose }: { path: string; onClose: () => v
   // Typing can start right away in the first box.
   const firstText = editable.find(f => !f.readOnly && (f.kind === 'text' || f.kind === 'choice'))?.id;
   const noFields = !!fields && !editable.length;
+  // Closing with typed answers asks first (Esc, ×, Cancel or a stray click outside).
+  const dirty = Object.keys(values).some(k => values[k] !== initial[k]);
+  const close = () => { if (dirty && !busy) setAsk(true); else onClose(); };
   return (
     <Modal title="Fill In Form" subtitle={`${basename(path)}${fields ? ` · ${editable.length} field${editable.length === 1 ? '' : 's'}, ${filled} filled` : ''}`}
-      onClose={onClose} size="lg"
-      note={noFields ? undefined : <SavesNote name={outName(path, 'filled', 'pdf')} />}
-      footer={noFields ? <button className="btn btn-primary" onClick={onClose}>OK</button> : <Buttons onClose={onClose} busy={busy} disabled={!editable.length} label="Save Filled Copy"
+      onClose={close} size="lg"
+      note={ask ? <b>Discard the answers you typed?</b> : noFields ? undefined : <SavesNote src={path} name={outName(path, 'filled', 'pdf')} />}
+      footer={ask ? <>
+        <button className="btn btn-ghost" onClick={() => setAsk(false)} autoFocus>Keep Editing</button>
+        <button className="btn btn-primary danger" onClick={onClose}>Discard</button>
+      </> : noFields ? <button className="btn btn-primary" onClick={onClose}>OK</button> : <Buttons onClose={close} busy={busy} disabled={!editable.length} label="Save Filled Copy"
         extra={<label className="tool-check" style={{ marginRight: 'auto' }}><input type="checkbox" checked={flatten} onChange={e => setFlatten(e.target.checked)} /> Lock answers</label>}
         onRun={() => void run('pdf_form_fill', { path, values, flatten }, 'Filled in')} />}>
       {err && <div className="modal-text">{err}</div>}

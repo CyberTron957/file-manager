@@ -4,7 +4,7 @@ import { useAppStore } from '../../store';
 import { formatSize, getFileType } from '../../utils';
 import type { FileEntry, ItemInfo } from '../../types';
 import { FileIcon } from '../FileIcon';
-import { Field, Modal, PasswordInput, PasswordMeter, Stepper, basename, dirname, extOf, shortDir } from './Modal';
+import { Field, Modal, OutName, PasswordInput, PasswordMeter, Stepper, basename, dirname, extOf, shortDir, useFreeName } from './Modal';
 
 /**
  * File and folder dialogs: what's using space, large & old files, sort into
@@ -610,6 +610,8 @@ export function SplitFileModal({ path, onClose }: { path: string; onClose: () =>
   const parts = bytes && partBytes ? Math.ceil(bytes / partBytes) : 0;
   const last = parts ? bytes - partBytes * (parts - 1) : 0;
   const ext = (i: number) => `.${String(i).padStart(3, '0')}`;
+  // split_file refuses to overwrite: say so before the click, not after.
+  const taken = useFreeName(dirname(path), `${name}${ext(1)}`) !== `${name}${ext(1)}`;
 
   const run = async () => {
     setBusy(true);
@@ -620,10 +622,11 @@ export function SplitFileModal({ path, onClose }: { path: string; onClose: () =>
 
   return (
     <Modal title="Split into Parts" subtitle={<>{name}{bytes ? ` · ${size(bytes)}` : ''}</>} onClose={onClose} size="md" className="ft-modal"
-      note={parts >= 2 ? <>Saves <b>“{name}{ext(1)}”</b> to <b>“{ext(parts)}”</b> next to the original, which stays as it is.</> : 'Choose a part size smaller than the file.'}
+      note={taken ? <b className="hash-miss">“{name}{ext(1)}” already exists here. Move or rename the old parts first.</b>
+        : parts >= 2 ? <>Saves <b>“{name}{ext(1)}”</b> to <b>“{ext(parts)}”</b> next to the original, which stays as it is.</> : 'Choose a part size smaller than the file.'}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || parts < 2} onClick={() => void run()}>
+        <button className="btn btn-primary" disabled={busy || parts < 2 || taken} onClick={() => void run()}>
           {busy ? 'Splitting…' : parts >= 2 ? `Split into ${parts} Parts` : 'Split'}
         </button>
       </>}>
@@ -807,7 +810,7 @@ export function EncryptDmgModal({ paths, onClose }: { paths: string[]; onClose: 
   return (
     <Modal title="Encrypt into a Disk Image" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'item')}
       onClose={onClose} size="md" className="ft-modal"
-      note={<>Saves <b>“{vol}.dmg”</b> next to the originals, which stay as they are.</>}
+      note={<>Saves <OutName dir={dirname(paths[0])} name={`${vol}.dmg`} /> next to the {paths.length === 1 ? 'original, which stays' : 'originals, which stay'} as {paths.length === 1 ? 'it is' : 'they are'}.</>}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary" disabled={busy || !ok} onClick={() => void run()}>{busy ? 'Encrypting…' : 'Create Disk Image'}</button>

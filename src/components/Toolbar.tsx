@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useAppStore } from '../store';
 import { AgentMenu } from './AgentMenu';
+import { folderMenu } from './PathBar';
 import type { GroupBy } from '../types';
 
 /** Folder name used as the Finder-style window title. */
@@ -99,7 +100,8 @@ export function Toolbar() {
           type="button"
           className="toolbar-title"
           onClick={handleTitleClick}
-          title={`${currentPath} — click to edit (⌘L)`}
+          onContextMenu={folderMenu}
+          title={`${currentPath} — click to edit (⌘L), right-click for this folder's menu and Folder Tools`}
           aria-label={`${dirTitle(currentPath)} — edit path`}
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="var(--color-folder)" aria-hidden="true">

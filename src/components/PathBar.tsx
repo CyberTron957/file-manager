@@ -21,6 +21,16 @@ export function PathBar() {
   );
 }
 
+/**
+ * Right-click on the current folder (window title or last crumb): the same
+ * menu as empty space in the list, which a full folder may not have.
+ */
+export function folderMenu(e: React.MouseEvent) {
+  e.preventDefault();
+  e.stopPropagation();
+  useAppStore.getState().setContextMenu({ x: e.clientX, y: e.clientY, targetPath: null });
+}
+
 /** The crumb trail itself, shared by the path bar and the compact status bar. */
 export function Breadcrumbs() {
   const currentPath = useAppStore(s => s.currentPath);
@@ -58,9 +68,10 @@ export function Breadcrumbs() {
               type="button"
               className={`breadcrumb-item${isDrop(partPath) ? ' drop-target' : ''}`}
               data-drop-path={partPath}
-              title={partPath}
+              title={last ? `${partPath} — right-click for this folder's menu and Folder Tools` : partPath}
               aria-current={last ? 'page' : undefined}
               onClick={() => navigate(partPath)}
+              onContextMenu={last ? folderMenu : undefined}
             >
               {part}
             </button>

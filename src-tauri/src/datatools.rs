@@ -750,6 +750,15 @@ fn stats_of(text: &str) -> TextStats {
             in_para = true;
         }
     }
+    // No blank lines at all: one paragraph per line, as word processors save
+    // it, except that hard-wrapped prose (lines ending mid-sentence) is joined.
+    if paragraphs == 1 {
+        let ends = |l: &str| l.trim_end().ends_with(['.', '!', '?', ':', '…', '"', '”', '\'', '’', ')', '。', '！', '？']);
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        if lines.len() > 1 {
+            paragraphs = lines.iter().enumerate().filter(|(i, l)| ends(l) || *i == lines.len() - 1).count();
+        }
+    }
     // A sentence ends at . ! ? (or runs of them) followed by space or EOF.
     let chars: Vec<char> = text.chars().collect();
     let mut sentences = 0;
@@ -1476,6 +1485,14 @@ mod tests {
         assert!(s.find("\"c\"").unwrap() < s.find("\"d\"").unwrap());
         let m = rt(data_format(j.to_string_lossy().into(), "minify".into())).unwrap();
         assert_eq!(std::fs::read_to_string(m).unwrap(), "{\"b\":[1,2],\"a\":{\"d\":1,\"c\":2}}\n");
+    }
+
+    #[test]
+    fn paragraphs_without_blank_lines() {
+        // One per line, as word processors and notes apps save text.
+        assert_eq!(stats_of("First thought.\nSecond thought!\nThird one?\n").paragraphs, 3);
+        // Hard-wrapped prose stays one paragraph per sentence run.
+        assert_eq!(stats_of("This sentence is wrapped\nacross two lines.\nAnother one.").paragraphs, 2);
     }
 
     #[test]

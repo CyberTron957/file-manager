@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
 import { formatSize, getFileType } from '../../utils';
+import { wfOrder, wfPassThrough, wfStepName, wfZipName } from '../../store/workflow';
+import { tokens } from './textDiff';
 import type { ArchiveAnalysis, DocDiff, FileEntry, HashEntry, MetaGroup, RenamePreviewItem, RenameRule } from '../../types';
 import { FileIcon } from '../FileIcon';
-import { Field, Modal, ModeTabs, PasswordInput, Stepper, basename, dirname, extOf, outName, shortDir } from './Modal';
+import { Field, Modal, ModeTabs, OutName, PasswordInput, Stepper, basename, dirname, extOf, outName, shortDir } from './Modal';
 
 /**
  * The general file dialogs: batch rename, redact, compare documents, OCR and
@@ -16,6 +18,12 @@ const plural = (n: number, word: string, many = `${word}s`) => `${n.toLocaleStri
 const size = (n: number) => formatSize(n, false);
 const kindOf = (name: string, isDir = false) => getFileType({ is_dir: isDir, ext: extOf(name) } as FileEntry);
 const stemOf = (p: string) => basename(p).replace(/\.[^.]+$/, '');
+/** The folder name extract_archive unpacks into: the name minus ".zip", ".tar.gz" and the like. */
+const archiveStem = (p: string) => {
+  const b = basename(p);
+  const m = /\.(tar\.gz|tar\.bz2|tar\.xz|tgz|tbz2|txz)$/i.exec(b);
+  return m ? b.slice(0, m.index) : stemOf(p) || 'Archive';
+};
 
 function Loading({ text }: { text: string }) {
   return <div className="ft-loading"><div className="spinner" />{text}</div>;
@@ -70,9 +78,13 @@ function useCopy() {
 }
 
 /** Write `text` to `out`, record it for ⌘Z, refresh. */
-async function saveText(out: string, text: string): Promise<boolean> {
+/** Write `text` to `want`, or to "… copy.txt" when that name is taken, so nothing is overwritten. */
+async function saveText(want: string, text: string): Promise<boolean> {
   const { addToast, refresh } = useAppStore.getState();
   try {
+    const dir = dirname(want);
+    const [free] = await invoke<string[]>('free_names', { dir, names: [basename(want)] });
+    const out = `${dir}/${free || basename(want)}`;
     await invoke('write_text_file', { path: out, content: text, expectedModified: null });
     void invoke('journal_record', { op: { kind: 'create', items: [[out, false]] } }).catch(() => {});
     await refresh();
@@ -321,7 +333,7 @@ export function PdfRedactModal({ path, onClose }: { path: string; onClose: () =>
 
   return (
     <Modal title="Black Out Text" subtitle={basename(path)} onClose={onClose} size="md" className="ft-modal"
-      note={<>Saves <b>“{outName(path, 'redacted', 'pdf')}”</b> next to the original, which isn't changed.</>}
+      note={<>Saves <OutName dir={dirname(path)} name={outName(path, 'redacted', 'pdf')} /> next to the original, which isn't changed.</>}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary danger" disabled={busy || !all.length} onClick={() => void run()}>
@@ -421,6 +433,54 @@ export function foldDiff(lines: DocDiff['lines'], all: boolean, opened: Readonly
   return out;
 }
 
+type Seg = { text: string; changed: boolean };
+
+/**
+ * Which words changed between an old and a new version of a line, or null
+ * when the lines have too little in common for word marks to help.
+ */
+export function wordMarks(a: string, b: string): [Seg[], Seg[]] | null {
+  const ta = tokens(a), tb = tokens(b);
+  const n = ta.length, m = tb.length;
+  if (!n || !m || n * m > 60000) return null;
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = ta[i] === tb[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const ca = ta.map(() => true), cb = tb.map(() => true);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (ta[i] === tb[j]) { ca[i] = false; cb[j] = false; i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) i++; else j++;
+  }
+  const words = (t: string[]) => t.filter(x => x.trim()).length;
+  const common = ta.filter((x, i) => !ca[i] && x.trim()).length;
+  if (common / Math.max(words(ta), words(tb), 1) < 0.35) return null;
+  const segs = (t: string[], c: boolean[]) => t.reduce<Seg[]>((out, x, i) => {
+    const changed = c[i] && !!x.trim();
+    const last = out[out.length - 1];
+    // A space between two changed words joins them into one mark.
+    if (last && (last.changed === changed || (!x.trim() && last.changed && c[i + 1]))) last.text += x;
+    else out.push({ text: x, changed });
+    return out;
+  }, []);
+  return [segs(ta, ca), segs(tb, cb)];
+}
+
+/** Word marks for each line of a chunk: a run of removed lines followed by added ones pairs up line by line. */
+function chunkMarks(lines: DocDiff['lines']): (Seg[] | null)[] {
+  const out: (Seg[] | null)[] = lines.map(() => null);
+  for (let i = 0; i < lines.length;) {
+    if (lines[i].tag !== 'removed') { i++; continue; }
+    let r = i;
+    while (r < lines.length && lines[r].tag === 'removed') r++;
+    let a = r;
+    while (a < lines.length && lines[a].tag === 'added') a++;
+    for (let k = 0; k < Math.min(r - i, a - r); k++) {
+      const m = wordMarks(lines[i + k].text, lines[r + k].text);
+      if (m) { out[i + k] = m[0]; out[r + k] = m[1]; }
+    }
+    i = a;
+  }
+  return out;
+}
+
 export function CompareModal({ paths, onClose }: { paths: [string, string]; onClose: () => void }) {
   const [diff, setDiff] = useState<DocDiff | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -466,12 +526,15 @@ export function CompareModal({ paths, onClose }: { paths: [string, string]; onCl
           <div className="ft-list cd-list">
             {chunks.map((c, ci) => c.kind === 'gap' ? (
               <button key={ci} className="cd-gap" onClick={() => setOpened(o => new Set(o).add(c.start))} title="Show these lines">⋯ {plural(c.count, 'unchanged line')}</button>
-            ) : c.lines.map((l, i) => (
-              <div key={`${ci}-${i}`} className={`diff-line ${l.tag}`}>
-                <span className="diff-sign">{l.tag === 'added' ? '+' : l.tag === 'removed' ? '−' : ' '}</span>
-                <span className="diff-text">{l.text || ' '}</span>
-              </div>
-            )))}
+            ) : (() => {
+              const marks = chunkMarks(c.lines);
+              return c.lines.map((l, i) => (
+                <div key={`${ci}-${i}`} className={`diff-line ${l.tag}`}>
+                  <span className="diff-sign">{l.tag === 'added' ? '+' : l.tag === 'removed' ? '−' : ' '}</span>
+                  <span className="diff-text">{marks[i] ? marks[i]!.map((sg, k) => (sg.changed ? <mark key={k}>{sg.text}</mark> : sg.text)) : (l.text || ' ')}</span>
+                </div>
+              ));
+            })())}
           </div>
         </>
       )}
@@ -492,7 +555,7 @@ export function OcrTextModal({ path, text, onClose }: { path: string; text: stri
   const out = `${path.replace(/\.[^.]+$/, '')} ocr.txt`;
   return (
     <Modal title="Text Found in Image" subtitle={basename(path)} onClose={onClose} size="lg" className="ft-modal"
-      note={<>{plural(wordCount(text), 'word')} · Save writes <b>“{basename(out)}”</b> next to the original.</>}
+      note={<>{plural(wordCount(text), 'word')} · Save writes <OutName dir={dirname(out)} name={basename(out)} /> next to the original.</>}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Close</button>
         <button className="btn btn-ghost" disabled={!text.trim()} onClick={() => copy(text, 'Copied the text')}>Copy Text</button>
@@ -529,7 +592,7 @@ export function TranscribeModal({ path, onClose }: { path: string; onClose: () =
 
   return (
     <Modal title="Transcript" subtitle={basename(path)} onClose={onClose} size="lg" className="ft-modal"
-      note={ready ? <>{plural(wordCount(text), 'word')} · Saves next to the original as <b>“{basename(out)}”</b> or subtitles (.srt).</> : 'Runs on this Mac; nothing is uploaded.'}
+      note={ready ? <>{plural(wordCount(text), 'word')} · Saves next to the original as <OutName dir={dirname(out)} name={basename(out)} /> or subtitles (.srt).</> : 'Runs on this Mac; nothing is uploaded.'}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Close</button>
         {ready && <>
@@ -581,7 +644,7 @@ export function MetaModal({ path, onClose }: { path: string; onClose: () => void
 
   return (
     <Modal title="Hidden Details" subtitle={basename(path)} onClose={onClose} size="lg" className="ft-modal"
-      note={<>Clean Copy saves <b>“{outName(path, 'clean')}”</b> without any of this. The original keeps it.</>}
+      note={<>Clean Copy saves <OutName dir={dirname(path)} name={outName(path, 'clean')} /> without any of this. The original keeps it.</>}
       footer={<>
         <button className="btn btn-ghost" disabled={!groups} onClick={() => copy(asText, 'Copied all details')}>Copy All</button>
         <button className="btn btn-ghost" onClick={onClose}>Close</button>
@@ -700,12 +763,38 @@ const WF_STEPS: WfStep[] = [
 ];
 const IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tiff', 'tif', 'heic', 'heif', 'webp', 'avif']);
 
+/**
+ * The name the workflow leaves for the first file (or the ZIP): each step's
+ * output name in turn, checked against the disk for "copy" de-duplication.
+ */
+function useWorkflowResult(paths: string[], order: string[]): string | null {
+  const steps = wfOrder(order);
+  const key = `${paths.join('\n')}\0${steps.join(',')}`;
+  const [res, setRes] = useState<{ key: string; name: string } | null>(null);
+  useEffect(() => {
+    if (!steps.length || !paths.length) return;
+    let live = true;
+    const free = async (dir: string, name: string) => `${dir}/${(await invoke<string[]>('free_names', { dir, names: [name] }))[0] || name}`;
+    void (async () => {
+      let cur = paths[0];
+      for (const step of steps) {
+        if (step === 'zip') cur = await free(dirname(cur), paths.length === 1 ? wfZipName([cur]) : wfZipName(paths));
+        else if (!wfPassThrough(step, cur)) cur = await free(dirname(cur), wfStepName(step, cur));
+      }
+      if (live) setRes({ key, name: basename(cur) });
+    })().catch(() => {});
+    return () => { live = false; };
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return res?.key === key ? res.name : null;
+}
+
 export function WorkflowModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const { runWorkflow } = useAppStore();
   const exts = paths.map(extOf);
   const allPdf = exts.length > 0 && exts.every(e => e === 'pdf');
   const allImg = exts.length > 0 && exts.every(e => IMG_EXTS.has(e));
-  const applicable = WF_STEPS.filter(s => s.forExts === 'any' || (s.forExts === 'pdf' && allPdf) || (s.forExts === 'img' && allImg));
+  const applicable = WF_STEPS.filter(s => (s.forExts === 'any' || (s.forExts === 'pdf' && allPdf) || (s.forExts === 'img' && allImg))
+    && !(s.id === 'toPdf' && allPdf));
 
   // An array, not a set: steps run in the order they were picked.
   const [order, setOrder] = useState<string[]>([]);
@@ -714,7 +803,10 @@ export function WorkflowModal({ paths, onClose }: { paths: string[]; onClose: ()
   const [running, setRunning] = useState(false);
   const [done, setDone] = useState(false);
 
-  const toggle = (id: string) => setOrder(o => (o.includes(id) ? o.filter(x => x !== id) : [...o, id]));
+  // ZIP stays last: it bundles what the other steps made.
+  const toggle = (id: string) => setOrder(o => (o.includes(id) ? o.filter(x => x !== id) : wfOrder([...o, id])));
+  const result = useWorkflowResult(paths, order);
+  const zips = order.includes('zip');
   const run = async () => {
     setRunning(true);
     setDone(false);
@@ -730,7 +822,8 @@ export function WorkflowModal({ paths, onClose }: { paths: string[]; onClose: ()
 
   return (
     <Modal title="Workflow" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'file')} onClose={onClose} size="md" className="ft-modal"
-      note={order.length ? <>Runs <b>{order.map(id => WF_STEPS.find(s => s.id === id)?.label).join(' → ')}</b>. New files go next to the originals.</> : 'Tick steps in the order they should run.'}
+      note={!order.length ? 'Tick steps in the order they should run. Each step works on what the one before it made.'
+        : <>Leaves {result ? <b>“{result}”</b> : 'a new file'}{paths.length > 1 && !zips ? ` and ${plural(paths.length - 1, 'more file')} like it` : ''} next to the {paths.length > 1 ? 'originals' : 'original'}.{order.length > 1 ? ' Files made in between go to the Trash.' : ''}</>}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>{done ? 'Close' : 'Cancel'}</button>
         <button className="btn btn-primary" disabled={running || order.length === 0} onClick={() => void run()}>
@@ -832,7 +925,7 @@ export function ToPdfModal({ paths, onClose }: { paths: string[]; onClose: () =>
   const office = paths.some(p => OFFICE.has(extOf(p)));
   return (
     <Modal title="Convert to PDF" subtitle={plural(paths.length, 'file')} onClose={onClose} size="md" className="ft-modal"
-      note={paths.length === 1 ? <>Saves <b>“{stemOf(paths[0])}.pdf”</b> next to the original.</> : <>Saves a PDF next to each file. The originals stay.</>}
+      note={paths.length === 1 ? <>Saves <OutName dir={dirname(paths[0])} name={`${stemOf(paths[0])}.pdf`} /> next to the original.</> : <>Saves a PDF next to each file. The originals stay.</>}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary" disabled={busy} onClick={() => void run()}>{busy ? 'Converting…' : paths.length === 1 ? 'Convert' : `Convert ${paths.length} Files`}</button>
@@ -985,7 +1078,7 @@ export function CompressModal({ paths, onClose }: { paths: string[]; onClose: ()
 
   return (
     <Modal title="Compress" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'item')} onClose={onClose} size="md" className="ft-modal"
-      note={<>Saves <b>“{name}”</b> in this folder{srcTotal ? ` · ${size(srcTotal)} of files before compressing` : ''}.</>}
+      note={<>Saves <OutName dir={currentPath} name={name} /> in this folder{srcTotal ? ` · ${size(srcTotal)} of files before compressing` : ''}.</>}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary" disabled={busy || (lock && canLock && !password)} onClick={() => void run()}>{busy ? 'Compressing…' : `Create ${format.toUpperCase()}`}</button>
@@ -1023,6 +1116,7 @@ export function ArchiveInfoModal({ path, onClose }: { path: string; onClose: () 
   const [info, setInfo] = useState<ArchiveAnalysis | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [only, setOnly] = useState<string | null>(null);
 
   useEffect(() => {
     let dead = false;
@@ -1035,9 +1129,12 @@ export function ArchiveInfoModal({ path, onClose }: { path: string; onClose: () 
   const saved = info && info.uncompressed_size > 0 ? Math.round((1 - info.archive_size / info.uncompressed_size) * 100) : 0;
   const extract = async () => { setBusy(true); await extractArchive(path); setBusy(false); onClose(); };
 
+  const typeOf = (f: string) => { const b = f.split('/').pop() ?? f; const i = b.lastIndexOf('.'); return i > 0 ? b.slice(i + 1).toLowerCase() : '(none)'; };
+  const shown = info ? (only === null ? info.files : info.files.filter(([f]) => typeOf(f) === only)) : [];
+
   return (
     <Modal title="What's in This Archive" subtitle={basename(path)} onClose={onClose} size="md" className="ft-modal"
-      note="Extract unpacks it into a new folder next to the archive."
+      note={<>Extract unpacks it into a new folder, <OutName dir={dirname(path)} name={archiveStem(path)} />, next to the archive.</>}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Close</button>
         <button className="btn btn-primary" disabled={busy || !info} onClick={() => void extract()}>{busy ? 'Extracting…' : 'Extract'}</button>
@@ -1050,9 +1147,31 @@ export function ArchiveInfoModal({ path, onClose }: { path: string; onClose: () 
             <div><b>{size(info.uncompressed_size)}</b><span>unpacked</span></div>
             <div><b>{size(info.archive_size)}</b><span>{saved > 0 ? `packed · ${saved}% smaller` : 'packed'}</span></div>
           </div>
-          {info.top_types.length > 0 && (
-            <div className="chip-row" style={{ margin: 0 }}>
-              {info.top_types.map(([t, n]) => <span key={t} className="ed-item"><FileIcon type={kindOf(`x.${t}`)} size={14} /><span>{t || 'no extension'} · {n}</span></span>)}
+          {info.files.length > 0 && (
+            <div className="ar-files-wrap">
+              {info.top_types.length > 1 && (
+                <div className="chip-row ar-types" role="group" aria-label="Show only one kind">
+                  <button className={`chip${only === null ? ' active' : ''}`} aria-pressed={only === null} onClick={() => setOnly(null)}>All · {info.file_count.toLocaleString()}</button>
+                  {info.top_types.map(([t, n]) => (
+                    <button key={t} className={`chip${only === t ? ' active' : ''}`} aria-pressed={only === t} onClick={() => setOnly(only === t ? null : t)}>
+                      <FileIcon type={kindOf(`x.${t}`)} size={13} />{t === '(none)' ? 'no extension' : t} · {n}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <ul className="ar-files" aria-label="Files inside">
+                {shown.map(([f, sz]) => {
+                  const cut = f.lastIndexOf('/');
+                  return (
+                    <li key={f} title={f}>
+                      <FileIcon type={kindOf(f)} size={14} />
+                      <span className="ar-file-name">{cut >= 0 && <span className="ar-file-dir">{f.slice(0, cut + 1)}</span>}{f.slice(cut + 1)}</span>
+                      <small>{size(sz)}</small>
+                    </li>
+                  );
+                })}
+              </ul>
+              {info.file_count > info.files.length && <div className="tool-hint">Showing the first {info.files.length.toLocaleString()} of {info.file_count.toLocaleString()} files.</div>}
             </div>
           )}
           {info.flags.length === 0 ? (

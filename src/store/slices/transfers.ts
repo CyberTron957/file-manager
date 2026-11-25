@@ -175,6 +175,8 @@ export const createTransfersSlice: SliceCreator<TransfersSlice> = (set, get) => 
         // Landed paths land in the listing only if we're looking at them —
         // and the entries must be refreshed before checking which arrived.
         if (p.moved.length) {
+          // Dropped into a subfolder of this listing: its total changed.
+          get().dropFolderSizesUnder(p.moved);
           await get().refresh();
           const s = get();
           if (p.destDir === s.currentPath) {
@@ -237,7 +239,8 @@ export const createTransfersSlice: SliceCreator<TransfersSlice> = (set, get) => 
     try {
       const label: string = await invoke('undo_op');
       s.addToast(label, 'info');
-      await s.refresh();
+      // It may have put things back deep inside a subfolder: measure folders again.
+      await s.refresh({ force: true });
     } catch (e) {
       s.addToast(`Undo failed: ${String(e)}`, 'error');
     }
@@ -249,7 +252,8 @@ export const createTransfersSlice: SliceCreator<TransfersSlice> = (set, get) => 
     try {
       const label: string = await invoke('redo_op');
       s.addToast(label, 'info');
-      await s.refresh();
+      // It may have put things back deep inside a subfolder: measure folders again.
+      await s.refresh({ force: true });
     } catch (e) {
       s.addToast(`Redo failed: ${String(e)}`, 'error');
     }

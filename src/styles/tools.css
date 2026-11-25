@@ -467,10 +467,10 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 }
 .tool-note {
   flex: 1; min-width: 0; font-size: 11.5px; color: var(--text-muted); line-height: 1.35;
-  overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
 }
 .tool-note b { font-weight: 500; color: var(--text-secondary); }
-.tool-foot-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.tool-foot-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .tool-field-stack { flex-direction: column; align-items: stretch; gap: 5px; }
 .tool-field-stack .tool-field-label { font-size: 11.5px; font-weight: 500; color: var(--text-secondary); }
 
@@ -610,7 +610,9 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 
 /* ── Data & text dialogs ── */
 .dp-filter { flex: 1; min-width: 160px; max-width: 320px; padding-top: 4px; padding-bottom: 4px; }
-.data-preview-modal .data-table-wrap { flex: 1; min-height: 0; }
+/* As tall as the table needs (a 3-row file shouldn't sit in a screen-high box), up to the window. */
+.tool-modal.tool-modal-xl.data-preview-modal { height: auto; }
+.data-preview-modal .data-table-wrap { flex: 0 1 auto; min-height: 80px; max-height: none; }
 .data-preview-modal .tool-body { overflow: hidden; }
 .data-table thead th { position: sticky; top: 0; z-index: 1; }
 .validate-card { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: 10px; background: var(--bg-raised); font-size: 13px; }
@@ -782,6 +784,14 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 .ar-stats > div { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 10px; background: var(--bg-raised); }
 .ar-stats b { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .ar-stats span { font-size: 11px; color: var(--text-muted); }
+.ar-files-wrap { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
+.ar-types { margin: 0; }
+.ar-types .chip { display: inline-flex; align-items: center; gap: 5px; }
+.ar-files { list-style: none; margin: 0; padding: 4px 0; max-height: 220px; overflow-y: auto; border-radius: 10px; background: var(--bg-raised); }
+.ar-files li { display: flex; align-items: center; gap: 8px; padding: 3px 12px; font-size: 12.5px; }
+.ar-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ar-file-dir { color: var(--text-muted); }
+.ar-files small { color: var(--text-muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .ar-flags { border-radius: 10px; overflow: hidden; border: 1px solid color-mix(in srgb, #ff9f0a 35%, transparent); }
 .ar-flags-head { padding: 8px 12px; font-size: 12.5px; font-weight: 500; background: color-mix(in srgb, #ff9f0a 14%, transparent); }
 .ar-flag { display: flex; align-items: center; gap: 10px; padding: 5px 12px; font-size: 12px; border-top: 1px solid var(--border-subtle, var(--border)); }
@@ -817,3 +827,24 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 .modal .modal-input.sign-typed::placeholder { color: #9a9aa0; font-family: var(--font-ui); font-size: 15px; }
 /* Crop margins: labels share one width so the boxes line up. */
 .crop-fields .tool-field-label { width: 52px; }
+
+/* A context submenu taller than the window scrolls its items between ▲ / ▼
+   rows, so nothing slides under them (ContextMenu.tsx Submenu). */
+.ctx-submenu { display: flex; flex-direction: column; }
+.ctx-submenu-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.ctx-scroll-arrow {
+  flex: none; display: flex; align-items: center; justify-content: center; height: 18px;
+  color: var(--text-secondary); cursor: default;
+}
+.ctx-scroll-arrow.up svg { transform: rotate(180deg); }
+
+/* Tool dialogs hang from a fixed point near the top, like a macOS sheet, so
+   when their content changes (a tab, a drill-in, results arriving) they grow
+   or shrink downward instead of jumping to re-center. Full-window ones stay. */
+.modal-backdrop:has(> .tool-modal-framed:not(.tool-modal-xl)) { align-items: flex-start; padding-top: min(12vh, 96px); }
+.modal-backdrop > .tool-modal-framed:not(.tool-modal-xl) { max-height: calc(100vh - min(12vh, 96px) - 16px); }
+
+/* Compare Documents: the words that changed inside a changed line. */
+.diff-line mark { color: inherit; border-radius: 3px; padding: 0 1px; }
+.diff-line.removed mark { background: color-mix(in srgb, var(--g-del, #ff453a) 34%, transparent); text-decoration: line-through; text-decoration-thickness: 1px; }
+.diff-line.added mark { background: color-mix(in srgb, var(--g-add, #30d158) 34%, transparent); }

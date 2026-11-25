@@ -317,6 +317,8 @@ export interface ArchiveAnalysis {
   archive_size: number;
   top_types: [string, number][];
   flags: ArchiveFlag[];
+  /** [path inside the archive, size] of the first 2000 files. */
+  files: [string, number][];
 }
 
 /** Which tool dialog is open; `null` when none. */

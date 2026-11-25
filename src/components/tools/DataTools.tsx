@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
 import { useAppStore } from '../../store';
-import { Buttons, Field, Modal, ModeTabs, basename, extOf } from './Modal';
+import { markdownHtml } from '../../markdown';
+import { type DiffOp, tokenDiff } from './textDiff';
+import { Buttons, Field, Modal, ModeTabs, OutName, basename, dirname, extOf } from './Modal';
 
 /**
  * Data and text dialogs: table preview + convert, validate, word count,
@@ -79,7 +79,7 @@ export function DataPreviewModal({ path, onClose }: { path: string; onClose: () 
       onClose={onClose}
       size="xl"
       className="data-preview-modal"
-      note={<>Convert saves a copy next to the original{data && data.sheets.length > 1 ? ' (each sheet becomes its own CSV)' : ''}.</>}
+      note={<>Convert saves a copy next to the original{data && data.sheets.length > 1 ? ' (each sheet becomes its own CSV)' : ''}{q ? ', with every row, not just the ones the filter shows' : ''}.</>}
       footer={
         <>
           <span className="tool-hint">Convert to</span>
@@ -265,7 +265,7 @@ export function TextStatsModal({ paths, onClose }: { paths: string[]; onClose: (
             {([
               ['Words', fmtNum(t.words)], ['Characters', fmtNum(t.characters)], ['Without spaces', fmtNum(t.charactersNoSpaces)],
               ['Sentences', fmtNum(t.sentences)], ['Paragraphs', fmtNum(t.paragraphs)], ['Reading time', readingTime(t.readingMinutes)],
-              ['Speaking time', readingTime(t.words / 130)], ['Pages', `≈ ${Math.max(1, Math.round(t.words / 500 * 10) / 10)} single · ${Math.max(1, Math.round(t.words / 250 * 10) / 10)} double`],
+              ['Speaking time', readingTime(t.words / 130)], ['Pages', `≈ ${pagesOf(t.words / 500)} single · ${pagesOf(t.words / 250)} double`],
             ] as const).map(([k, v]) => (
               <div key={k} className="stats-cell"><div className={`stats-num${String(v).length > 12 ? ' small' : ''}`}>{v}</div><div className="tool-hint">{k}</div></div>
             ))}
@@ -312,6 +312,9 @@ const ENCODINGS: [string, string][] = [
   ['windows-1251', 'Cyrillic (Windows-1251)'], ['shift_jis', 'Japanese (Shift JIS)'], ['euc-jp', 'Japanese (EUC-JP)'],
   ['gbk', 'Chinese Simplified (GBK)'], ['gb18030', 'Chinese (GB18030)'], ['big5', 'Chinese Traditional (Big5)'], ['euc-kr', 'Korean (EUC-KR)'],
 ];
+/** A page estimate to the nearest half page, both columns rounded the same way. */
+export const pagesOf = (n: number) => (n < 0.75 ? 'under 1' : String(Math.round(n * 2) / 2).replace(/\.5$/, '½'));
+
 const ENDING_NAMES: Record<string, string> = { lf: 'LF (macOS/Linux)', crlf: 'CRLF (Windows)', cr: 'CR (classic Mac)', mixed: 'mixed', none: 'single line' };
 
 export function TextEncodingModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
@@ -342,7 +345,7 @@ export function TextEncodingModal({ paths, onClose }: { paths: string[]; onClose
 
   return (
     <Modal title="Text Encoding & Line Endings" subtitle={paths.length > 1 ? `${paths.length} files` : basename(paths[0])} onClose={onClose} size="md"
-      note={<>Saves {paths.length > 1 ? 'copies' : 'a copy'} like <b>“{basename(paths[0]).replace(/(\.[^.]+)?$/, ` (${(target === 'utf-8-bom' ? 'utf-8' : target).toUpperCase()})$1`)}”</b> next to the original</>}
+      note={<>Saves {paths.length > 1 ? 'copies' : 'a copy'} like <OutName dir={dirname(paths[0])} name={basename(paths[0]).replace(/(\.[^.]+)?$/, ` (${(target === 'utf-8-bom' ? 'utf-8' : target).toUpperCase()})$1`)} /> next to the original</>}
       footer={<Buttons onClose={onClose} busy={busy} busyLabel="Converting…" disabled={!!err || !!info?.binary} label={paths.length > 1 ? `Convert ${paths.length} Files` : 'Save Copy'} onRun={() => void run()} />}>
       {err ? (
         <div className="modal-text hash-miss">{err}</div>
@@ -386,8 +389,25 @@ interface ReplaceHit { line: number; before: string; after: string }
 interface ReplaceFile { path: string; count: number; hits: ReplaceHit[] }
 interface ReplaceResult { files: ReplaceFile[]; total: number; scanned: number; skipped: number; swap: [string, string][]; truncated: boolean }
 
+/** Whether any of `paths` is a folder: from the listing when it's there, else asked. Folder until known. */
+function useAnyFolder(paths: string[]): boolean {
+  const entries = useAppStore(s => s.entries);
+  const known = paths.map(p => entries.find(e => e.path === p));
+  const allKnown = known.every(Boolean);
+  const [asked, setAsked] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (allKnown) return;
+    let live = true;
+    Promise.all(paths.map(p => invoke<{ is_dir: boolean }>('get_item_info', { path: p }).then(i => i.is_dir, () => true)))
+      .then(r => { if (live) setAsked(r.some(Boolean)); });
+    return () => { live = false; };
+  }, [paths, allKnown]);
+  return allKnown ? known.some(e => e!.is_dir) : asked ?? true;
+}
+
 export function ReplaceModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const { addToast, refresh, refreshJournal } = useAppStore();
+  const folders = useAnyFolder(paths);
   const [find, setFind] = useState('');
   const [replace, setReplace] = useState('');
   const [caseSensitive, setCase] = useState(false);
@@ -400,7 +420,8 @@ export function ReplaceModal({ paths, onClose }: { paths: string[]; onClose: () 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  const spec = { find, replace, regex, caseSensitive, wholeWord, extensions: exts, includeHidden: hidden };
+  // The folder-only filters mean nothing when the dialog was opened on files.
+  const spec = { find, replace, regex, caseSensitive, wholeWord, extensions: folders ? exts : '', includeHidden: folders && hidden };
   const [searching, setSearching] = useState(false);
   const seq = useRef(0);
 
@@ -420,7 +441,7 @@ export function ReplaceModal({ paths, onClose }: { paths: string[]; onClose: () 
       if (my === seq.current) setSearching(false);
     }, 350);
     return () => clearTimeout(t);
-  }, [find, replace, regex, caseSensitive, wholeWord, exts, hidden]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [find, replace, regex, caseSensitive, wholeWord, exts, hidden, folders]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const chosen = preview ? preview.files.filter(f => !unchecked.has(f.path)) : [];
 
@@ -451,10 +472,11 @@ export function ReplaceModal({ paths, onClose }: { paths: string[]; onClose: () 
   const where = paths.length === 1 ? basename(paths[0]) : `${paths.length} items`;
   const nChosen = chosen.reduce((a, f) => a + f.count, 0);
   return (
-    <Modal title="Find & Replace in Files" subtitle={`in ${where}`} onClose={onClose} size="lg" className="replace-modal"
-      note={preview && preview.total > 0 ? 'Changes the files in place. ⌘Z (Undo) puts them back.' : 'Searches every text file inside, including subfolders.'}
+    <Modal title={folders ? 'Find & Replace in Files' : 'Find & Replace'} subtitle={folders ? `in ${where}` : where} onClose={onClose} size="lg" className="replace-modal"
+      note={preview && preview.total > 0 ? `Changes ${!folders && paths.length === 1 ? 'the file' : 'the files'} in place. ⌘Z (Undo) puts ${!folders && paths.length === 1 ? 'it' : 'them'} back.`
+        : folders ? 'Searches every text file inside, including subfolders.' : paths.length === 1 ? 'Shows every match in this file before anything changes.' : 'Shows every match in these files before anything changes.'}
       footer={<Buttons onClose={onClose} busy={busy} busyLabel="Replacing…" disabled={!preview || !chosen.length || searching}
-        label={chosen.length ? `Replace ${fmtNum(nChosen)} in ${chosen.length} File${chosen.length !== 1 ? 's' : ''}` : 'Replace'} onRun={() => void apply()} />}>
+        label={!chosen.length ? 'Replace' : !folders && paths.length === 1 ? `Replace ${fmtNum(nChosen)}` : `Replace ${fmtNum(nChosen)} in ${chosen.length} File${chosen.length !== 1 ? 's' : ''}`} onRun={() => void apply()} />}>
       <div className="rp-fields">
         <input className="modal-input" placeholder="Find" value={find} onChange={e => setFind(e.target.value)} autoFocus spellCheck={false} aria-label="Find" />
         <input className="modal-input" placeholder="Replace with (leave empty to delete)" value={replace} onChange={e => setReplace(e.target.value)} spellCheck={false} aria-label="Replace with" />
@@ -463,17 +485,21 @@ export function ReplaceModal({ paths, onClose }: { paths: string[]; onClose: () 
         <label className="tool-check"><input type="checkbox" checked={caseSensitive} onChange={e => setCase(e.target.checked)} />Match case</label>
         <label className="tool-check"><input type="checkbox" checked={wholeWord} onChange={e => setWhole(e.target.checked)} />Whole words</label>
         <label className="tool-check"><input type="checkbox" checked={regex} onChange={e => setRegex(e.target.checked)} />Pattern (regex)</label>
-        <label className="tool-check"><input type="checkbox" checked={hidden} onChange={e => setHidden(e.target.checked)} />Hidden files</label>
-        <input className="modal-input rp-exts" placeholder="Only: md, txt…" value={exts} onChange={e => setExts(e.target.value)} spellCheck={false} aria-label="Only files ending in" title="Only files with these extensions (comma separated). Empty = every text file." />
+        {folders && <>
+          <label className="tool-check"><input type="checkbox" checked={hidden} onChange={e => setHidden(e.target.checked)} />Hidden files</label>
+          <input className="modal-input rp-exts" placeholder="Only: md, txt…" value={exts} onChange={e => setExts(e.target.value)} spellCheck={false} aria-label="Only files ending in" title="Only files with these extensions (comma separated). Empty = every text file." />
+        </>}
       </div>
       {regex && <div className="tool-hint">Use $1, $2… in the replacement for the parts in (brackets).</div>}
       {err && <div className="modal-text hash-miss">{err}</div>}
       <div className="rp-status" aria-live="polite">
         {!find ? 'Type what to look for.' : searching && !preview ? 'Searching…' : preview ? (
           <>
-            {preview.total === 0
-              ? `No matches in ${fmtNum(preview.scanned)} file${preview.scanned !== 1 ? 's' : ''}.`
-              : `${fmtNum(preview.total)} match${preview.total !== 1 ? 'es' : ''} in ${preview.files.length} of ${fmtNum(preview.scanned)} files.`}
+            {!folders && paths.length === 1
+              ? (preview.total === 0 ? 'No matches in this file.' : `${fmtNum(preview.total)} match${preview.total !== 1 ? 'es' : ''}.`)
+              : preview.total === 0
+                ? `No matches in ${fmtNum(preview.scanned)} file${preview.scanned !== 1 ? 's' : ''}.`
+                : `${fmtNum(preview.total)} match${preview.total !== 1 ? 'es' : ''} in ${preview.files.length} of ${fmtNum(preview.scanned)} files.`}
             {preview.skipped > 0 && ` ${preview.skipped} binary or very large file${preview.skipped !== 1 ? 's' : ''} skipped.`}
             {preview.truncated && ' Stopped after 20,000 files.'}
             {searching && ' Updating…'}
@@ -490,11 +516,11 @@ export function ReplaceModal({ paths, onClose }: { paths: string[]; onClose: () 
                 <span className="rp-count">{f.count}</span>
               </label>
               {f.hits.map((h, i) => {
-                const [pre, del, ins, post] = lineDiff(h.before, h.after);
                 return (
                   <div key={i} className="replace-hit">
                     <span className="replace-line">{h.line}</span>
-                    <span className="rp-diff">{pre}<del>{del}</del><ins>{ins}</ins>{post}</span>
+                    <span className="rp-diff">{replaceOps(h.before, h.after).map((o, k) => (
+                      o.kind === 'del' ? <del key={k}>{o.text}</del> : o.kind === 'ins' ? <ins key={k}>{o.text}</ins> : o.text))}</span>
                   </div>
                 );
               })}
@@ -504,6 +530,24 @@ export function ReplaceModal({ paths, onClose }: { paths: string[]; onClose: () 
       )}
     </Modal>
   );
+}
+
+/**
+ * A replace preview line as word-level pieces, so two matches on one line
+ * show as two small changes rather than one long struck-out stretch. The
+ * unchanged start and end are cut short for display.
+ */
+export function replaceOps(a: string, b: string): DiffOp[] {
+  const ops = tokenDiff(a, b);
+  if (!ops) {
+    const [pre, del, ins, post] = lineDiff(a, b);
+    return [{ text: pre, kind: 'same' }, { text: del, kind: 'del' }, { text: ins, kind: 'ins' }, { text: post, kind: 'same' }].filter(o => o.text) as DiffOp[];
+  }
+  const out = ops.map(o => ({ ...o }));
+  if (out[0]?.kind === 'same') { const t = out[0].text.trimStart(); out[0].text = t.length > 50 ? `…${t.slice(-50)}` : t; }
+  const last = out[out.length - 1];
+  if (out.length > 1 && last.kind === 'same') { const t = last.text.trimEnd(); last.text = t.length > 60 ? `${t.slice(0, 60)}…` : t; }
+  return out.filter(o => o.text);
 }
 
 /** before/after → [common start, removed, added, common end] (trimmed for display). */
@@ -533,10 +577,7 @@ function relTo(roots: string[], p: string): string {
 export async function exportMarkdown(path: string, to: 'pdf' | 'docx' | 'html') {
   const { addToast, recordOutputs } = useAppStore.getState();
   try {
-    const source = await invoke<string>('document_text', { path });
-    const raw = await marked.parse(source, { gfm: true });
-    // Scripts and handlers have no place in an exported document.
-    const html = DOMPurify.sanitize(raw, { FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'style', 'link', 'meta', 'base'] });
+    const html = await markdownHtml(path);
     const out = await invoke<string>('markdown_export', { path, html, to });
     await recordOutputs([out], `Saved "${basename(out)}"`);
   } catch (e) {

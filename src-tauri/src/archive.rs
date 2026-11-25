@@ -511,7 +511,11 @@ pub struct ArchiveAnalysis {
     /// (extension, count) sorted by count desc — top 8.
     pub top_types: Vec<(String, usize)>,
     pub flags: Vec<ArchiveFlag>,
+    /// (path inside the archive, size) of the first `MAX_LISTED` files, in archive order.
+    pub files: Vec<(String, u64)>,
 }
+
+const MAX_LISTED: usize = 2000;
 
 /// Filename/path patterns worth warning about before an archive is shared
 /// or extracted. Returns the human reason; None = unremarkable.
@@ -571,6 +575,12 @@ pub async fn analyze_archive(path: String) -> Result<ArchiveAnalysis, String> {
             archive_size: fs::metadata(&archive).map(|m| m.len()).unwrap_or(0),
             top_types: Vec::new(),
             flags: Vec::new(),
+            files: members
+                .iter()
+                .filter(|m| !m.1)
+                .take(MAX_LISTED)
+                .map(|m| (m.0.trim_start_matches("./").to_string(), m.2))
+                .collect(),
         };
 
         let mut types: std::collections::HashMap<String, usize> = Default::default();

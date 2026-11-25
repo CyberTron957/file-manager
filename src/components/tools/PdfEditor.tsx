@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
-import { Modal, basename, dirname, outName } from './Modal';
+import { Modal, OutName, basename, dirname, outName } from './Modal';
 import { PageImage, PageZoom } from './PdfPages';
 
 /**
@@ -10,7 +10,8 @@ import { PageImage, PageZoom } from './PdfPages';
  * selected pages). Opened with several PDFs it's the merge dialog.
  */
 
-interface Item { id: number; path: string; page: number; rotate: number }
+/** `copy` marks a page made with Duplicate, so its card can say so. */
+interface Item { id: number; path: string; page: number; rotate: number; copy?: boolean }
 
 const SOURCE_COLORS = ['#0a84ff', '#ff9f0a', '#30d158', '#bf5af2', '#ff375f', '#64d2ff', '#ffd60a', '#ac8e68'];
 
@@ -120,7 +121,7 @@ export function PdfEditor({ paths, onClose }: { paths: string[]; onClose: () => 
     const fresh = new Set<number>();
     for (const i of list) {
       next.push(i);
-      if (t.has(i.id)) { const c = { ...i, id: nextId++ }; next.push(c); fresh.add(c.id); }
+      if (t.has(i.id)) { const c = { ...i, id: nextId++, copy: true }; next.push(c); fresh.add(c.id); }
     }
     edit(next, fresh);
   };
@@ -346,6 +347,11 @@ export function PdfEditor({ paths, onClose }: { paths: string[]; onClose: () => 
   // Closing with unsaved edits asks first (Esc or a stray click outside).
   const [ask, setAsk] = useState(false);
   const confirmClose = () => { if (dirty && !busy) setAsk(true); else onClose(); };
+  // Back to the page that had focus, so the keyboard shortcuts work straight away.
+  const keepEditing = () => {
+    setAsk(false);
+    setTimeout(() => grid.current?.querySelectorAll<HTMLElement>('.pg-card')[focus]?.focus(), 0);
+  };
 
   const title = merge ? `Merge ${paths.length} PDFs` : 'Edit Pages';
   const subtitle = merge
@@ -362,13 +368,16 @@ export function PdfEditor({ paths, onClose }: { paths: string[]; onClose: () => 
       size="xl"
       className="pdf-editor"
       note={
-        ask ? <b>Discard your changes to the pages?</b> : selCount > 0
-          ? <>“Save Selected” makes a PDF of just the {selCount} selected page{selCount === 1 ? '' : 's'}.</>
-          : <>Saves <b>“{merge ? outName(paths[0], 'merged', 'pdf') : outName(paths[0], 'edited', 'pdf')}”</b> next to the original — the original isn't changed.</>
+        ask ? <b>Discard your changes to the pages?</b> : <>
+          {merge ? 'Merge' : 'Save as Copy'} saves <OutName dir={dirname(paths[0])} name={outName(paths[0], merge ? 'merged' : 'edited', 'pdf')} />
+          {selCount > 0 && selCount < total
+            ? <>; Save {selCount} Selected saves just those as <OutName dir={dirname(paths[0])} name={outName(paths[0], 'selected pages', 'pdf')} />.</>
+            : <> next to the original, which isn't changed.</>}
+        </>
       }
       footer={ask ? (
         <>
-          <button className="btn btn-ghost" onClick={() => setAsk(false)} autoFocus>Keep Editing</button>
+          <button className="btn btn-ghost" onClick={keepEditing} autoFocus>Keep Editing</button>
           <button className="btn btn-primary danger" onClick={onClose}>Discard</button>
         </>
       ) : (
@@ -387,10 +396,10 @@ export function PdfEditor({ paths, onClose }: { paths: string[]; onClose: () => 
       )}
     >
       <div className="pe-bar" role="toolbar" aria-label="Page actions">
-        <button className="pe-btn" onClick={() => rotate(-90)} disabled={!total} title="Rotate left (⇧R)">{Icon.rotL}Left</button>
-        <button className="pe-btn" onClick={() => rotate(90)} disabled={!total} title="Rotate right (R)">{Icon.rotR}Right</button>
-        <button className="pe-btn" onClick={() => duplicate()} disabled={!total} title="Duplicate (⌘D)">{Icon.dup}Duplicate</button>
-        <button className="pe-btn danger" onClick={() => remove()} disabled={!total} title="Delete (⌫)">{Icon.del}Delete</button>
+        <button className="pe-btn" onClick={() => rotate(-90)} disabled={!total} title="Rotate left (⇧R)" aria-label="Rotate left">{Icon.rotL}<span className="pe-label">Left</span></button>
+        <button className="pe-btn" onClick={() => rotate(90)} disabled={!total} title="Rotate right (R)" aria-label="Rotate right">{Icon.rotR}<span className="pe-label">Right</span></button>
+        <button className="pe-btn" onClick={() => duplicate()} disabled={!total} title="Duplicate (⌘D)" aria-label="Duplicate">{Icon.dup}<span className="pe-label">Duplicate</span></button>
+        <button className="pe-btn danger" onClick={() => remove()} disabled={!total} title="Delete (⌫)" aria-label="Delete">{Icon.del}<span className="pe-label">Delete</span></button>
         <span className="sep" />
         <button className="pe-btn" onClick={() => void insertPdfs()} title="Insert pages from other PDFs after the selection">{Icon.add}Insert PDF…</button>
         <button className="pe-btn" onClick={reverse} disabled={total < 2} title={selCount > 1 ? 'Reverse the selected pages' : 'Reverse all pages'}>{Icon.rev}Reverse</button>
@@ -441,7 +450,7 @@ export function PdfEditor({ paths, onClose }: { paths: string[]; onClose: () => 
               className={`pg-card${on ? ' on' : ''}${dragging?.ids.includes(it.id) ? ' dragging' : ''}`}
               role="option"
               aria-selected={on}
-              aria-label={`Page ${i + 1}${sources.length > 1 ? `, page ${it.page + 1} of ${basename(it.path)}` : it.page !== i ? `, was page ${it.page + 1}` : ''}${it.rotate ? `, rotated ${it.rotate}°` : ''}`}
+              aria-label={`Page ${i + 1}${it.copy ? `, a copy of page ${it.page + 1}` : ''}${sources.length > 1 ? ` of ${basename(it.path)}` : !it.copy && it.page !== i ? `, was page ${it.page + 1}` : ''}${it.rotate ? `, rotated ${it.rotate}°` : ''}`}
               tabIndex={i === focus ? 0 : -1}
               onPointerDown={e => {
                 if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
@@ -473,7 +482,7 @@ export function PdfEditor({ paths, onClose }: { paths: string[]; onClose: () => 
               <span className="pg-num">
                 {sources.length > 1 && <span className="pg-src-dot" style={{ background: colorOf(it.path) }} />}
                 {i + 1}
-                {(sources.length > 1 || it.page !== i) && <span className="pg-was">{sources.length > 1 ? `p${it.page + 1}` : `was ${it.page + 1}`}</span>}
+                {(it.copy || sources.length > 1 || it.page !== i) && <span className="pg-was">{it.copy ? `copy of ${sources.length > 1 ? 'p' : ''}${it.page + 1}` : sources.length > 1 ? `p${it.page + 1}` : `was ${it.page + 1}`}</span>}
               </span>
             </div>
           );

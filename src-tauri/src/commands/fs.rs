@@ -62,6 +62,24 @@ pub fn path_exists(path: String) -> bool {
     Path::new(&path).exists()
 }
 
+/// The names a tool will really write into `dir` for each wanted name, after
+/// the same "copy" de-duplication `unique_dest` applies, so a dialog footer can
+/// promise the right file. Names wanted by the same call don't take each
+/// other's slot; each is checked against the disk only.
+#[tauri::command]
+pub fn free_names(dir: String, names: Vec<String>) -> Vec<String> {
+    let dir = Path::new(&dir);
+    names
+        .iter()
+        .map(|n| {
+            crate::util::unique_dest(dir, n)
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_else(|| n.clone())
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn parent_path(path: String) -> String {
     PathBuf::from(&path)

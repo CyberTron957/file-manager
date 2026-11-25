@@ -388,6 +388,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
       void get().refreshJournal();
       const gone = new Set(trashed.map(([p]) => p));
       set(s => ({ selected: new Set([...s.selected].filter(p => !gone.has(p))) }));
+      get().dropFolderSizesUnder([...gone]);
       await refresh();
       addToast(`Moved ${trashed.length} item${trashed.length !== 1 ? 's' : ''} to Trash`, 'success');
       return trashed.length;

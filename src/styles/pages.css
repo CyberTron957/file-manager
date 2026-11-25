@@ -101,6 +101,8 @@
 .pe-sel { font-size: 11.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; padding: 0 4px; }
 .pe-size { display: flex; align-items: center; gap: 4px; color: var(--text-muted); }
 .pe-size input { width: 80px; accent-color: var(--accent); }
+/* In a narrow window the four icon buttons drop their words so the bar stays on one line. */
+@media (max-width: 940px) { .pe-btn .pe-label { display: none; } .pe-bar .pe-btn:has(.pe-label) { padding: 0 7px; } }
 
 .pe-grid {
   flex: 1; min-height: 0; overflow-y: auto;
@@ -111,6 +113,8 @@
   position: relative; display: flex; flex-direction: column; align-items: center; gap: 5px;
   padding: 8px 8px 4px; border-radius: 10px; cursor: default; outline: none;
 }
+/* A landscape (or turned) page sits in the middle of its row's cell, number at the bottom. */
+.pg-card .pg-frame { margin-block: auto; }
 .pg-card:hover { background: var(--bg-hover); }
 .pg-card:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .pg-card.on { background: var(--accent-dim); }
@@ -118,12 +122,16 @@
 .pg-card.dragging { opacity: 0.3; }
 .pg-card .pg-num { display: flex; align-items: center; gap: 4px; max-width: 100%; }
 .pg-src-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+/* The hover tools sit on the number row, not over the page, so the whole page stays visible. */
 .pg-card-tools {
-  position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+  position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
   display: flex; gap: 2px; padding: 2px; border-radius: 8px;
   background: rgba(30, 30, 34, 0.78); opacity: 0; transition: opacity 0.1s; pointer-events: none;
 }
-.pg-card:hover .pg-card-tools, .pg-card:focus-within .pg-card-tools { opacity: 1; pointer-events: auto; }
+/* Hover only: a keyboard-focused card keeps its number (R, ⇧R, ⌘D and Delete do the same jobs). */
+.pg-card:hover .pg-card-tools { opacity: 1; pointer-events: auto; }
+.pg-card:hover .pg-num { visibility: hidden; }
+.pe-grid.is-dragging .pg-card .pg-num { visibility: visible; }
 .pg-card-tools button {
   width: 24px; height: 22px; border: none; border-radius: 6px; background: transparent; color: #fff;
   display: flex; align-items: center; justify-content: center; cursor: pointer;
@@ -162,6 +170,8 @@
   overflow-y: auto; padding: 10px; border-radius: 10px; background: var(--bg-raised);
   user-select: none; -webkit-user-select: none;
 }
+/* A page and the cut point after it wrap together, so no row starts with a gap. */
+.sp-unit { display: flex; align-items: stretch; }
 .sp-page { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px 4px; border-radius: 6px; position: relative; }
 .sp-page::before {
   content: ''; position: absolute; left: 0; right: 0; top: 0; height: 3px; border-radius: 2px;
@@ -213,11 +223,15 @@
 .st-spot.on { border-style: solid; background: transparent; border-color: var(--accent); }
 .st-spot:not(.on) { opacity: 0; transition: opacity 0.12s; }
 .st-page:hover .st-spot:not(.on), .st-spot:focus-visible { opacity: 1; }
+/* The chosen spot is shown by outlining the real number, which can be any width. */
+.st-spot.on.by-text { opacity: 0; }
+.st-text.st-picked { outline: 1.5px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
 .st-nav { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .st-nav .btn { padding: 1px 8px; }
 .st-section { display: flex; flex-direction: column; gap: 8px; }
 .st-section-title { font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--text-muted); text-transform: uppercase; }
 .st-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.st-row.st-row-top { align-items: flex-start; gap: 18px; }
 .st-pages-choice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .pos-grid { display: inline-grid; grid-template-columns: repeat(3, 26px); grid-template-rows: 20px 20px; gap: 3px; padding: 4px; border-radius: 8px; background: var(--bg-raised); }

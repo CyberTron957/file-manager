@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
-import { Buttons, Modal, basename, extOf } from './Modal';
+import { Buttons, Modal, OutName, basename, dirname, extOf } from './Modal';
 
 
 function useTool(onDone: () => void) {
@@ -91,7 +91,7 @@ export function JoinModal({ paths, onClose }: { paths: string[]; onClose: () => 
   const mixed = new Set(order.map(extOf)).size > 1;
   return (
     <Modal title={`Join ${paths.length} Files`} subtitle="Plays one after another in this order" onClose={onClose} size="md"
-      note={<>Saves <b>“{joinedName(order[0])}”</b>. {mixed ? 'Different formats are re-encoded to match the first file.' : 'Same-format files are joined without re-encoding, so it\'s quick.'}</>}
+      note={<>Saves <OutName dir={dirname(order[0])} name={joinedName(order[0])} />. {mixed ? 'Different formats are re-encoded to match the first file.' : 'Same-format files are joined without re-encoding, so it\'s quick.'}</>}
       footer={<Buttons onClose={onClose} busy={busy} busyLabel="Joining…" label="Join" onRun={() => void run('media_join', { paths: order }, 'Joined')} />}>
       <ol className="stitch-order join-order" aria-label="Order">
         {order.map((p, i) => (

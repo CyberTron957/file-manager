@@ -3,7 +3,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
 import type { MediaInfo } from '../../types';
 import { formatSize } from '../../utils';
-import { Buttons, Field, Modal, ModeTabs, Stepper, basename, dirname, extOf } from './Modal';
+import { Buttons, Field, Modal, ModeTabs, OutName, Stepper, basename, dirname, extOf } from './Modal';
 import { Waveform } from './MediaExtras';
 
 /**
@@ -155,7 +155,7 @@ export function MediaToolsModal({ path, onClose }: { path: string; onClose: () =
   const srcExt = extOf(path) || 'mp4';
   const vext = ['mp4', 'mov', 'm4v', 'mkv'].includes(srcExt) ? srcExt : 'mp4';
   const aext = ['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg', 'aiff'].includes(srcExt) ? srcExt : 'm4a';
-  const saves = (name: string, after = ' next to the original') => <>Saves <b>“{name}”</b>{after}</>;
+  const saves = (name: string, after = ' next to the original') => <>Saves <OutName dir={dirname(path)} name={name} />{after}</>;
   let label = 'Apply', disabled = !info, note: React.ReactNode = 'Saves a new file next to the original — the original is untouched.';
   let action: () => void = () => {};
   const len = range[1] - range[0];
@@ -170,7 +170,7 @@ export function MediaToolsModal({ path, onClose }: { path: string; onClose: () =
         action = () => void go(() => store.mediaConvert(path, format));
       } else {
         label = `Convert to ${audioFmt.toUpperCase()}`;
-        note = <>Saves <b>“{stem} audio.{audioFmt}”</b> next to the original</>;
+        note = saves(`${stem} audio.${audioFmt}`, ' next to the original');
         action = () => void go(() => store.mediaExtractAudio(path, audioFmt));
       }
       break;
@@ -223,7 +223,7 @@ export function MediaToolsModal({ path, onClose }: { path: string; onClose: () =
     case 'audio':
       label = `Save as ${audioFmt.toUpperCase()}`;
       disabled ||= !!info && !info.audio_codec;
-      note = <>Saves <b>“{stem} audio.{audioFmt}”</b> next to the video</>;
+      note = saves(`${stem} audio.${audioFmt}`, ' next to the video');
       action = () => void go(() => store.mediaExtractAudio(path, audioFmt));
       break;
     case 'gif':
@@ -233,7 +233,7 @@ export function MediaToolsModal({ path, onClose }: { path: string; onClose: () =
       break;
     case 'frames':
       label = frameMode === 'one' ? `Save Frame at ${fmtTime(now)}` : `Save a Frame Every ${frameEvery} s`;
-      note = frameMode === 'one' ? saves(`${stem} ${playhead().toFixed(1)}s.png`, '. Pause the player on the moment you want.') : <>Saves about {dur ? Math.max(1, Math.floor(dur / frameEvery)) : '?'} pictures in a folder <b>“{stem} frames”</b></>;
+      note = frameMode === 'one' ? saves(`${stem} ${playhead().toFixed(1)}s.png`, '. Pause the player on the moment you want.') : <>Saves about {dur ? Math.max(1, Math.floor(dur / frameEvery)) : '?'} pictures in a folder <OutName dir={dirname(path)} name={`${stem} frames`} /></>;
       action = () => void go(() => store.videoExtractFrames(path, frameMode === 'one' ? playhead() : 0, frameMode === 'every' ? frameEvery : 0));
       break;
     case 'subs':
@@ -315,10 +315,12 @@ export function MediaToolsModal({ path, onClose }: { path: string; onClose: () =
                     ))}
                     <label className="tool-check">or <Stepper value={mb} onChange={setMb} min={1} max={4000} label="Target size in MB" /> MB</label>
                   </div>
-                  {info && dur > 0 && (
+                  {info && dur > 0 && (info.size <= mb * 1024 * 1024 ? (
+                    <div className="it-result">{formatSize(info.size, false)} <span className="tool-hint">is already under {mb} MB. Pick a smaller size, or use Choose quality.</span></div>
+                  ) : (
                     <div className="it-result">{formatSize(info.size, false)} <span>→</span> under {mb} MB
                       {video && <span className="tool-hint"> · about {Math.round((mb * 8 * 1024 * 0.96) / dur)} kbps</span>}</div>
-                  )}
+                  ))}
                 </>
               ) : (
                 <>

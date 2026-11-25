@@ -15,6 +15,8 @@ const AGENT_ICON = 'M12 2l1.5 4.5L18 8l-4.5 1.5L12 14l-1.5-4.5L6 8l4.5-1.5L12 2z
 const OPEN_WITH_ICON = 'M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z';
 const TOOLS_ICON = 'M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z';
 
+const SCROLL_TRIANGLE = <svg width="9" height="5" viewBox="0 0 9 5" aria-hidden="true"><path d="M0 0h9L4.5 5z" fill="currentColor" /></svg>;
+
 /**
  * A row that flies out a submenu beside itself (hover or click), flipped to
  * the left near the window's right edge and clamped vertically. It renders
@@ -41,6 +43,25 @@ function Submenu({ label, icon, children }: {
   useEffect(() => () => window.clearTimeout(closeTimer.current), []);
   useLayoutEffect(() => { if (open) annotateMenu(subRef.current, label); });
 
+  // Taller than the window: macOS-style ▴ / ▾ rows say there's more, and
+  // resting the pointer on one scrolls.
+  const [edge, setEdge] = useState({ up: false, down: false });
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const measure = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const up = el.scrollTop > 1;
+    const down = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+    setEdge(e => (e.up === up && e.down === down ? e : { up, down }));
+  };
+  const scrollTimer = useRef<number | undefined>(undefined);
+  const stopScroll = () => window.clearInterval(scrollTimer.current);
+  const startScroll = (dir: 1 | -1) => {
+    stopScroll();
+    scrollTimer.current = window.setInterval(() => scrollRef.current?.scrollBy({ top: dir * 6 }), 16);
+  };
+  useEffect(() => () => stopScroll(), []);
+
   useLayoutEffect(() => {
     if (!open || !rowRef.current || !subRef.current) { setPos(null); return; }
     const r = rowRef.current.getBoundingClientRect();
@@ -51,6 +72,7 @@ function Submenu({ label, icon, children }: {
     const top = Math.max(8, Math.min(r.top - 6, window.innerHeight - h - 8));
     setPos({ left, top });
   }, [open]);
+  useLayoutEffect(() => { if (open && pos) measure(); else stopScroll(); }, [open, pos]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div
@@ -83,10 +105,12 @@ function Submenu({ label, icon, children }: {
             rowRef.current?.focus({ preventScroll: true });
           }}
           style={pos
-            ? { left: pos.left, top: pos.top, maxHeight: window.innerHeight - 16, overflowY: 'auto' }
+            ? { left: pos.left, top: pos.top, maxHeight: window.innerHeight - 16 }
             : { left: 0, top: 0, visibility: 'hidden' }}
         >
-          {children}
+          {edge.up && <div className="ctx-scroll-arrow up" aria-hidden="true" onMouseEnter={() => startScroll(-1)} onMouseLeave={stopScroll}>{SCROLL_TRIANGLE}</div>}
+          <div ref={scrollRef} className="ctx-submenu-scroll" onScroll={measure}>{children}</div>
+          {edge.down && <div className="ctx-scroll-arrow down" aria-hidden="true" onMouseEnter={() => startScroll(1)} onMouseLeave={stopScroll}>{SCROLL_TRIANGLE}</div>}
         </div>,
         document.body,
       )}

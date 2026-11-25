@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
 import { formatSize } from '../../utils';
-import { Buttons, Field, Modal, ModeTabs, PasswordInput, Stepper, basename, extOf } from './Modal';
+import { Buttons, Field, Modal, ModeTabs, OutName, PasswordInput, Stepper, basename, dirname, extOf } from './Modal';
 import {
   FONT_STACK, LOSSY, SAVE_FORMATS, canvasFrom, ctx2d, defaultFormatFor, loadBitmap, loadBitmapFromFile,
   newCanvas, saveCanvas, type SaveFormat,
@@ -163,7 +163,7 @@ export function ImageToolsModal({ paths, onClose, initial }: { paths: string[]; 
   // Footer label, note, action and validity per tool.
   let label = 'Apply', note: React.ReactNode = null, disabled = false;
   let action: () => void = () => {};
-  const ex = (suffix: string, ext = firstExt) => <b>“{stemOf(paths[0])}{suffix}.{ext}”</b>;
+  const ex = (suffix: string, ext = firstExt) => <OutName dir={dirname(paths[0])} name={`${stemOf(paths[0])}${suffix}.${ext}`} />;
   switch (mode) {
     case 'convert':
       label = many ? `Convert ${imgs(n)}` : `Convert to ${CONVERT_FORMATS.find(f => f[0] === format)?.[1]}`;
@@ -610,8 +610,8 @@ export function StitchModal({ paths, onClose }: { paths: string[]; onClose: () =
   };
 
   return (
-    <Modal title="Stitch Images" subtitle={`${paths.length} images · drag order with the arrows`} onClose={onClose} size="lg"
-      note={<>Saves <b>“{stemOf(order[0])} stitched.{transparent && format === 'jpeg' ? 'png' : format === 'jpeg' ? 'jpg' : format}”</b> next to the first image</>}
+    <Modal title="Stitch Images" subtitle={`${paths.length} images · reorder them with the arrows`} onClose={onClose} size="lg"
+      note={<>Saves <OutName dir={dirname(order[0])} name={`${stemOf(order[0])} stitched.${transparent && format === 'jpeg' ? 'png' : format === 'jpeg' ? 'jpg' : format}`} /> next to the first image</>}
       footer={<Buttons onClose={onClose} busy={busy} busyLabel="Saving…" disabled={!ready} label="Save Stitched Image" onRun={() => void save()} />}>
       <ModeTabs modes={[['row', 'Side by side'], ['column', 'Stacked'], ['grid', 'Grid']] as const} value={layout} onChange={setLayout} />
       <div className="stitch-layout">
@@ -631,7 +631,7 @@ export function StitchModal({ paths, onClose }: { paths: string[]; onClose: () =
       </div>
       <div className="st-row">
         <label className="tool-check"><input type="checkbox" checked={match} onChange={e => setMatch(e.target.checked)} /> Make them the same size</label>
-        <Field label="Gap"><Stepper value={gap} onChange={setGap} min={0} max={500} label="Gap in pixels" /></Field>
+        <Field label="Gap"><Stepper value={gap} onChange={setGap} min={0} max={500} step={10} label="Gap in pixels" /> <span className="tool-hint">px</span></Field>
         <Field label="Background"><input type="color" value={bg} disabled={transparent} onChange={e => setBg(e.target.value)} /></Field>
         <label className="tool-check"><input type="checkbox" checked={transparent} onChange={e => setTransparent(e.target.checked)} /> Transparent</label>
         <Field label="Save as">
@@ -684,7 +684,7 @@ export function QrNewModal({ dir, onClose }: { dir: string; onClose: () => void 
 
   return (
     <Modal title="New QR Code" subtitle={`in ${basename(dir) || dir}`} onClose={onClose} size="md"
-      note={<>Saves <b>“{name || 'QR code'}.png”</b> in this folder</>}
+      note={<>Saves <OutName dir={dir} name={`${(name.trim() || 'QR code').replace(/\.png$/, '').replace(/\//g, '-')}.png`} /> in this folder</>}
       footer={<Buttons onClose={onClose} busy={busy} disabled={!preview || !name.trim()} label="Create QR Code" onRun={() => void create()} />}>
       <ModeTabs modes={[['text', 'Link or text'], ['wifi', 'Wi-Fi network']] as const} value={kind} onChange={setKind} />
       <div className="qr-layout">

@@ -81,6 +81,7 @@ pub fn run() {
             // Listing and metadata
             fs_cmd::list_directory,
             fs_cmd::path_exists,
+            fs_cmd::free_names,
             fs_cmd::parent_path,
             fs_cmd::get_item_info,
             fs_cmd::get_total_size,

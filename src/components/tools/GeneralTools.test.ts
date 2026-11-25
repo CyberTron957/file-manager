@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { foldDiff, nameDiff } from './GeneralTools';
+import { foldDiff, nameDiff, wordMarks } from './GeneralTools';
 
 describe('rename preview', () => {
   it('highlights whole words, not single letters', () => {
@@ -30,5 +30,18 @@ describe('document diff folding', () => {
     const chunks = foldDiff(lines, false, new Set([0]));
     expect(chunks.map(c => c.kind)).toEqual(['lines', 'gap']);
     expect(foldDiff(lines, true)).toHaveLength(1);
+  });
+});
+
+describe('changed-word marks', () => {
+  const marked = (segs: { text: string; changed: boolean }[]) => segs.filter(s => s.changed).map(s => s.text);
+  it('marks only the words that changed', () => {
+    const m = wordMarks('The meeting is on Monday at noon.', 'The meeting is on Tuesday at 3 pm.');
+    expect(m).not.toBeNull();
+    expect(marked(m![0])).toEqual(['Monday', 'noon']);
+    expect(marked(m![1])).toEqual(['Tuesday', '3 pm']);
+  });
+  it('gives up on lines that have little in common', () => {
+    expect(wordMarks('Completely different words here', 'Nothing alike at all, really')).toBeNull();
   });
 });

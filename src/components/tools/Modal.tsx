@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import '../../styles/tools.css';
 
 export const basename = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
@@ -109,9 +110,34 @@ export function Buttons({ onClose, busy, disabled, label, busyLabel, onRun, dang
 }
 
 /** "Saves “X.pdf” next to the original" footer note. */
-export function SavesNote({ name, count, verb = 'Saves' }: { name?: string; count?: number; verb?: string }) {
+export function SavesNote({ name, count, verb = 'Saves', src }: { name?: string; count?: number; verb?: string; src?: string }) {
   if (count !== undefined && count !== 1) return <>{verb} {count} new files next to the original</>;
-  return <>{verb} {name ? <b>“{name}”</b> : 'a new copy'} next to the original</>;
+  return <>{verb} {name ? (src ? <OutName dir={dirname(src)} name={name} /> : <b>“{name}”</b>) : 'a new copy'} next to the original</>;
+}
+
+/**
+ * The name a tool will really write into `dir`: `name`, or "name copy.ext" /
+ * "name copy 2.ext" when that's taken (the backend's `unique_dest`). Shows
+ * `name` until the check answers, which takes a few milliseconds.
+ */
+export function useFreeName(dir: string | undefined, name: string): string {
+  const key = `${dir ?? ''}\0${name}`;
+  const [free, setFree] = useState<{ key: string; name: string } | null>(null);
+  useEffect(() => {
+    if (!dir || !name) return;
+    let live = true;
+    invoke<string[]>('free_names', { dir, names: [name] })
+      .then(r => { if (live) setFree({ key, name: r[0] || name }); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return free?.key === key ? free.name : name;
+}
+
+/** A bold, quoted output name, corrected for a name that's already taken in `dir`. */
+export function OutName({ dir, name }: { dir: string; name: string }) {
+  const free = useFreeName(dir, name);
+  return <b title={free !== name ? `“${name}” already exists, so this name is used instead` : undefined}>“{free}”</b>;
 }
 
 /** "<stem> <suffix>.<ext>" — the name a backend `dest_for` will pick. */
@@ -123,16 +149,20 @@ export function outName(path: string, suffix: string, ext?: string): string {
 }
 
 /** − [n] + number box. */
-export function Stepper({ value, onChange, min = 1, max = 9999, label }: {
+export function Stepper({ value, onChange, min = 1, max = 9999, label, step = 1 }: {
   value: number; onChange: (n: number) => void; min?: number; max?: number; label?: string;
+  /** How far − and + move; they snap to multiples of it (typing any number still works). */
+  step?: number;
 }) {
   const clamp = (n: number) => Math.max(min, Math.min(max, n));
+  const down = () => clamp(step === 1 ? value - 1 : Math.ceil(value / step) * step - step);
+  const up = () => clamp(step === 1 ? value + 1 : Math.floor(value / step) * step + step);
   return (
     <span className="stepper">
-      <button type="button" aria-label="Fewer" disabled={value <= min} onClick={() => onChange(clamp(value - 1))}>−</button>
-      <input type="number" aria-label={label} value={value} min={min} max={max}
+      <button type="button" aria-label="Fewer" disabled={value <= min} onClick={() => onChange(down())}>−</button>
+      <input type="number" aria-label={label} value={value} min={min} max={max} step={step}
         onChange={e => { const n = Number(e.target.value); if (Number.isFinite(n) && e.target.value !== '') onChange(clamp(Math.round(n))); }} />
-      <button type="button" aria-label="More" disabled={value >= max} onClick={() => onChange(clamp(value + 1))}>+</button>
+      <button type="button" aria-label="More" disabled={value >= max} onClick={() => onChange(up())}>+</button>
     </span>
   );
 }
