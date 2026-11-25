@@ -128,6 +128,30 @@ pub fn get_home_dir() -> String {
     dirs_home()
 }
 
+/// Ejects a mounted volume (a drive under /Volumes), as Finder's ⏏ does.
+/// The boot volume, and anything that isn't a volume, is refused.
+#[tauri::command]
+pub async fn eject_volume(path: String) -> Result<(), String> {
+    blocking(move || {
+        let p = Path::new(&path);
+        if p.parent() != Some(Path::new("/Volumes")) || fs::canonicalize(p).ok().as_deref() == Some(Path::new("/")) {
+            return Err("That isn't a drive that can be ejected".into());
+        }
+        let out = std::process::Command::new("diskutil")
+            .arg("eject")
+            .arg(&path)
+            .output()
+            .map_err(|e| format!("diskutil: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if msg.is_empty() { "the drive is in use".into() } else { msg })
+        }
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

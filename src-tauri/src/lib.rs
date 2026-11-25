@@ -250,6 +250,7 @@ pub fn run() {
             locations::get_quick_locations,
             locations::get_volumes,
             locations::get_home_dir,
+            locations::eject_volume,
             // External applications
             system::open_file,
             system::apps_for_file,
