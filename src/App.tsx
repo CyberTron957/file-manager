@@ -22,6 +22,7 @@ import { ConflictDialog }   from './components/ConflictDialog';
 import { GitPanel }         from './components/GitPanel';
 import { ProfilesModal }    from './components/AgentMenu';
 import { ToolModals, DuplicatesModal } from './components/ToolModals';
+import { PRINTABLE_EXTS } from './components/tools/PrintModal';
 import './styles/index.css';
 
 /** Sidebar resize bounds, and the width its divider snaps back to. */
@@ -453,6 +454,15 @@ export default function App() {
       if (e.metaKey && e.altKey && (e.code === 'KeyP' || e.key === 'p' || e.key === 'P')) {
         e.preventDefault();
         togglePreview();
+        return;
+      }
+      // Print the selected files.
+      if (e.metaKey && !e.altKey && !e.shiftKey && !e.ctrlKey && (e.code === 'KeyP' || e.key === 'p')) {
+        e.preventDefault();
+        const s = useAppStore.getState();
+        const files = s.entries.filter(en => s.selected.has(en.path) && !en.is_dir && PRINTABLE_EXTS.has(en.ext));
+        if (files.length) s.openToolModal({ kind: 'print', paths: files.map(en => en.path) });
+        else s.addToast(s.selected.size ? "These can't be printed" : 'Select the files to print first', 'info');
         return;
       }
 

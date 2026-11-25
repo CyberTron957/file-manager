@@ -209,8 +209,10 @@ function handout(files: PageRef[][], o: LayoutOpts): Sheet[] {
       const slideW = bw * 0.5;
       pages.forEach((p, k) => {
         const top = by + k * (rowH + gap);
-        items.push(place(p, [bx, top, slideW, rowH], { alignLeft: true }));
-        ruled(bx + slideW + gap, bx + bw, top, top + rowH);
+        const it = place(p, [bx, top, slideW, rowH], { alignLeft: true });
+        items.push(it);
+        // Lines start right after the slide, so an upright page leaves no gap.
+        ruled(it.x + it.w + gap, bx + bw, top, top + rowH);
       });
     }
     return { w, h, items, lines, frames: o.borders ? items.map(it => [it.x, it.y, it.w, it.h] as Box) : [] };

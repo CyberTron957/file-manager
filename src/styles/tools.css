@@ -870,3 +870,50 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 .pk-summary .link-btn { flex-shrink: 0; font-size: 12px; }
 .pk-collapsed { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 9px 12px; border-radius: 10px; background: var(--bg-raised); font-size: 12.5px; color: var(--text-secondary, var(--text-muted)); }
 .pk-collapsed .link-btn { flex-shrink: 0; font-size: 12px; }
+
+/* ── Print ── */
+.pr-modal .tool-body { padding: 0; overflow: hidden; display: flex; }
+.pr-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 340px; }
+.pr-stage { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; background: color-mix(in srgb, var(--bg-raised) 60%, transparent); overflow: hidden; }
+.pr-sheet { flex-shrink: 0; box-shadow: 0 1px 2px rgba(0,0,0,.25), 0 6px 24px rgba(0,0,0,.18); border-radius: 2px; }
+.pr-nav { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.pr-nav small { color: var(--text-muted); font-size: 12px; }
+.pr-nav .btn { min-width: 30px; padding: 2px 8px; font-size: 16px; line-height: 1.2; }
+.pr-msg { display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: 13px; text-align: center; max-width: 320px; }
+.pr-side { min-height: 0; overflow-y: auto; overflow-x: hidden; border-left: 1px solid var(--border); display: flex; flex-direction: column; }
+.pr-sec { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border-subtle, var(--border)); }
+.pr-sec:last-child { border-bottom: none; }
+.pr-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pr-row > select { flex: 1; min-width: 0; }
+.pr-row .tool-modes { flex: 1; min-width: 0; }
+.pr-label { font-size: 12px; font-weight: 600; color: var(--text-secondary, var(--text-primary)); }
+.pr-label small { font-weight: 400; color: var(--text-muted); margin-left: 4px; }
+.pr-sub { margin-top: 4px; }
+.pr-printer { font-size: 13px; }
+.pr-refresh { padding: 3px 9px; font-size: 14px; }
+.pr-warn { font-size: 12px; color: #ff9f0a; line-height: 1.35; }
+.pr-err { color: var(--danger, #ff453a); }
+.pr-inks { display: flex; flex-direction: column; gap: 4px; }
+.pr-ink { display: grid; grid-template-columns: 74px 1fr 40px; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-muted); }
+.pr-ink-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: capitalize; }
+.pr-ink-bar { height: 6px; border-radius: 3px; background: var(--bg-active, rgba(127,127,127,.2)); overflow: hidden; }
+.pr-ink-bar i { display: block; height: 100%; border-radius: 3px; }
+.pr-ink-pct { text-align: right; font-variant-numeric: tabular-nums; }
+.pr-ink.empty .pr-ink-pct { color: #ff9f0a; font-weight: 600; }
+.pr-chips { margin: 0; }
+.pr-files { list-style: none; margin: 0; padding: 4px 0; max-height: 140px; overflow-y: auto; border-radius: 8px; background: var(--bg-raised); }
+.pr-files li { display: flex; gap: 8px; align-items: baseline; padding: 3px 10px; font-size: 12px; }
+.pr-files li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-files li small { flex-shrink: 0; color: var(--text-muted); }
+.pr-files li.bad small { color: var(--danger, #ff453a); }
+.pr-more { align-self: flex-start; font-size: 12.5px; }
+.pr-more-body { display: flex; flex-direction: column; gap: 10px; }
+.pr-opt { display: flex; flex-direction: column; gap: 6px; }
+.pr-step { margin: 12px 16px 0; padding: 12px; border-radius: 10px; background: var(--accent-dim); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.pr-step p { margin: 0; line-height: 1.4; }
+.pr-modal .tool-modes .tool-mode { font-size: 12px; padding: 4px 6px; }
+@media (max-width: 860px) {
+  .pr-body { grid-template-columns: minmax(0, 1fr) 290px; }
+}
+.pr-fields { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; }
+.pr-fields:disabled { opacity: .55; }

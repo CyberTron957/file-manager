@@ -8,6 +8,7 @@ import type { GroupBy, SortCol } from '../types';
 import { AppIcon, appLabels, useAppsFor } from './OpenWith';
 import { FolderToolsItems, ToolsMenuItems } from './ToolsMenu';
 import { TagRow } from './tools/FileTools';
+import { PRINTABLE_EXTS } from './tools/PrintModal';
 
 // Glyphs shared by several rows (Material-style 24×24 paths, like the rest).
 const TERMINAL_ICON = 'M20 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V6a2 2 0 00-2-2zm0 14H4V8h16v10zm-2-1h-6v-2h6v2zM7.5 17l-1.41-1.41L8.67 13l-2.59-2.59L7.5 9l4 4-4 4z';
@@ -15,6 +16,7 @@ const AGENT_ICON = 'M12 2l1.5 4.5L18 8l-4.5 1.5L12 14l-1.5-4.5L6 8l4.5-1.5L12 2z
 const OPEN_WITH_ICON = 'M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z';
 // A box with an up arrow: pack it up and hand it in.
 const SUBMIT_ICON = 'M20 6h-8l-2-2H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V8a2 2 0 00-2-2zm-8 3l4 4h-3v4h-2v-4H8l4-4z';
+const PRINT_ICON = 'M19 8H5a3 3 0 00-3 3v6h4v4h12v-4h4v-6a3 3 0 00-3-3zm-3 11H8v-5h8v5zm3-7a1 1 0 110-2 1 1 0 010 2zM18 3H6v4h12V3z';
 const TOOLS_ICON = 'M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z';
 
 const SCROLL_TRIANGLE = <svg width="9" height="5" viewBox="0 0 9 5" aria-hidden="true"><path d="M0 0h9L4.5 5z" fill="currentColor" /></svg>;
@@ -405,6 +407,15 @@ export function ContextMenu() {
                 <Icon d={SUBMIT_ICON} />
               </span>
               Zip for Submission…
+            </div>
+          )}
+          {!insideArchive && files.length > 0 && files.length === selEntries.length && files.every(e => PRINTABLE_EXTS.has(e.ext)) && (
+            <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'print', paths: files.map(e => e.path) }))}>
+              <span className="ctx-item-icon">
+                <Icon d={PRINT_ICON} />
+              </span>
+              Print…
+              <span className="ctx-shortcut">⌘P</span>
             </div>
           )}
 

@@ -333,6 +333,7 @@ pub struct Placed {
 }
 
 #[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct Sheet {
     pub w: f64,
     pub h: f64,
@@ -645,6 +646,17 @@ mod tests {
         assert_eq!(p.label, "X");
         assert!(p.color, "no ColorModel option means we can't tell, so colour stays available");
         assert!(!p.duplex);
+    }
+
+    #[test]
+    fn reads_sheets_as_the_dialog_sends_them() {
+        let spec: RenderSpec = serde_json::from_str(
+            r#"{"pdfs":["/a.pdf"],"gray":true,"save":null,"sheets":[{"w":595,"h":842,"items":[{"src":0,"page":1,"x":1,"y":2,"w":3,"h":4,"rot":90,"clip":[0,0,10,10]}],"lines":[],"frames":[],"label":"a.pdf","labelRight":"Sheet 1 of 1"}]}"#,
+        )
+        .unwrap();
+        assert!(spec.gray && spec.save.is_none());
+        assert_eq!(spec.sheets[0].label_right.as_deref(), Some("Sheet 1 of 1"));
+        assert_eq!(spec.sheets[0].items[0].rot, 90);
     }
 
     #[test]

@@ -7,6 +7,7 @@ import { CompareFoldersModal, EncryptDmgModal, FileDatesModal, LargeOldModal, Or
 import { PdfEditor } from './tools/PdfEditor';
 import { MediaToolsModal } from './tools/MediaTools';
 import { PdfCompressModal, PdfCropModal, PdfExtractModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
+import { PrintModal } from './tools/PrintModal';
 import {
   AiModal, ArchiveInfoModal, BatchRenameModal, ChecksumsModal, CompareModal, CompressModal, FindModal, MetaModal,
   OcrTextModal, PdfRedactModal, SecureDeleteModal, ToPdfModal, TranscribeModal, WorkflowModal,
@@ -26,6 +27,7 @@ export function ToolModals() {
     case 'pdfCompress': return <PdfCompressModal path={toolModal.path} onClose={closeToolModal} />;
     case 'checksums': return <ChecksumsModal path={toolModal.path} onClose={closeToolModal} />;
     case 'secureDelete': return <SecureDeleteModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'print': return <PrintModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'compress': return <CompressModal paths={toolModal.paths} submit={toolModal.submit} onClose={closeToolModal} />;
     case 'archiveInfo': return <ArchiveInfoModal path={toolModal.path} onClose={closeToolModal} />;
     case 'pdfOrganize': return <PdfEditor paths={[toolModal.path]} onClose={closeToolModal} />;
