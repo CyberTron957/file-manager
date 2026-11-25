@@ -1,4 +1,5 @@
 mod ai;
+mod ai_tools;
 mod archive;
 #[cfg(debug_assertions)]
 mod browser_bridge;
@@ -146,6 +147,7 @@ pub fn run() {
             fstools::make_link,
             fstools::toggle_tag,
             fstools::clear_tags,
+            fstools::add_tags,
             fstools::set_file_dates,
             fstools::encrypt_to_dmg,
             fstools::remove_quarantine,
@@ -255,6 +257,8 @@ pub fn run() {
             ai::ai_agents,
             ai::ai_ask,
             ai::ai_cancel,
+            ai_tools::ai_suggest_names,
+            ai_tools::ai_suggest_tags,
             chatgpt::chatgpt_status,
             chatgpt::chatgpt_sign_in,
             chatgpt::chatgpt_cancel_sign_in,

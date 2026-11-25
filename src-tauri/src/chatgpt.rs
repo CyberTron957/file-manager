@@ -802,6 +802,9 @@ fn pick_model(app: &AppHandle) -> Result<String, AiError> {
 pub struct Prompt {
     pub instructions: String,
     pub content: Vec<Value>,
+    /// A JSON schema the answer must match (Structured Outputs), or `None`
+    /// for free text.
+    pub schema: Option<Value>,
 }
 
 fn api_error_from(err: &Value, status: u16) -> AiError {
@@ -829,6 +832,15 @@ fn api_error_from(err: &Value, status: u16) -> AiError {
             }),
         },
     }
+}
+
+/// Whether an error body says the `text.format` (Structured Outputs) part
+/// of the request isn't supported.
+fn unsupported_format(body: &str) -> bool {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let err = &v["error"];
+    err["code"].as_str().is_some_and(|c| c.contains("unsupported"))
+        && err["param"].as_str().is_some_and(|p| p.starts_with("text"))
 }
 
 /// Map an error response (before any stream opened) to an `AiError`.
@@ -932,14 +944,19 @@ pub fn respond(
     mut on_delta: impl FnMut(&str),
 ) -> Result<String, AiError> {
     let model = pick_model(app)?;
-    let body = json!({
+    let mut request = json!({
         "model": model,
         "instructions": prompt.instructions,
         "input": [{ "role": "user", "content": prompt.content }],
         "stream": true,
         "store": false,
-    })
-    .to_string();
+    });
+    if let Some(schema) = &prompt.schema {
+        request["text"] = json!({
+            "format": { "type": "json_schema", "name": "answer", "schema": schema, "strict": true }
+        });
+    }
+    let mut body = request.to_string();
     let mut force = false;
     let mut busy_retries = 0;
     loop {
@@ -960,6 +977,13 @@ pub fn respond(
             return read_stream(reader, cancel, &mut on_delta);
         }
         let text = resp.into_body().read_to_string().unwrap_or_default();
+        // A model that can't do Structured Outputs: ask again without the
+        // schema. The instructions still ask for JSON.
+        if status == 400 && request.get("text").is_some() && unsupported_format(&text) {
+            request.as_object_mut().map(|o| o.remove("text"));
+            body = request.to_string();
+            continue;
+        }
         let err = api_error(status, &text);
         match err {
             // An access token can die before its expiry time. Renew once.

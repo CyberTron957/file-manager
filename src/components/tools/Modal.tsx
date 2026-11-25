@@ -277,3 +277,16 @@ export function Field({ label, children, hint, stack }: { label: string; childre
     </label>
   );
 }
+
+export function Loading({ text }: { text: string }) {
+  return <div className="ft-loading"><div className="spinner" />{text}</div>;
+}
+
+export function ErrorCard({ title = 'Something went wrong', text }: { title?: string; text: string }) {
+  return (
+    <div className="validate-card bad">
+      <span className="validate-icon" aria-hidden="true">!</span>
+      <div><b>{title}</b><div className="tool-hint">{text}</div></div>
+    </div>
+  );
+}

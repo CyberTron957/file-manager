@@ -609,7 +609,7 @@ pub fn read_tags(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn write_tags(path: &Path, tags: &[String]) -> Result<(), String> {
+pub(crate) fn write_tags(path: &Path, tags: &[String]) -> Result<(), String> {
     let encoded: Vec<String> = tags
         .iter()
         .map(|t| match TAG_COLORS.iter().find(|(n, _)| n == t) {
@@ -638,6 +638,38 @@ pub async fn toggle_tag(paths: Vec<String>, tag: String) -> Result<bool, String>
         Ok(add)
     })
     .await
+}
+
+/// Add tags to files, keeping the ones they already have. Returns (file,
+/// tags before, tags after) for each file that changed, for undo.
+pub fn add_tags_sync(items: &[(String, Vec<String>)]) -> Result<Vec<(String, Vec<String>, Vec<String>)>, String> {
+    let mut changed = Vec::new();
+    let mut errs = Vec::new();
+    for (p, add) in items {
+        let before = read_tags(Path::new(p));
+        let mut after = before.clone();
+        for t in add.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            if !after.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                after.push(t.to_string());
+            }
+        }
+        if after == before {
+            continue;
+        }
+        match write_tags(Path::new(p), &after) {
+            Ok(()) => changed.push((p.clone(), before, after)),
+            Err(e) => errs.push(format!("{}: {e}", Path::new(p).file_name().unwrap_or_default().to_string_lossy())),
+        }
+    }
+    if changed.is_empty() && !errs.is_empty() {
+        return Err(errs.join("; "));
+    }
+    Ok(changed)
+}
+
+#[command]
+pub async fn add_tags(items: Vec<(String, Vec<String>)>) -> Result<Vec<(String, Vec<String>, Vec<String>)>, String> {
+    blocking(move || add_tags_sync(&items)).await
 }
 
 #[command]

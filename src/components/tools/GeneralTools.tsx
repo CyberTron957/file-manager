@@ -4,9 +4,10 @@ import { useAppStore } from '../../store';
 import { formatSize, getFileType } from '../../utils';
 import { wfOrder, wfPassThrough, wfStepName, wfZipName } from '../../store/workflow';
 import { tokens } from './textDiff';
-import type { ArchiveAnalysis, ChatGptModel, DocDiff, FileEntry, HashEntry, MetaGroup, RenamePreviewItem, RenameRule } from '../../types';
+import type { ArchiveAnalysis, DocDiff, FileEntry, HashEntry, MetaGroup, RenamePreviewItem, RenameRule } from '../../types';
 import { FileIcon } from '../FileIcon';
-import { Field, Modal, ModeTabs, OutName, PasswordInput, Stepper, basename, dirname, extOf, outName, shortDir } from './Modal';
+import { AiProblemCard, AiProgress, AiProviderBar, aiNote, useAiProvider } from './AiShared';
+import { ErrorCard, Field, Loading, Modal, ModeTabs, OutName, PasswordInput, Stepper, basename, dirname, extOf, outName, shortDir } from './Modal';
 
 /**
  * The general file dialogs: batch rename, redact, compare documents, OCR and
@@ -25,21 +26,8 @@ const archiveStem = (p: string) => {
   return m ? b.slice(0, m.index) : stemOf(p) || 'Archive';
 };
 
-function Loading({ text }: { text: string }) {
-  return <div className="ft-loading"><div className="spinner" />{text}</div>;
-}
-
-function ErrorCard({ title = 'Something went wrong', text }: { title?: string; text: string }) {
-  return (
-    <div className="validate-card bad">
-      <span className="validate-icon" aria-hidden="true">!</span>
-      <div><b>{title}</b><div className="tool-hint">{text}</div></div>
-    </div>
-  );
-}
-
 /** Up to `max` file chips with icons, then "+N more". */
-function FileChips({ paths, max = 6 }: { paths: string[]; max?: number }) {
+export function FileChips({ paths, max = 6 }: { paths: string[]; max?: number }) {
   const entries = useAppStore(s => s.entries);
   // Folders outside the current listing still get a folder icon.
   const [dirs, setDirs] = useState<Set<string>>(new Set());
@@ -70,7 +58,7 @@ function FileChips({ paths, max = 6 }: { paths: string[]; max?: number }) {
   );
 }
 
-function useCopy() {
+export function useCopy() {
   const addToast = useAppStore(s => s.addToast);
   return (text: string, what = 'Copied') => {
     void navigator.clipboard.writeText(text).then(() => addToast(what, 'success'), e => addToast(`Couldn't copy: ${String(e)}`, 'error'));
@@ -100,7 +88,9 @@ const wordCount = (t: string) => (t.trim() ? t.trim().split(/\s+/).length : 0);
 
 // ── Batch rename ────────────────────────────────────────────
 
-type RenameMode = 'replace' | 'add' | 'format';
+type RenameMode = 'replace' | 'add' | 'format' | 'ai';
+type NameStyle = 'words' | 'dated' | 'kebab' | 'snake';
+const NAME_STYLES: [NameStyle, string][] = [['words', 'Title Case Words'], ['dated', 'Date First'], ['kebab', 'lower-with-dashes'], ['snake', 'lower_underscores']];
 const QUICK_REPLACE: { label: string; find: string; replace: string; regex: boolean }[] = [
   { label: 'Spaces → dashes', find: ' ', replace: '-', regex: false },
   { label: 'Underscores → spaces', find: '_', replace: ' ', regex: false },
@@ -131,9 +121,17 @@ export function nameDiff(before: string, after: string): [string, string, string
   return [after.slice(0, start), after.slice(start, end), after.slice(end)];
 }
 
-export function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+export function BatchRenameModal({ paths, initial, onClose }: { paths: string[]; initial?: 'ai'; onClose: () => void }) {
   const applyBatchRename = useAppStore(s => s.applyBatchRename);
-  const [mode, setMode] = useState<RenameMode>('replace');
+  const { aiRun, cancelAi } = useAppStore();
+  const ai = useAiProvider();
+  const [mode, setMode] = useState<RenameMode>(initial ?? 'replace');
+  const [style, setStyle] = useState<NameStyle>('words');
+  const [hint, setHint] = useState('');
+  // Smart Rename's names, one per path (edited in the list), or null before asking.
+  const [names, setNames] = useState<string[] | null>(null);
+  const [naming, setNaming] = useState<{ done: number; total: number } | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [find, setFind] = useState('');
   const [replace, setReplace] = useState('');
   const [useRegex, setUseRegex] = useState(false);
@@ -150,9 +148,22 @@ export function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose:
     switch (mode) {
       case 'replace': return { mode, find, replace, regex: useRegex };
       case 'add': return { mode, text: addText, position: addPos };
+      case 'ai': return { mode: 'set', names: names ?? [] };
       default: return { mode, pattern, start, pad };
     }
-  }, [mode, find, replace, useRegex, addText, addPos, pattern, start, pad]);
+  }, [mode, find, replace, useRegex, addText, addPos, pattern, start, pad, names]);
+
+  const suggest = async () => {
+    setNaming({ done: 0, total: paths.length });
+    setAiError(null);
+    const res = await aiRun<{ path: string; name: string }[]>('ai_suggest_names', { paths, style, hint, agent: ai.current }, {
+      onProgress: (done, total) => setNaming({ done, total }),
+    });
+    setNaming(null);
+    if ('value' in res) setNames(paths.map(p => res.value.find(r => r.path === p)?.name ?? basename(p)));
+    else setAiError(res.error);
+  };
+  const editName = (i: number, name: string) => setNames(n => n && n.map((x, j) => (j === i ? name : x)));
 
   // Debounced live preview: the whole point of the dialog.
   useEffect(() => {
@@ -169,7 +180,7 @@ export function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose:
   }, [paths, rule]);
 
   // Nothing typed yet: show the names as they are, not a wall of errors.
-  const idle = (mode === 'replace' && !find) || (mode === 'add' && !addText) || (mode === 'format' && !pattern.trim());
+  const idle = (mode === 'replace' && !find) || (mode === 'add' && !addText) || (mode === 'format' && !pattern.trim()) || (mode === 'ai' && !names);
   const rows = idle || !items.length ? paths.map(p => ({ from: p, to: p, error: null })) : items;
   const renameable = idle ? [] : items.filter(i => !i.error && i.to !== i.from);
   const errors = idle ? [] : items.filter(i => i.error);
@@ -193,17 +204,47 @@ export function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose:
   const sample = String(start).padStart(pad, '0');
   return (
     <Modal title={paths.length === 1 ? 'Rename' : `Rename ${paths.length} Items`} subtitle={paths.length === 1 ? basename(paths[0]) : undefined} onClose={onClose} size="lg" className="ft-modal"
-      note={idle ? 'The preview updates as you type.' : <>
+      note={mode === 'ai' && idle ? aiNote(ai) : idle ? 'The preview updates as you type.' : <>
         <b>{plural(renameable.length, 'item')}</b> will be renamed{unchanged ? ` · ${unchanged} stay the same` : ''}
         {errors.length ? <> · <span className="hash-miss">{errors.length} can't be</span></> : ''}. ⌘Z undoes it.
       </>}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={!renameable.length || applying} onClick={() => void apply()}>
+        <button className="btn btn-primary" disabled={!renameable.length || applying || !!naming} onClick={() => void apply()}>
           {applying ? 'Renaming…' : renameable.length ? `Rename ${plural(renameable.length, 'Item')}` : 'Rename'}
         </button>
       </>}>
-      <ModeTabs modes={[['replace', 'Replace text'], ['add', 'Add text'], ['format', 'New name + number']] as const} value={mode} onChange={setMode} />
+      <ModeTabs modes={[['replace', 'Replace text'], ['add', 'Add text'], ['format', 'New name + number'], ['ai', 'Smart (AI)']] as const} value={mode} onChange={setMode} />
+
+      {mode === 'ai' && (
+        <div className="br-panel">
+          <Field label="Style" stack>
+            <ModeTabs modes={NAME_STYLES} value={style} onChange={setStyle} />
+          </Field>
+          <Field label="Anything the names should include? (optional)" stack>
+            <input className="modal-input" value={hint} onChange={e => setHint(e.target.value)} spellCheck={false}
+              placeholder="e.g. the course code, or the client's name"
+              onKeyDown={e => { if (e.key === 'Enter' && ai.ready && !naming) void suggest(); }} />
+          </Field>
+          <AiProviderBar ai={ai} busy={!!naming} onChange={() => setAiError(null)} />
+          <div className="br-row">
+            {naming ? (
+              <>
+                <AiProgress label="Reading file" done={naming.done} total={naming.total} />
+                <button className="btn btn-ghost btn-sm" onClick={cancelAi}>Stop</button>
+              </>
+            ) : (
+              <>
+                <button className="btn btn-primary btn-sm" disabled={!ai.ready} onClick={() => void suggest()}>
+                  {names ? 'Suggest Again' : `Suggest ${paths.length === 1 ? 'a Name' : 'Names'}`}
+                </button>
+                <span className="tool-hint">{names ? 'Click a new name to change it.' : 'Reads each file and names it after what’s inside.'}</span>
+              </>
+            )}
+          </div>
+          <AiProblemCard error={aiError} onClear={() => setAiError(null)} />
+        </div>
+      )}
 
       {mode === 'replace' && (
         <div className="br-panel">
@@ -273,18 +314,27 @@ export function BatchRenameModal({ paths, onClose }: { paths: string[]; onClose:
 
       <div className="ft-list br-list">
         <div className="br-head"><span>Now</span><span /><span>After</span></div>
-        {rows.map(i => {
+        {rows.map((i, n) => {
           const a = basename(i.from);
           const b = basename(i.to);
           const changed = !i.error && a !== b;
           const [pre, mid, post] = nameDiff(a, b);
+          const editable = mode === 'ai' && names && !naming;
           return (
             <div key={i.from} className={`br-item${i.error ? ' err' : changed ? ' changed' : ' same'}`}>
               <span className="br-from" title={i.from}><FileIcon type={kindOf(a)} size={14} />{a}</span>
               <span className="br-to-arrow" aria-hidden="true">→</span>
+              {editable ? (
+                <span className="br-to br-edit-cell" title={i.error ?? undefined}>
+                  <input className="modal-input br-edit" value={names[n] ?? ''} spellCheck={false} aria-label={`New name for ${a}`}
+                    onChange={e => editName(n, e.target.value)} />
+                  {i.error && <small>⚠ {i.error}</small>}
+                </span>
+              ) : (
               <span className="br-to rp-diff" title={i.error ?? i.to}>
                 {i.error ? `⚠ ${i.error}` : changed ? <>{pre}{mid ? <ins>{mid}</ins> : <span className="br-cut" title="Text removed here" />}{post}</> : <span className="br-unchanged">{b}</span>}
               </span>
+              )}
             </div>
           );
         })}
@@ -671,213 +721,6 @@ export function MetaModal({ path, onClose }: { path: string; onClose: () => void
           {needle && shown.length === 0 && <div className="ft-empty">Nothing matches “{q}”.</div>}
         </>
       )}
-    </Modal>
-  );
-}
-
-// ── Ask AI ──────────────────────────────────────────────────
-
-const QUICK_ASK = ['Summarize this briefly', 'What are the key points?', 'List any action items', 'What is this file for?'];
-const CHATGPT = 'chatgpt';
-
-/** Split an `ai_ask` error into what went wrong and the text to show. */
-function aiProblem(error: string): { kind: 'limit' | 'signedOut' | 'notEligible' | 'other'; text: string } {
-  const m = /^CHATGPT_([A-Z_]+): (.*)$/s.exec(error);
-  if (!m) return { kind: 'other', text: error };
-  const kind = m[1] === 'USAGE_LIMIT' ? 'limit' : m[1] === 'SIGNED_OUT' ? 'signedOut' : m[1] === 'NOT_ELIGIBLE' ? 'notEligible' : 'other';
-  return { kind, text: m[2] };
-}
-
-/** Sign-in states for ChatGPT, and the account bar once it's ready. */
-function ChatGptAccount() {
-  const { chatgpt, chatgptSignIn, chatgptCancelSignIn, chatgptSignOut, openChatgptUsage } = useAppStore();
-  const [models, setModels] = useState<ChatGptModel[]>([]);
-  const ready = !!chatgpt?.signedIn && chatgpt.planUsage;
-
-  useEffect(() => {
-    if (!ready) return;
-    let live = true;
-    invoke<ChatGptModel[]>('chatgpt_models').then(m => { if (live) setModels(m); }).catch(() => {});
-    return () => { live = false; };
-  }, [ready, chatgpt?.email]);
-
-  if (!chatgpt) return <Loading text="Checking ChatGPT…" />;
-  if (chatgpt.signingIn) {
-    return (
-      <div className="ai-signin">
-        <div className="spinner" aria-hidden="true" />
-        <div className="ai-signin-text">
-          <b>Finish signing in in your browser</b>
-          <div className="tool-hint">A ChatGPT page opened in your browser. Come back here when you're done.</div>
-        </div>
-        <div className="ai-signin-actions">
-          <button className="btn btn-ghost btn-sm" onClick={() => void chatgptSignIn()}>Open it again</button>
-          <button className="btn btn-ghost btn-sm" onClick={chatgptCancelSignIn}>Cancel</button>
-        </div>
-      </div>
-    );
-  }
-  if (!chatgpt.signedIn) {
-    return (
-      <div className="ai-signin">
-        <div className="ai-signin-text">
-          <b>Use your ChatGPT plan</b>
-          <div className="tool-hint">Sign in with ChatGPT Plus or Pro to run AI on your plan. No API key needed.</div>
-        </div>
-        <button className="btn btn-primary" onClick={() => void chatgptSignIn()}>Continue with ChatGPT</button>
-      </div>
-    );
-  }
-  if (!chatgpt.planUsage) {
-    return (
-      <div className="ai-signin">
-        <div className="ai-signin-text">
-          <b>Plan usage is off</b>
-          <div className="tool-hint">You signed in{chatgpt.email ? ` as ${chatgpt.email}` : ''}, but didn't let this app use your ChatGPT plan.</div>
-        </div>
-        <div className="ai-signin-actions">
-          <button className="btn btn-ghost btn-sm" onClick={() => void chatgptSignOut()}>Sign out</button>
-          <button className="btn btn-primary btn-sm" onClick={() => void chatgptSignIn(true)}>Allow plan usage</button>
-        </div>
-      </div>
-    );
-  }
-  const model = chatgpt.model && models.some(m => m.slug === chatgpt.model) ? chatgpt.model : models[0]?.slug;
-  return (
-    <div className="ai-account">
-      <span className="ai-plan">Using ChatGPT plan</span>
-      {chatgpt.email && <span className="ai-email" title={chatgpt.name ?? undefined}>{chatgpt.email}</span>}
-      {models.length > 1 && (
-        <select className="modal-input ai-model" aria-label="ChatGPT model" value={model}
-          onChange={e => void invoke('chatgpt_set_model', { slug: e.target.value })}>
-          {models.map(m => <option key={m.slug} value={m.slug}>{m.name}</option>)}
-        </select>
-      )}
-      <span className="ai-account-links">
-        <button className="btn-link" onClick={openChatgptUsage}>Manage usage</button>
-        <button className="btn-link" onClick={() => void chatgptSignOut()}>Sign out</button>
-      </span>
-    </div>
-  );
-}
-
-/** The one-time notice after the first sign-in with plan usage on. */
-function ChatGptWelcome() {
-  const { chatgptAckWelcome, openChatgptUsage } = useAppStore();
-  return (
-    <div className="ai-welcome-scrim">
-      <div className="ai-welcome" role="dialog" aria-modal="true" aria-labelledby="ai-welcome-title">
-        <h3 id="ai-welcome-title">You're using your ChatGPT plan</h3>
-        <p>AI requests from this app now count toward your ChatGPT plan's usage limits. You can see your usage, and cap how much this app uses, in ChatGPT's settings.</p>
-        <div className="ai-welcome-actions">
-          <button className="btn btn-ghost" onClick={openChatgptUsage}>Manage usage</button>
-          <button className="btn btn-primary" autoFocus onClick={() => void chatgptAckWelcome()}>Got it</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-export function AiModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
-  const { aiAgents, ensureAiAgents, askAi, cancelAi, chatgpt, loadChatgpt, chatgptSignIn, openChatgptUsage } = useAppStore();
-  const copy = useCopy();
-  const [agent, setAgent] = useState<string | null>(null);
-  const [prompt, setPrompt] = useState('');
-  const [asked, setAsked] = useState('');
-  const [answer, setAnswer] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => { void ensureAiAgents(); void loadChatgpt(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const clis = (aiAgents ?? []).filter(a => a.kind !== 'account');
-  const gptReady = !!chatgpt?.signedIn && chatgpt.planUsage;
-  // ChatGPT when it's ready, else the first installed CLI, else ChatGPT's sign-in.
-  const current = agent ?? (gptReady ? CHATGPT : clis.find(a => a.installed)?.id ?? CHATGPT);
-  const onGpt = current === CHATGPT;
-  const currentName = onGpt ? 'ChatGPT' : clis.find(a => a.id === current)?.name ?? current;
-  const canAsk = onGpt ? gptReady : clis.some(a => a.id === current && a.installed);
-
-  const ask = async (p?: string) => {
-    const q = (p ?? prompt).trim();
-    if (!q || busy || !canAsk) return;
-    setBusy(true);
-    setAnswer('');
-    setError(null);
-    setAsked(q);
-    let streamed = '';
-    const res = await askAi(paths, q, current, piece => { streamed += piece; setAnswer(streamed); });
-    setBusy(false);
-    if ('text' in res) setAnswer(res.text);
-    else {
-      if (!streamed) setAnswer(null);
-      if (res.error !== 'CANCELLED') setError(res.error);
-    }
-  };
-
-  const problem = error ? aiProblem(error) : null;
-  const note = !canAsk ? undefined : onGpt
-    ? 'Sends the selected files to ChatGPT and uses your ChatGPT plan.'
-    : `Runs ${currentName} on this Mac. It can read the selected files but not change them.`;
-
-  return (
-    <Modal title="Ask AI" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'file')} onClose={onClose} size="lg" className="ft-modal"
-      note={note}
-      footer={<>
-        <button className="btn btn-ghost" onClick={onClose}>Close</button>
-        {busy
-          ? <button className="btn btn-primary" onClick={cancelAi}>Stop</button>
-          : <button className="btn btn-primary" disabled={!prompt.trim() || !canAsk} onClick={() => void ask()}>Ask  ⌘↩</button>}
-      </>}>
-      <FileChips paths={paths} />
-      {aiAgents === null ? <Loading text="Looking for AI on this Mac…" /> : (
-        <>
-          <div className="ai-agents" role="radiogroup" aria-label="AI provider">
-            {[{ id: CHATGPT, name: 'ChatGPT', installed: true }, ...clis].map(a => (
-              <button key={a.id} role="radio" aria-checked={current === a.id} disabled={!a.installed || busy}
-                className={`chip${current === a.id ? ' active' : ''}`} onClick={() => { setAgent(a.id); setError(null); }}
-                title={a.installed ? undefined : 'Not installed'}>{a.name}</button>
-            ))}
-          </div>
-          {onGpt && <ChatGptAccount />}
-          {canAsk && (
-            <>
-              <textarea className="modal-input ai-prompt" placeholder="Ask anything about the file…" value={prompt} autoFocus
-                onChange={e => setPrompt(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void ask(); }} />
-              <div className="chip-row" style={{ margin: 0 }}>
-                {QUICK_ASK.map(q => <button key={q} className="chip" disabled={busy} onClick={() => { setPrompt(q); void ask(q); }}>{q}</button>)}
-              </div>
-            </>
-          )}
-          {problem?.kind === 'limit' && (
-            <div className="validate-card bad">
-              <span className="validate-icon" aria-hidden="true">!</span>
-              <div className="ai-problem"><b>Usage limit reached</b><div className="tool-hint">{problem.text}</div></div>
-              <button className="btn btn-primary btn-sm" onClick={openChatgptUsage}>Manage usage</button>
-            </div>
-          )}
-          {problem?.kind === 'signedOut' && (
-            <div className="validate-card bad">
-              <span className="validate-icon" aria-hidden="true">!</span>
-              <div className="ai-problem"><b>Signed out of ChatGPT</b><div className="tool-hint">{problem.text}</div></div>
-              <button className="btn btn-primary btn-sm" onClick={() => { setError(null); void chatgptSignIn(); }}>Sign in again</button>
-            </div>
-          )}
-          {problem?.kind === 'notEligible' && <ErrorCard title="This plan can't be used here" text={problem.text} />}
-          {problem?.kind === 'other' && <ErrorCard text={problem.text} />}
-          {(busy || answer) && (
-            <div className="ai-answer">
-              <div className="ai-answer-head">
-                <span className="ai-q">{asked}</span>
-                {answer && !busy && <button className="btn btn-ghost btn-sm" onClick={() => copy(answer, 'Copied the answer')}>Copy</button>}
-              </div>
-              {answer
-                ? <div className="ai-text" aria-live="polite">{answer}</div>
-                : <Loading text={onGpt ? 'Thinking…' : 'Thinking… this can take up to a minute.'} />}
-            </div>
-          )}
-        </>
-      )}
-      {onGpt && chatgpt?.showWelcome && <ChatGptWelcome />}
     </Modal>
   );
 }

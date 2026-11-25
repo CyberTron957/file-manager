@@ -6,6 +6,12 @@ import { archiveSplit, formatSize } from '../../utils';
 import { wfOrder, wfPassThrough } from '../workflow';
 import { convertToPdf } from '../../markdown';
 
+/** Callbacks for `aiRun`. */
+export interface AiRunOpts {
+  onDelta?: (piece: string) => void;
+  onProgress?: (done: number, total: number) => void;
+}
+
 /**
  * Honest summary of a PDF compression. Rasterizing a text/vector PDF often
  * makes it *bigger*; never print "-1199% smaller".
@@ -106,7 +112,13 @@ export interface ToolsSlice {
   ensureAiAgents: (force?: boolean) => Promise<void>;
   /** Ask `agent` about the files. `onDelta` gets ChatGPT's answer as it streams in. */
   askAi: (paths: string[], prompt: string, agent: string, onDelta?: (piece: string) => void) => Promise<AiAnswer>;
-  /** Stop the request `askAi` is waiting on. */
+  /**
+   * Run an AI command (`ai_suggest_names`, `ai_ask_folder`…) as a request
+   * `cancelAi` can stop. `onDelta` gets streamed text, `onProgress` how many
+   * of the items are done.
+   */
+  aiRun: <T>(cmd: string, args: Record<string, unknown>, opts?: AiRunOpts) => Promise<{ value: T } | { error: string }>;
+  /** Stop the AI request in flight. */
   cancelAi: () => void;
 
   /** Sign in with ChatGPT. null until loaded. */
@@ -518,21 +530,28 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
     },
 
     askAi: async (paths, prompt, agent, onDelta) => {
+      const res = await get().aiRun<string>('ai_ask', { paths, prompt, agent }, { onDelta });
+      return 'value' in res ? { text: res.value } : res;
+    },
+    aiRun: async <T,>(cmd: string, args: Record<string, unknown>, opts?: AiRunOpts) => {
       const id = `ai-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       aiRequest = id;
-      const unlisten = onDelta
-        ? await listen<{ id: string; text: string }>('ai:delta', e => { if (e.payload.id === id) onDelta(e.payload.text); })
-        : null;
+      const { onDelta, onProgress } = opts ?? {};
+      const unlisten = await Promise.all([
+        onDelta ? listen<{ id: string; text: string }>('ai:delta', e => { if (e.payload.id === id) onDelta(e.payload.text); }) : null,
+        onProgress ? listen<{ id: string; done: number; total: number }>('ai:progress', e => {
+          if (e.payload.id === id) onProgress(e.payload.done, e.payload.total);
+        }) : null,
+      ]);
       try {
-        const text: string = await invoke('ai_ask', { paths, prompt, agent, id });
-        return { text };
+        return { value: await invoke<T>(cmd, { ...args, id }) };
       } catch (e) {
         const error = String(e);
         // The Rust side already dropped the dead session; refresh what we show.
         if (error.startsWith('CHATGPT_SIGNED_OUT')) void get().loadChatgpt();
         return { error };
       } finally {
-        unlisten?.();
+        for (const u of unlisten) u?.();
         if (aiRequest === id) aiRequest = null;
       }
     },

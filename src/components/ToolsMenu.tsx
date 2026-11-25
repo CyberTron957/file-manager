@@ -271,6 +271,16 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
         </>
       )}
 
+      {/* ── AI ── */}
+      {selEntries.length > 0 && (
+        <>
+          <Label>AI</Label>
+          <Item icon={I.magic} onClick={act(() => openToolModal({ kind: 'rename', paths: selPaths, mode: 'ai' }))}>
+            Smart Rename{selEntries.length > 1 ? ` ${selEntries.length} Items` : ''}…
+          </Item>
+        </>
+      )}
+
       {/* ── Any file ── */}
       <Sep />
       <Item icon={I.copy} onClick={act(() => void copyPaths(selPaths))}>

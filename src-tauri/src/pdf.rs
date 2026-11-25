@@ -317,6 +317,22 @@ mod imp {
         })
     }
 
+    /// Text of the first `max` pages only: quick, for a glance at a long PDF.
+    pub fn text_of_pages(path: &Path, max: usize) -> Result<String, String> {
+        autoreleasepool(|_| {
+            let doc = open_doc(path)?;
+            let n = unsafe { doc.pageCount() }.min(max);
+            let mut out = String::new();
+            for i in 0..n {
+                if let Some(text) = unsafe { doc.pageAtIndex(i) }.and_then(|p| unsafe { p.string() }) {
+                    out.push_str(&text.to_string());
+                    out.push('\n');
+                }
+            }
+            Ok(out)
+        })
+    }
+
     /// Permanently redact: every page that contains a match is rasterized
     /// and the match rectangles are painted solid black *into the pixels* —
     /// the underlying text is gone for real, not hidden under an annotation.
@@ -578,6 +594,7 @@ mod imp {
     pub fn organize(_p: &Path, _o: &[usize], _r: &[(usize, i64)], _i: Option<(&Path, usize, &[usize])>, _d: &Path) -> Result<PathBuf, String> { unsupported() }
     pub fn compose(_i: &[(String, usize, i64)], _d: &Path) -> Result<PathBuf, String> { unsupported() }
     pub fn text_of(_p: &Path) -> Result<String, String> { unsupported() }
+    pub fn text_of_pages(_p: &Path, _m: usize) -> Result<String, String> { unsupported() }
     pub fn redact(_p: &Path, _t: &[String], _d: &Path) -> Result<(PathBuf, usize), String> { unsupported() }
 }
 
@@ -615,6 +632,11 @@ fn auto_terms(text: &str) -> Vec<String> {
 /// Plain-text extraction for `docs.rs` (PDF text layer).
 pub fn doc_text(path: &Path) -> Result<String, String> {
     imp::text_of(path)
+}
+
+/// Text of a PDF's first `max_pages` pages.
+pub fn doc_text_pages(path: &Path, max_pages: usize) -> Result<String, String> {
+    imp::text_of_pages(path, max_pages)
 }
 
 pub(crate) fn parse_ranges_pub(spec: &str, pages: usize) -> Result<Vec<usize>, String> {

@@ -34,6 +34,8 @@ pub enum UndoableOp {
     /// keeps the old text in the backup, and swapping again is its own
     /// inverse, so undo and redo are the same operation.
     Swap { pairs: Vec<(String, String)> },
+    /// (file, tags before, tags after): auto-tagging and folder rules.
+    Tags { items: Vec<(String, Vec<String>, Vec<String>)> },
 }
 
 impl UndoableOp {
@@ -45,6 +47,7 @@ impl UndoableOp {
             UndoableOp::Create { .. } => "New Item",
             UndoableOp::Trash { .. } => "Move to Trash",
             UndoableOp::Swap { .. } => "Replace",
+            UndoableOp::Tags { .. } => "Tag",
         }
     }
 }
@@ -160,9 +163,24 @@ fn swap_contents(pairs: &[(String, String)]) -> Result<UndoableOp, String> {
     Ok(UndoableOp::Swap { pairs: pairs.to_vec() })
 }
 
+/// Put each file's tags back to the before (undo) or after (redo) list.
+fn set_tags(items: &[(String, Vec<String>, Vec<String>)], after: bool) -> Result<UndoableOp, String> {
+    let mut errs = Vec::new();
+    for (path, before, now) in items {
+        if let Err(e) = crate::fstools::write_tags(Path::new(path), if after { now } else { before }) {
+            errs.push(format!("{}: {e}", basename(path)));
+        }
+    }
+    if errs.len() == items.len() && !errs.is_empty() {
+        return Err(errs.join("; "));
+    }
+    Ok(UndoableOp::Tags { items: items.to_vec() })
+}
+
 fn apply(op: &UndoableOp) -> Result<UndoableOp, String> {
     match op {
         UndoableOp::Swap { pairs } => swap_contents(pairs),
+        UndoableOp::Tags { items } => set_tags(items, true),
         UndoableOp::Transfer { pairs, copy } => {
             let mut done = Vec::new();
             let mut errs = Vec::new();
@@ -251,6 +269,7 @@ fn apply(op: &UndoableOp) -> Result<UndoableOp, String> {
 fn unapply(op: &UndoableOp) -> Result<UndoableOp, String> {
     match op {
         UndoableOp::Swap { pairs } => swap_contents(pairs),
+        UndoableOp::Tags { items } => set_tags(items, false),
         UndoableOp::Transfer { pairs, copy } => {
             if *copy {
                 // Undoing a copy trashes the copies — never a hard delete.

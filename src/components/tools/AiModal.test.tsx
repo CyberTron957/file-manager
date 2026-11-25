@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke, convertFileSrc: (p: string) => 
 vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}), emitTo: () => Promise.resolve() }));
 
 import { useAppStore } from '../../store';
-import { AiModal } from './GeneralTools';
+import { AiModal } from './AiTools';
 import type { AiAgent, ChatGptStatus } from '../../types';
 
 const signedOut: ChatGptStatus = {

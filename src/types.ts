@@ -249,7 +249,9 @@ export interface RenameResult {
 export type RenameRule =
   | { mode: 'replace'; find: string; replace: string; regex: boolean }
   | { mode: 'add'; text: string; position: 'before' | 'after' }
-  | { mode: 'format'; pattern: string; start: number; pad: number };
+  | { mode: 'format'; pattern: string; start: number; pad: number }
+  /** One whole new name per item, in order; "" keeps the current name. */
+  | { mode: 'set'; names: string[] };
 
 export interface HashEntry {
   algo: string;
@@ -349,7 +351,7 @@ export interface ArchiveAnalysis {
 
 /** Which tool dialog is open; `null` when none. */
 export type ToolModal =
-  | { kind: 'rename'; paths: string[] }
+  | { kind: 'rename'; paths: string[]; mode?: 'ai' }
   | { kind: 'image'; paths: string[] }
   | { kind: 'pdfExtract'; path: string }
   | { kind: 'pdfCompress'; path: string }

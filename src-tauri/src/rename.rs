@@ -19,6 +19,9 @@ pub enum RenameRule {
     Add { text: String, position: String },
     /// Rename to a pattern with tokens {name} {ext} {n} {date}.
     Format { pattern: String, start: i64, pad: usize },
+    /// A whole new name per item, in order (Smart Rename's suggestions,
+    /// as edited). An empty name keeps the item's current one.
+    Set { names: Vec<String> },
 }
 
 #[derive(Debug, Serialize)]
@@ -58,6 +61,10 @@ fn apply_rule(name: &str, index: usize, mtime: u64, rule: &RenameRule) -> Result
                 name.replace(find.as_str(), replace)
             }
         }
+        RenameRule::Set { names } => match names.get(index).map(|n| n.trim()) {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => name.to_string(),
+        },
         RenameRule::Add { text, position } => match position.as_str() {
             "before" => format!("{text}{stem}{ext}"),
             _ => format!("{stem}{text}{ext}"),
@@ -85,7 +92,7 @@ fn apply_rule(name: &str, index: usize, mtime: u64, rule: &RenameRule) -> Result
     Ok(new_name)
 }
 
-fn mtime_to_date(secs: u64) -> String {
+pub(crate) fn mtime_to_date(secs: u64) -> String {
     time::OffsetDateTime::from_unix_timestamp(secs as i64)
         .map(|d| format!("{:04}-{:02}-{:02}", d.year(), d.month() as u8, d.day()))
         .unwrap_or_default()
@@ -274,6 +281,20 @@ mod tests {
         let rule = RenameRule::Format { pattern: "{name}.{ext}".into(), start: 1, pad: 1 };
         let items = compute(&paths, &rule).unwrap();
         assert!(items[1].to.ends_with("/README"), "{}", items[1].to);
+    }
+
+    #[test]
+    fn set_rule_gives_each_item_its_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("IMG_1.jpg");
+        let b = dir.path().join("IMG_2.jpg");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        let paths = vec![a.display().to_string(), b.display().to_string()];
+        let rule = RenameRule::Set { names: vec!["Beach Sunset.jpg".into(), " ".into()] };
+        let items = compute(&paths, &rule).unwrap();
+        assert!(items[0].to.ends_with("/Beach Sunset.jpg") && items[0].error.is_none());
+        assert_eq!(items[1].to, paths[1], "an empty name keeps the old one");
     }
 
     #[test]

@@ -1,0 +1,86 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ invoke, convertFileSrc: (p: string) => p }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}), emitTo: () => Promise.resolve() }));
+
+import { useAppStore } from '../../store';
+import { BatchRenameModal } from './GeneralTools';
+import type { AiAgent, ChatGptStatus, RenameRule } from '../../types';
+
+const ready: ChatGptStatus = {
+  signedIn: true, planUsage: true, name: null, email: 'me@example.com', model: null, showWelcome: false, signingIn: false,
+};
+const agents: AiAgent[] = [
+  { id: 'chatgpt', name: 'ChatGPT', installed: true, kind: 'account' },
+  { id: 'claude', name: 'Claude Code', installed: true, kind: 'cli' },
+];
+const calls = (cmd: string) => invoke.mock.calls.filter(c => c[0] === cmd);
+
+/** Answer the backend; `extra` handles the feature's own commands. */
+function backend(extra: Record<string, (args: Record<string, unknown>) => unknown> = {}) {
+  invoke.mockImplementation((cmd: string, args: Record<string, unknown> = {}) => {
+    if (extra[cmd]) return Promise.resolve(extra[cmd](args));
+    switch (cmd) {
+      case 'chatgpt_status': return Promise.resolve(ready);
+      case 'ai_agents': return Promise.resolve(agents);
+      case 'chatgpt_models': return Promise.resolve([]);
+      default: return Promise.resolve(null);
+    }
+  });
+}
+
+beforeEach(() => {
+  invoke.mockReset();
+  localStorage.clear();
+  useAppStore.setState({ aiAgents: null, chatgpt: null });
+});
+
+describe('Smart Rename', () => {
+  const paths = ['/d/IMG_1.jpg', '/d/scan.pdf'];
+  const preview = ({ paths: ps, rule }: Record<string, unknown>) => {
+    const r = rule as RenameRule;
+    return (ps as string[]).map((p, i) => ({
+      from: p,
+      to: r.mode === 'set' && r.names[i] ? `/d/${r.names[i]}` : p,
+      error: null,
+    }));
+  };
+
+  it('suggests names, lets you edit one, and renames with them', async () => {
+    backend({
+      rename_preview: preview,
+      ai_suggest_names: () => [{ path: paths[0], name: 'Beach Sunset.jpg' }, { path: paths[1], name: 'Electricity Bill March.pdf' }],
+      apply_renames: ({ pairs }) => ({ renamed: pairs, failed: [] }),
+    });
+    render(<BatchRenameModal paths={paths} initial="ai" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Date First' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Suggest Names' }));
+    const first = await screen.findByLabelText('New name for IMG_1.jpg');
+    expect(first).toHaveValue('Beach Sunset.jpg');
+    const [, args] = calls('ai_suggest_names')[0];
+    expect(args).toMatchObject({ paths, style: 'dated', agent: 'chatgpt' });
+
+    fireEvent.change(first, { target: { value: 'Sunset at Bondi.jpg' } });
+    const rename = await screen.findByRole('button', { name: 'Rename 2 Items' });
+    await waitFor(() => expect(calls('rename_preview').at(-1)?.[1]).toMatchObject({ rule: { mode: 'set', names: ['Sunset at Bondi.jpg', 'Electricity Bill March.pdf'] } }));
+    fireEvent.click(rename);
+    await waitFor(() => expect(calls('apply_renames')).toHaveLength(1));
+    expect(calls('apply_renames')[0][1]).toEqual({ pairs: [[paths[0], '/d/Sunset at Bondi.jpg'], [paths[1], '/d/Electricity Bill March.pdf']] });
+  });
+
+  it('shows why naming failed', async () => {
+    invoke.mockImplementation((cmd: string, args: Record<string, unknown> = {}) => {
+      if (cmd === 'ai_suggest_names') return Promise.reject("CHATGPT_USAGE_LIMIT: You've used up your plan's limit for now.");
+      if (cmd === 'rename_preview') return Promise.resolve(preview(args));
+      if (cmd === 'chatgpt_status') return Promise.resolve(ready);
+      if (cmd === 'ai_agents') return Promise.resolve(agents);
+      return Promise.resolve([]);
+    });
+    render(<BatchRenameModal paths={paths} initial="ai" onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Suggest Names' }));
+    expect(await screen.findByText('Usage limit reached')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rename' })).toBeDisabled();
+  });
+});
