@@ -1363,6 +1363,13 @@ pub async fn markdown_export(path: String, html: String, to: String) -> Result<S
     .await
 }
 
+/// Rendered Markdown (`html`, from the app's Markdown renderer) → PDF at `dest`.
+pub(crate) fn markdown_to_pdf(path: &Path, html: &str, dest: &Path) -> Result<PathBuf, String> {
+    let tmp = temp_path("html");
+    std::fs::write(&tmp.0, html_page(&stem_of(path), html, dir_of(path), false)).map_err(|e| e.to_string())?;
+    rich_to_pdf(&tmp.0, dest)
+}
+
 /// Word/RTF/ODT/HTML → PDF with formatting kept (no LibreOffice needed).
 #[command]
 pub async fn rich_text_to_pdf(paths: Vec<String>) -> Result<Vec<String>, String> {

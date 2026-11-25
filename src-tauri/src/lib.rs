@@ -18,6 +18,7 @@ mod models;
 mod packfilter;
 mod pdf;
 mod pdftools;
+mod printing;
 mod rename;
 mod security;
 mod speech;
@@ -176,6 +177,12 @@ pub fn run() {
             pdftools::pdf_flatten,
             pdftools::pdf_grayscale,
             pdftools::pdf_page_image,
+            printing::printers,
+            printing::print_open_settings,
+            printing::print_sources,
+            printing::print_render,
+            printing::print_send,
+            printing::print_dialog,
             pdftools::pdf_crop,
             pdftools::pdf_export_text,
             pdftools::pdf_form_fields,

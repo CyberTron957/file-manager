@@ -108,12 +108,17 @@ pub async fn document_text(path: String) -> Result<String, String> {
 /// Convert documents/images to PDF next to the source. Returns the output
 /// path plus a warning when fidelity was degraded (text-only fallback).
 fn doc_to_pdf(path: &Path) -> Result<(PathBuf, Option<String>), String> {
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    doc_to_pdf_at(path, &unique_dest(dir, &format!("{}.pdf", stem_of(path))))
+}
+
+/// `doc_to_pdf`, writing to `dest` (which must not exist yet).
+pub(crate) fn doc_to_pdf_at(path: &Path, dest: &Path) -> Result<(PathBuf, Option<String>), String> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let dir = path.parent().unwrap_or(Path::new("/"));
-    let dest = unique_dest(dir, &format!("{}.pdf", stem_of(path)));
+    let dest = dest.to_path_buf();
 
     // Images: PDFKit (best quality, native).
     if matches!(
@@ -136,21 +141,26 @@ fn doc_to_pdf(path: &Path) -> Result<(PathBuf, Option<String>), String> {
             let p = PathBuf::from("/Applications/LibreOffice.app/Contents/MacOS/soffice");
             p.exists().then_some(p)
         }) {
+            // soffice writes <stem>.pdf into --outdir and replaces whatever is
+            // there, so it gets a private folder; the result then moves to `dest`.
+            let out_dir = std::env::temp_dir().join(format!("fm-soffice-{}-{}", std::process::id(), dest.file_name().unwrap_or_default().to_string_lossy()));
+            std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
             let status = Command::new(&soffice)
                 .args(["--headless", "--convert-to", "pdf", "--outdir"])
-                .arg(dir)
+                .arg(&out_dir)
                 .arg(path)
                 .status()
-                .map_err(|e| format!("soffice: {e}"))?;
-            // soffice writes <stem>.pdf into outdir; rename into our slot.
-            let produced = dir.join(format!("{}.pdf", stem_of(path)));
-            if !status.success() || !produced.exists() {
-                return Err("LibreOffice conversion failed".into());
-            }
-            if produced != dest {
-                let _ = std::fs::remove_file(&dest);
-                std::fs::rename(&produced, &dest).map_err(|e| e.to_string())?;
-            }
+                .map_err(|e| format!("soffice: {e}"));
+            let produced = out_dir.join(format!("{}.pdf", stem_of(path)));
+            let moved = match status {
+                Ok(st) if st.success() && produced.exists() => std::fs::rename(&produced, &dest)
+                    .or_else(|_| std::fs::copy(&produced, &dest).map(|_| ()))
+                    .map_err(|e| e.to_string()),
+                Ok(_) => Err("LibreOffice conversion failed".to_string()),
+                Err(e) => Err(e),
+            };
+            let _ = std::fs::remove_dir_all(&out_dir);
+            moved?;
             return Ok((dest, None));
         }
         // No LibreOffice: AppKit's text system keeps fonts, lists, tables

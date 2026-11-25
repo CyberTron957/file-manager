@@ -168,7 +168,7 @@ fn group_label(g: &[usize]) -> String {
 }
 
 #[cfg(target_os = "macos")]
-mod imp {
+pub(crate) mod imp {
     use super::*;
     use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::{AnyClass, AnyObject};
@@ -258,7 +258,7 @@ mod imp {
     }
 
     /// The page's visible size, rotation applied.
-    fn page_size(page: &PDFPage) -> (f64, f64) {
+    pub(crate) fn page_size(page: &PDFPage) -> (f64, f64) {
         let b = unsafe { page.boundsForBox(PDFDisplayBox::CropBox) };
         let rot = unsafe { page.rotation() }.rem_euclid(360);
         if rot == 90 || rot == 270 { (b.size.height, b.size.width) } else { (b.size.width, b.size.height) }
@@ -310,7 +310,7 @@ mod imp {
     /// Draw `text` at (x, y) rotated by `angle`°, anchored at its
     /// (ax, ay) fraction (0,0 = bottom-left, 0.5,0.5 = center).
     #[allow(clippy::too_many_arguments)]
-    fn draw_text(ctx: &CGContext, text: &str, x: f64, y: f64, size: f64, color: (f64, f64, f64, f64), bold: bool, angle: f64, ax: f64, ay: f64) {
+    pub(crate) fn draw_text(ctx: &CGContext, text: &str, x: f64, y: f64, size: f64, color: (f64, f64, f64, f64), bold: bool, angle: f64, ax: f64, ay: f64) {
         let gc = NSGraphicsContext::graphicsContextWithCGContext_flipped(ctx, false);
         NSGraphicsContext::setCurrentContext(Some(&gc));
         let font: Retained<AnyObject> = if bold {
