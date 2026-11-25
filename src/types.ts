@@ -367,4 +367,5 @@ export type ToolModal =
   | { kind: 'compareFolders'; left: string; right?: string }
   | { kind: 'splitFile'; path: string }
   | { kind: 'fileDates'; paths: string[] }
-  | { kind: 'encryptDmg'; paths: string[] };
+  | { kind: 'encryptDmg'; paths: string[] }
+  | { kind: 'dupes'; dir: string };

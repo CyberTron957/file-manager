@@ -9,7 +9,8 @@
  * `__TAURI_INTERNALS__` exists only when Tauri itself injected it.
  */
 const inTauri = '__TAURI_INTERNALS__' in window;
+/** Running in the real app shell (not the browser dev shim, which fakes the bridge later). */
+export const IN_TAURI = inTauri;
 const onMac = /Mac/.test(navigator.platform);
 if (inTauri && onMac) document.documentElement.classList.add('native-glass');
 
-export {};

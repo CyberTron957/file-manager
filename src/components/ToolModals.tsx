@@ -1,4 +1,9 @@
+import { useEffect, useRef } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { useAppStore } from '../store';
+import { TOOL_WINDOWS, toolShowFor, type ToolSelect, type ToolToast } from '../toolWindows';
+import type { ToolModal } from '../types';
 import { ImageEditor } from './tools/ImageEditor';
 import { ImageToolsModal, QrNewModal, QrReadModal, StitchModal } from './tools/ImageTools';
 import { JoinModal } from './tools/MediaExtras';
@@ -9,17 +14,92 @@ import { MediaToolsModal } from './tools/MediaTools';
 import { PdfCompressModal, PdfCropModal, PdfExtractModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
 import { PrintModal } from './tools/PrintModal';
 import {
-  AiModal, ArchiveInfoModal, BatchRenameModal, ChecksumsModal, CompareModal, CompressModal, FindModal, MetaModal,
+  AiModal, ArchiveInfoModal, BatchRenameModal, ChecksumsModal, CompareModal, CompressModal, DuplicatesModal, FindModal, MetaModal,
   OcrTextModal, PdfRedactModal, SecureDeleteModal, ToPdfModal, TranscribeModal, WorkflowModal,
 } from './tools/GeneralTools';
 
-export { DuplicatesModal } from './tools/GeneralTools';
-
+/**
+ * The open tool dialog. In the app each one opens in a window of its own
+ * (see toolWindows.ts): the file window hands it over and listens for what
+ * it changes. Without windows (tests, the browser shim) it shows here.
+ */
 export function ToolModals() {
   const toolModal = useAppStore(s => s.toolModal);
   const closeToolModal = useAppStore(s => s.closeToolModal);
   useCopyPathShortcut();
-  if (!toolModal) return null;
+  useToolWindowHost(toolModal);
+  if (!toolModal || TOOL_WINDOWS) return null;
+  return <ToolModalView modal={toolModal} onClose={closeToolModal} />;
+}
+
+/** Opens tool dialogs in their own windows, and carries out what they send back. */
+function useToolWindowHost(toolModal: ToolModal | null) {
+  const sent = useRef<ToolModal | null>(null);
+  useEffect(() => {
+    if (!TOOL_WINDOWS || !toolModal || sent.current === toolModal) return;
+    sent.current = toolModal;
+    const parent = getCurrentWebviewWindow().label;
+    const show = toolShowFor(toolModal, parent);
+    useAppStore.getState().closeToolModal();
+    invoke('tool_window_open', { parent, payload: JSON.stringify(show) }).catch(e => {
+      useAppStore.getState().addToast(`Couldn't open the tool: ${String(e)}`, 'error');
+    });
+  }, [toolModal]);
+
+  useEffect(() => {
+    if (!TOOL_WINDOWS) return;
+    const win = getCurrentWebviewWindow();
+    // Selecting waits for the refresh before it, so the new files are listed.
+    let settled: Promise<unknown> = Promise.resolve();
+    const unlisten = [
+      win.listen('tool:refresh', () => {
+        const s = useAppStore.getState();
+        settled = Promise.all([s.refresh(), s.refreshJournal()]).catch(() => {});
+      }),
+      win.listen<ToolSelect>('tool:select', e => {
+        const { dir, paths, cursor } = e.payload;
+        settled = settled.then(async () => {
+          const s = useAppStore.getState();
+          if (dir && dir !== s.currentPath) {
+            if (!(await s.navigate(dir))) return;
+          } else if (paths.some(p => !s.entries.some(x => x.path === p))) {
+            await s.refresh();
+          }
+          useAppStore.setState({ selected: new Set(paths), cursorPath: cursor, anchorPath: cursor });
+        }).catch(() => {});
+      }),
+      win.listen<ToolToast[]>('tool:toasts', e => {
+        for (const t of e.payload) useAppStore.getState().addToast(t.message, t.type);
+      }),
+    ];
+    // A tool window made ahead of time, so the first tool opens at once.
+    const t = setTimeout(() => { void invoke('tool_window_prewarm').catch(() => {}); }, 4000);
+    return () => {
+      clearTimeout(t);
+      for (const u of unlisten) void u.then(f => f());
+    };
+  }, []);
+}
+
+/** Duplicates: scans `dir` on opening; closes with its dialog. */
+function DupesTool({ dir, onClose }: { dir: string; onClose: () => void }) {
+  const open = useAppStore(s => s.dupesOpen);
+  const scanned = useRef<string | null>(null);
+  const shown = useRef(false);
+  useEffect(() => {
+    if (scanned.current === dir) return;
+    scanned.current = dir;
+    void useAppStore.getState().openDupes(dir);
+  }, [dir]);
+  useEffect(() => {
+    if (open) shown.current = true;
+    else if (shown.current) onClose();
+  }, [open, onClose]);
+  return <DuplicatesModal />;
+}
+
+/** One tool dialog. */
+export function ToolModalView({ modal: toolModal, onClose: closeToolModal }: { modal: ToolModal; onClose: () => void }) {
   switch (toolModal.kind) {
     case 'rename': return <BatchRenameModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'image': return <ImageToolsModal paths={toolModal.paths} onClose={closeToolModal} />;
@@ -66,5 +146,6 @@ export function ToolModals() {
     case 'splitFile': return <SplitFileModal path={toolModal.path} onClose={closeToolModal} />;
     case 'fileDates': return <FileDatesModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'encryptDmg': return <EncryptDmgModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'dupes': return <DupesTool dir={toolModal.dir} onClose={closeToolModal} />;
   }
 }

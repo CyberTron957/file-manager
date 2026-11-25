@@ -7,6 +7,7 @@ import './dev/tauriBrowserShim';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { startToolWindow, ToolWindow } from './ToolWindow';
 import { ErrorBoundary } from './components/ErrorBoundary';
 // After App (which pulls in index.css): the glass layer overrides it.
 import './styles/glass.css';
@@ -26,10 +27,14 @@ document.addEventListener('contextmenu', e => {
   e.preventDefault();
 });
 
+/** Set in a tool window, which shows one tool dialog at a time. */
+const toolWin = new URLSearchParams(location.search).has('toolwin');
+if (toolWin) startToolWindow();
+
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      {toolWin ? <ToolWindow /> : <App />}
     </ErrorBoundary>
   </React.StrictMode>
 );

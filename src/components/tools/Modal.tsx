@@ -18,6 +18,38 @@ export const extOf = (p: string) => {
   return i > 0 ? b.slice(i + 1).toLowerCase() : '';
 };
 
+/** Open dialogs: each one's close action and its element. */
+const closers: { close: { current: () => void }; el: React.RefObject<HTMLElement | null> }[] = [];
+
+/**
+ * Lets the window close this dialog (`el` is its element): a tool window's
+ * red button and ⌘W go through the dialog's own `onClose`, so one that asks
+ * before discarding edits still asks.
+ */
+export function useWindowClose(onClose: () => void, el: React.RefObject<HTMLElement | null>) {
+  const close = useRef(onClose);
+  useEffect(() => { close.current = onClose; });
+  useEffect(() => {
+    const me = { close, el };
+    closers.push(me);
+    return () => {
+      const i = closers.indexOf(me);
+      if (i >= 0) closers.splice(i, 1);
+    };
+  }, [el]);
+}
+
+/** Closes the innermost open dialog as its × would; false when none is open. */
+export function closeTopDialog(): boolean {
+  // Innermost: holds no other open dialog (effects run children first, so
+  // the order they registered in says nothing about nesting).
+  const inner = closers.filter(c => !closers.some(o => o !== c && o.el.current && c.el.current?.contains(o.el.current)));
+  const top = inner[inner.length - 1];
+  if (!top) return false;
+  top.close.current();
+  return true;
+}
+
 /**
  * The shared tool dialog frame: title (+ optional subtitle, usually the
  * file), Escape / click-out / × to close. With `footer`, the body scrolls
@@ -52,6 +84,7 @@ export function Modal({ title, subtitle, children, onClose, wide, size, classNam
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
+  useWindowClose(onClose, ref);
   const sized = size ? ` tool-modal-${size}` : wide ? ' tool-modal-wide' : '';
   return (
     <div className="modal-backdrop" onClick={onClose}>

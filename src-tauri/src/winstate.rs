@@ -32,6 +32,10 @@ pub struct State {
     /// Quick Look's size, once the user has resized it.
     #[serde(default)]
     pub quicklook: Option<(f64, f64)>,
+    /// The size of the large tool windows (Print, the editors), once the
+    /// user has resized one.
+    #[serde(default)]
+    pub tool: Option<(f64, f64)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -105,6 +109,24 @@ pub fn work_area(m: &Monitor) -> Frame {
     let p = r.position.to_logical::<f64>(s);
     let z = r.size.to_logical::<f64>(s);
     Frame { x: p.x, y: p.y, w: z.width, h: z.height }
+}
+
+/// The usable area of the display `win` is on (the main display when it
+/// can't tell).
+pub fn area_of(win: &WebviewWindow) -> Frame {
+    win.current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())
+        .map(|m| work_area(&m))
+        .unwrap_or(Frame { x: 0.0, y: 25.0, w: 1440.0, h: 875.0 })
+}
+
+/// A `w`×`h` frame centred in `area`, shrunk to fit inside it with a margin.
+pub fn centred(area: Frame, w: f64, h: f64) -> Frame {
+    let w = w.min(area.w - 32.0).max(200.0).round();
+    let h = h.min(area.h - 24.0).max(120.0).round();
+    Frame { x: (area.x + (area.w - w) / 2.0).round(), y: (area.y + (area.h - h) / 2.0).round(), w, h }
 }
 
 /// Whether enough of `f` (its title bar) is on some display to grab it.
@@ -207,6 +229,11 @@ pub fn set_quicklook_size(app: &AppHandle, w: f64, h: f64) {
     update(app, |s| s.quicklook = Some((w.round(), h.round())));
 }
 
+/// Remembers the size the user gave a large tool window.
+pub fn set_tool_size(app: &AppHandle, w: f64, h: f64) {
+    update(app, |s| s.tool = Some((w.round(), h.round())));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +246,17 @@ mod tests {
         assert_eq!(s.window, Some(Frame { x: 10.0, y: 20.0, w: 900.0, h: 600.0 }));
         assert!(!s.maximized);
         assert_eq!(s.quicklook, None);
+        assert_eq!(s.tool, None);
+    }
+
+    #[test]
+    fn centred_frames_fit_the_screen() {
+        let area = Frame { x: 0.0, y: 25.0, w: 1440.0, h: 875.0 };
+        assert_eq!(centred(area, 440.0, 300.0), Frame { x: 500.0, y: 313.0, w: 440.0, h: 300.0 });
+        // Too big: shrunk to the screen less a margin, still centred.
+        let f = centred(area, 3000.0, 3000.0);
+        assert_eq!((f.w, f.h), (1408.0, 851.0));
+        assert_eq!((f.x, f.y), (16.0, 37.0));
     }
 
     #[test]

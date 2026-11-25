@@ -12,6 +12,8 @@ mod fstools;
 mod git;
 mod images;
 mod journal;
+#[cfg(target_os = "macos")]
+mod macwin;
 mod media;
 mod meta;
 mod models;
@@ -24,6 +26,7 @@ mod security;
 mod speech;
 mod terminal;
 mod thumbs;
+mod toolwin;
 mod transfer;
 mod util;
 mod vision;
@@ -274,6 +277,13 @@ pub fn run() {
             system::open_external,
             // Windows & shared clipboard
             window::open_new_window,
+            // Tool dialogs in their own windows
+            toolwin::tool_window_open,
+            toolwin::tool_window_ready,
+            toolwin::tool_window_reveal,
+            toolwin::tool_window_fit,
+            toolwin::tool_window_close,
+            toolwin::tool_window_prewarm,
             window::clipboard_set,
             window::clipboard_get,
             // Dev tools (debug builds only)

@@ -22,7 +22,7 @@ import { TransferPanel }    from './components/TransferPanel';
 import { ConflictDialog }   from './components/ConflictDialog';
 import { GitPanel }         from './components/GitPanel';
 import { ProfilesModal }    from './components/AgentMenu';
-import { ToolModals, DuplicatesModal } from './components/ToolModals';
+import { ToolModals } from './components/ToolModals';
 import { PRINTABLE_EXTS } from './components/tools/PrintModal';
 import './styles/index.css';
 
@@ -524,7 +524,6 @@ export default function App() {
       <ConflictDialog />
       <ProfilesModal />
       <ToolModals />
-      <DuplicatesModal />
 
       {/* New item modal */}
       {newItemModal && (

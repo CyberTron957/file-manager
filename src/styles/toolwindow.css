@@ -1,0 +1,62 @@
+/* ── A tool dialog in a window of its own (ToolWindow.tsx) ─────────── */
+
+html.tool-window,
+html.tool-window body {
+  background: var(--bg-overlay);
+  overflow: hidden;
+}
+
+/* The dialog is the window: no backdrop, no floating card. */
+.tool-window .modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: block;
+  padding: 0 !important;
+  background: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.tool-window .modal-backdrop > .modal {
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  animation: none !important;
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.tool-window:not(.tool-measuring):not(.tool-measuring-h) .modal-backdrop > .modal {
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+/* Laid out at its natural size for a moment, to fit the window to it:
+   width and height before it's shown, then the height at the window's width. */
+.tool-window.tool-measuring .modal-backdrop > .modal {
+  height: auto !important;
+  max-height: none !important;
+}
+.tool-window.tool-measuring-h .modal-backdrop > .modal {
+  width: 100vw !important;
+  max-width: none !important;
+  height: auto !important;
+  max-height: none !important;
+}
+
+/* The window's own buttons sit in the header's first line, and close it. */
+.tool-window .modal.tool-modal-framed > .tool-head { padding-left: 84px; }
+.tool-window .modal.tool-modal:not(.tool-modal-framed) { padding-top: 18px; }
+.tool-window .modal.tool-modal:not(.tool-modal-framed) > .tool-head { padding-left: 62px; }
+.tool-window .tool-x { display: none; }
+.tool-window .img-editor-bar { padding-left: 84px; min-height: 52px; }
+
+/* Older dialogs' pinned buttons had the card's colour behind them. */
+.tool-window .modal.tool-modal:not(.tool-modal-framed) > .modal-actions {
+  background: var(--bg-overlay);
+  border-radius: 0;
+}
+
+/* Messages above the dialog's buttons. */
+.tool-window .toast-container { bottom: 76px; }

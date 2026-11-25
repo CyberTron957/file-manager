@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../../store';
-import { basename, extOf } from './Modal';
+import { basename, extOf, useWindowClose } from './Modal';
 import {
   ASPECTS, LOSSY, SAVE_FORMATS, applyOp, clampRect, ctx2d, defaultFormatFor, dragCrop, fitAspect,
   hex, isGeometry, loadBitmap, paintMarkup, palette, rectOf, renderOps, saveCanvas,
@@ -72,6 +72,7 @@ export function ImageEditor({ path, onClose }: { path: string; onClose: () => vo
 
   const stageRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  useWindowClose(onClose, rootRef);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [stage, setStage] = useState({ w: 600, h: 400 });
   const draft = useRef<EditOp | null>(null);
