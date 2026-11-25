@@ -165,6 +165,12 @@ export function getFileType(entry: FileEntry): FileTypeClass {
   return EXT_MAP[entry.ext] || 'file';
 }
 
+/** File-type class from a bare name, for rows that have no FileEntry (git changes). */
+export function fileTypeForName(name: string): FileTypeClass {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? EXT_MAP[name.slice(dot + 1).toLowerCase()] || 'file' : 'file';
+}
+
 /**
  * Icon-view cell geometry from the icon size: cells are icon + label + padding.
  * At the minimum size (32) this reproduces the original fixed 90×92 cell.

@@ -45,7 +45,7 @@ function computeDirtyDirs(files: GitStatusFile[], root: string): Set<string> {
   return dirs;
 }
 
-export type GitPanelTab = 'changes' | 'history' | 'branches';
+export type GitPanelTab = 'changes' | 'history';
 
 export interface GitSlice {
   gitRoot: string | null;
@@ -110,6 +110,7 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get) => ({
       }
       const status: Record<string, string> = {};
       for (const f of info.files) status[f.path] = f.xy;
+      const repoChanged = info.root !== get().gitRoot;
       set({
         gitRoot: info.root,
         gitBranch: info.branch,
@@ -120,6 +121,15 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get) => ({
         gitStatus: status,
         gitDirtyDirs: computeDirtyDirs(info.files, info.root),
       });
+      // Another repository: the history and branches on screen belong to the
+      // old one, so drop them and reload what the open panel shows.
+      if (repoChanged) {
+        set({ gitCommits: [], gitLogDone: false, gitDetail: null, gitBranches: [] });
+        if (get().gitPanelOpen) {
+          void get().loadGitBranches();
+          if (get().gitPanelTab === 'history') void get().loadGitLog(true);
+        }
+      }
     } catch {
       // git missing or a mid-navigation race — degrade to no badges.
       if (seq === gitSeq) set(cleared);
@@ -136,15 +146,15 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get) => ({
     const opening = !s.gitPanelOpen;
     set({ gitPanelOpen: opening, gitPanelTab: tab ?? s.gitPanelTab });
     if (opening) {
-      if (s.gitPanelTab === 'history' && !s.gitCommits.length) void get().loadGitLog(true);
-      if (s.gitPanelTab === 'branches') void get().loadGitBranches();
+      // The header needs the branch list for "Up to date" / "Not pushed yet".
+      void get().loadGitBranches();
+      if (get().gitPanelTab === 'history' && !s.gitCommits.length) void get().loadGitLog(true);
     }
   },
 
   setGitPanelTab: (tab) => {
     set({ gitPanelTab: tab });
     if (tab === 'history' && !get().gitCommits.length) void get().loadGitLog(true);
-    if (tab === 'branches' && !get().gitBranches.length) void get().loadGitBranches();
   },
 
   loadGitLog: async (reset = false) => {
@@ -197,7 +207,7 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get) => ({
     set({ gitBranchesLoading: true });
     try {
       const branches: GitBranch[] = await invoke('git_branches', { path: s.gitRoot });
-      if (get().gitRoot !== s.gitRoot) return;
+      if (get().gitRoot !== s.gitRoot) return set({ gitBranchesLoading: false });
       set({ gitBranches: branches, gitBranchesLoading: false });
     } catch (e) {
       set({ gitBranchesLoading: false });
