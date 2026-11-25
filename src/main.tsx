@@ -1,5 +1,7 @@
 // Before the shim, which would otherwise fake __TAURI_INTERNALS__.
 import './glass';
+// Focus rings only after Tab — sets <html data-input>.
+import './inputModality';
 // Must run before anything touches @tauri-apps/api (no-op inside Tauri).
 import './dev/tauriBrowserShim';
 import React from 'react';

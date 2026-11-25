@@ -77,6 +77,12 @@
   --checker:        rgba(0, 0, 0, 0.05);
   --backdrop:       rgba(0, 0, 0, 0.32);
 
+  /* Selected rows: a soft accent wash under normal text, not a solid bar.
+     Out of focus it fades to a neutral grey. */
+  --sel-fill:          color-mix(in srgb, var(--bg-selected) 16%, transparent);
+  --sel-fill-hover:    color-mix(in srgb, var(--bg-selected) 20%, transparent);
+  --sel-fill-inactive: rgba(0, 0, 0, 0.065);
+
   /* Dimensions */
   --sidebar-w:      220px;
   --toolbar-h:      52px;
@@ -170,6 +176,10 @@
 
     --checker:        rgba(255, 255, 255, 0.05);
     --backdrop:       rgba(0, 0, 0, 0.50);
+
+    --sel-fill:          color-mix(in srgb, var(--bg-selected) 24%, transparent);
+    --sel-fill-hover:    color-mix(in srgb, var(--bg-selected) 29%, transparent);
+    --sel-fill-inactive: rgba(255, 255, 255, 0.075);
 
     --shadow-sm: 0 1px 2px rgba(0,0,0,0.35);
     --shadow-md: 0 4px 16px rgba(0,0,0,0.45);
@@ -602,8 +612,9 @@ input {
   flex-shrink: 0;
   transition: background var(--t-fast);
 }
+/* A hairline, not an accent bar — it only has to show the edge is live. */
 .resize-handle:hover, .resize-handle.dragging {
-  background: var(--accent);
+  background: var(--border-strong);
 }
 .resize-handle:focus-visible {
   outline: none;
@@ -1271,39 +1282,14 @@ input {
   position: relative;
 }
 .file-row:hover { background: var(--bg-hover); }
+/* A soft wash, so text, git colours and file-type glyphs keep their own
+   colours on a selected row — nothing has to be redrawn in white. */
 .file-row.selected {
-  background: var(--bg-selected);
+  background: var(--sel-fill);
 }
 .file-row.selected:hover {
-  background: var(--bg-selected);
+  background: var(--sel-fill-hover);
 }
-.file-row.selected .file-name-text,
-.file-row.selected .file-meta-cell,
-.file-row.selected .file-symlink-badge {
-  color: var(--text-on-accent);
-}
-.file-row.selected .file-name-text.git-mod,
-.file-row.selected .file-name-text.git-add,
-.file-row.selected .file-name-text.git-del,
-.file-row.selected .file-name-text.git-ren,
-.file-row.selected .file-name-text.git-untracked,
-.file-row.selected .file-name-text.git-conflict {
-  color: var(--text-on-accent);
-}
-/* Colored glyphs (blue docs, purple code…) vanish on the blue selection:
-   draw them in the selection's text color instead, like Finder's sidebar.
-   CSS `fill` beats the SVG presentation attributes. Thumbnails are <img>
-   and keep their pixels. */
-.file-row.selected .file-type-icon svg,
-.list-item.selected .list-item-icon svg { fill: var(--text-on-accent); }
-.file-row.selected .file-type-icon .fi-front,
-.list-item.selected .list-item-icon .fi-front { fill: var(--text-on-accent); }
-.file-row.selected .file-type-icon .fi-back,
-.list-item.selected .list-item-icon .fi-back { fill: rgba(255, 255, 255, 0.6); }
-.file-row.selected .file-type-icon .fi-page,
-.list-item.selected .list-item-icon .fi-page { fill: var(--text-on-accent); stroke: var(--text-on-accent); }
-.file-row.selected .file-type-icon .fi-fold,
-.list-item.selected .list-item-icon .fi-fold { fill: rgba(255, 255, 255, 0.7); stroke: var(--text-on-accent); }
 
 .file-name-cell {
   display: flex;
@@ -1461,12 +1447,8 @@ input {
   outline: none;
 }
 
-/* Inside a selected (blue) row the accent ring and glow disappear; use a
-   crisp light edge so the field reads as a field. */
 .file-row.selected .rename-input,
 .list-item.selected .rename-input {
-  border-color: rgba(255, 255, 255, 0.85);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   height: 22px;
 }
 .icon-item .rename-input {
@@ -1477,25 +1459,26 @@ input {
 /* ── Cut opacity ─────────────────────────────── */
 .file-row.cut-item { opacity: 0.4; }
 
-/* Keyboard cursor — distinct from selection so arrow keys stay legible when
-   extending a multi-selection. An inset shadow, not a ::after border: it hugs
-   the item's own rounded rect and can't rasterize outside the tile edge. */
-.file-row.cursor-row,
-.list-item.cursor-row,
-.icon-item.cursor-row {
-  box-shadow: inset 0 0 0 1px var(--accent);
+/* Keyboard cursor — only drawn where it tells you something: on an
+   unselected row while you extend a selection from the keyboard. A faint
+   neutral edge, not an accent box. An inset shadow, not a ::after border: it
+   hugs the item's own rounded rect and can't rasterize outside the tile edge. */
+.file-list:focus-within .file-row.cursor-row:not(.selected),
+.file-list:focus-within .list-item.cursor-row:not(.selected),
+.file-list:focus-within .icon-item.cursor-row:not(.selected) {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
-/* Selection in a list that doesn't have keyboard focus turns muted, as in
-   Finder — the bright accent then only ever marks where typing goes. Kept
-   bright while a menu or dialog the list opened is up. */
+/* Selection in a list that doesn't have keyboard focus turns grey, as in
+   Finder — the accent wash then only ever marks where typing goes. Kept
+   tinted while a menu or dialog the list opened is up. */
 .app-shell:not(:has(.context-menu, .modal-backdrop, .quicklook-panel)) .file-list:not(:focus-within) {
-  --sel-inactive: color-mix(in srgb, var(--bg-selected) 50%, #707078);
+  --sel-inactive: var(--sel-fill-inactive);
 }
 .file-list:not(:focus-within) .file-row.selected,
 .file-list:not(:focus-within) .list-item.selected,
 .file-list:not(:focus-within) .icon-item.selected .icon-item-label {
-  background: var(--sel-inactive, var(--bg-selected));
+  background: var(--sel-inactive, var(--sel-fill));
 }
 
 /* Hidden/dotfiles stay visible but recede. */
@@ -1830,8 +1813,7 @@ input {
 .icon-item.selected { background: var(--bg-active); }
 .icon-item.selected:hover { background: var(--bg-active); }
 .icon-item.selected .icon-item-label {
-  background: var(--accent);
-  color: var(--text-on-accent);
+  background: var(--sel-fill);
   border-radius: 4px;
   padding: 1px 6px;
   margin: -1px -3px;
@@ -1870,8 +1852,8 @@ input {
   cursor: default;
 }
 .list-item:hover { background: var(--bg-hover); }
-.list-item.selected { background: var(--bg-selected); }
-.list-item.selected .list-item-name { color: var(--text-on-accent); }
+.list-item.selected { background: var(--sel-fill); }
+.list-item.selected:hover { background: var(--sel-fill-hover); }
 .list-item.cut-item { opacity: 0.4; }
 .list-item.drop-target { outline: 1px solid var(--accent); outline-offset: -1px; }
 
@@ -3011,4 +2993,26 @@ input[type='checkbox'] { accent-color: var(--accent); }
   font-size: 12px; color: var(--text-muted, #999);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   word-break: break-all;
+}
+
+/* ── Focus rings ─────────────────────────────── */
+/* Rings are for finding your place while moving focus with Tab. After a
+   click, an arrow key or a shortcut they only box in whatever the app
+   focused next, so they stay off until Tab is pressed (inputModality.ts).
+   Text fields keep their own focus style: it shows where typing goes. */
+html:not([data-input='keyboard']) :focus,
+html:not([data-input='keyboard']) :focus-visible {
+  outline: none !important;
+}
+html:not([data-input='keyboard']) .sidebar-item:has(.sidebar-link:focus-visible),
+html:not([data-input='keyboard']) .pg-cell:focus-visible,
+html:not([data-input='keyboard']) .pg-card:focus-visible,
+html:not([data-input='keyboard']) .group-by-select:focus-visible,
+html:not([data-input='keyboard']) input[type='range']:focus-visible::-webkit-slider-thumb {
+  box-shadow: none;
+}
+html:not([data-input='keyboard']) .group-by-select:focus-visible { border-color: transparent; }
+html:not([data-input='keyboard']) .resize-handle:focus-visible:not(:hover):not(.dragging) {
+  background: transparent;
+  box-shadow: none;
 }
