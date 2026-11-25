@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke, convertFileSrc: (p: string) => 
 vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}), emitTo: () => Promise.resolve() }));
 
 import { useAppStore } from '../../store';
-import { BatchRenameModal } from './GeneralTools';
+import { BatchRenameModal, FindModal } from './GeneralTools';
 import { AutoTagModal } from './AiTools';
 import type { AiAgent, ChatGptStatus, RenameRule } from '../../types';
 
@@ -113,5 +113,22 @@ describe('Auto-Tag', () => {
     await waitFor(() => expect(calls('add_tags')).toHaveLength(1));
     expect(calls('add_tags')[0][1]).toEqual({ items: [[paths[0], ['Receipt']], [paths[1], ['Lecture Notes']]] });
     await waitFor(() => expect(calls('journal_record')[0][1]).toMatchObject({ op: { kind: 'tags' } }));
+  });
+});
+
+describe('Search by meaning', () => {
+  it('reads the folder once, then finds files by what they are about', async () => {
+    backend({
+      semantic_search: ({ query }) => (query
+        ? { hits: [{ path: '/d/Lease/flat.pdf', score: 0.7, snippet: 'The tenant agrees to pay rent…', by_name: false }], files: 3, partial: false }
+        : { hits: [], files: 3, partial: false }),
+    });
+    render(<FindModal dir="/d" initial="meaning" onClose={() => {}} />);
+    expect(await screen.findByText('3 files ready to search.')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Search text'), { target: { value: 'rental contract' } });
+    expect(await screen.findByText('The tenant agrees to pay rent…')).toBeInTheDocument();
+    expect(screen.getByText('Lease')).toBeInTheDocument();
+    const searches = calls('semantic_search').map(c => (c[1] as { query: string }).query);
+    expect(searches).toEqual(['', 'rental contract']);
   });
 });

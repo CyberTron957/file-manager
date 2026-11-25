@@ -122,7 +122,7 @@ export function ToolModalView({ modal: toolModal, onClose: closeToolModal }: { m
     case 'ai': return <AiModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'autoTag': return <AutoTagModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'workflow': return <WorkflowModal paths={toolModal.paths} onClose={closeToolModal} />;
-    case 'find': return <FindModal dir={toolModal.dir} onClose={closeToolModal} />;
+    case 'find': return <FindModal dir={toolModal.dir} initial={toolModal.mode} onClose={closeToolModal} />;
     case 'transcribe': return <TranscribeModal path={toolModal.path} onClose={closeToolModal} />;
     case 'imageEdit': return <ImageEditor path={toolModal.path} onClose={closeToolModal} />;
     case 'stitch': return <StitchModal paths={toolModal.paths} onClose={closeToolModal} />;

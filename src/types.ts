@@ -371,7 +371,7 @@ export type ToolModal =
   | { kind: 'ai'; paths: string[] }
   | { kind: 'autoTag'; paths: string[] }
   | { kind: 'workflow'; paths: string[] }
-  | { kind: 'find'; dir: string }
+  | { kind: 'find'; dir: string; mode?: 'meaning' }
   | { kind: 'transcribe'; path: string }
   | { kind: 'imageEdit'; path: string }
   | { kind: 'stitch'; paths: string[] }

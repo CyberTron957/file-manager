@@ -830,54 +830,117 @@ export function WorkflowModal({ paths, onClose }: { paths: string[]; onClose: ()
 
 // ── Content search (Spotlight) ──────────────────────────────
 
-export function FindModal({ dir, onClose }: { dir: string; onClose: () => void }) {
-  const { navigate } = useAppStore();
+interface MeaningHit { path: string; score: number; snippet: string; by_name: boolean }
+interface MeaningResult { hits: MeaningHit[]; files: number; partial: boolean }
+
+export function FindModal({ dir, initial, onClose }: { dir: string; initial?: 'meaning'; onClose: () => void }) {
+  const { navigate, aiRun, cancelAi } = useAppStore();
+  const [mode, setMode] = useState<'words' | 'meaning'>(initial ?? 'words');
   const [q, setQ] = useState('');
   const [results, setResults] = useState<string[] | null>(null);
+  const [hits, setHits] = useState<MeaningHit[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // Search by meaning reads the folder once first; then searches are instant.
+  const [indexing, setIndexing] = useState<{ done: number; total: number } | null>(null);
+  const [index, setIndex] = useState<{ files: number; partial: boolean } | null>(null);
   const seq = useRef(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (mode !== 'meaning' || index || indexing) return;
+    setIndexing({ done: 0, total: 0 });
+    setErr(null);
+    void aiRun<MeaningResult>('semantic_search', { dir, query: '' }, { onProgress: (done, total) => setIndexing({ done, total }) })
+      .then(res => {
+        setIndexing(null);
+        if ('value' in res) setIndex({ files: res.value.files, partial: res.value.partial });
+        else if (res.error !== 'CANCELLED') setErr(res.error);
+        else setMode('words');
+      });
+  }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Search as you type, a beat after the last key.
   useEffect(() => {
     const query = q.trim();
-    if (query.length < 2) { setResults(null); setSearching(false); return; }
+    if (query.length < 2 || (mode === 'meaning' && !index)) { setResults(null); setHits(null); setSearching(false); return; }
     const n = ++seq.current;
     setSearching(true);
     const t = setTimeout(() => {
-      invoke<string[]>('content_search', { dir, query })
-        .then(r => { if (n === seq.current) { setResults(r); setErr(null); } })
-        .catch(e => { if (n === seq.current) setErr(String(e)); })
-        .finally(() => { if (n === seq.current) setSearching(false); });
-    }, 350);
+      const done = () => { if (n === seq.current) setSearching(false); };
+      if (mode === 'words') {
+        invoke<string[]>('content_search', { dir, query })
+          .then(r => { if (n === seq.current) { setResults(r); setErr(null); } })
+          .catch(e => { if (n === seq.current) setErr(String(e)); })
+          .finally(done);
+      } else {
+        invoke<MeaningResult>('semantic_search', { dir, query, id: null })
+          .then(r => { if (n === seq.current) { setHits(r.hits); setErr(null); } })
+          .catch(e => { if (n === seq.current) setErr(String(e)); })
+          .finally(done);
+      }
+    }, mode === 'words' ? 350 : 250);
     return () => clearTimeout(t);
-  }, [q, dir]);
+  }, [q, dir, mode, index]);
 
+  const switchTo = (m: 'words' | 'meaning') => {
+    setMode(m);
+    setErr(null);
+    inputRef.current?.focus();
+  };
   const open = (p: string) => {
     void navigate(dirname(p)).then(() => useAppStore.setState({ selected: new Set([p]), cursorPath: p, anchorPath: p }));
     onClose();
   };
   const relDir = (p: string) => { const d = dirname(p); return d === dir ? '' : d.startsWith(`${dir}/`) ? d.slice(dir.length + 1) : d; };
+  const meaning = mode === 'meaning';
+  const found = meaning ? hits : results;
 
   return (
     <Modal title="Search Inside Files" subtitle={`In “${basename(dir) || dir}” and its subfolders`} onClose={onClose} size="lg" className="ft-modal"
-      note="Uses Spotlight, so it finds words inside documents, PDFs and notes. Click a result to show it."
+      note={meaning
+        ? <>Finds files about what you describe, even when they use other words. Reads text, PDFs and Word files on this Mac; nothing is sent anywhere.{index?.partial ? ' Only the first 6,000 files were read.' : ''}</>
+        : 'Uses Spotlight, so it finds words inside documents, PDFs and notes. Click a result to show it.'}
       footer={<button className="btn btn-primary" onClick={onClose}>Done</button>}>
+      <ModeTabs modes={[['words', 'Exact words'], ['meaning', 'By meaning']] as const} value={mode} onChange={switchTo} />
       <div className="fs-search">
         <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M11 11l3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-        <input className="modal-input" placeholder="Words or a phrase inside the files" value={q} autoFocus spellCheck={false}
+        <input ref={inputRef} className="modal-input" value={q} autoFocus spellCheck={false}
+          placeholder={meaning ? 'Describe it, e.g. “the lease for the flat” or “notes on recursion”' : 'Words or a phrase inside the files'}
           onChange={e => setQ(e.target.value)} aria-label="Search text" />
         {searching && <span className="spinner" />}
       </div>
-      {err ? <ErrorCard title="Search failed" text={err} /> : results === null ? (
-        <div className="ft-empty">Type at least two letters.<span>Results appear as you type.</span></div>
-      ) : results.length === 0 ? (
-        <div className="ft-empty">No files contain “{q.trim()}”.<span>Spotlight may still be indexing new files, or this folder may be excluded.</span></div>
+      {err ? <ErrorCard title="Search failed" text={err} /> : meaning && indexing ? (
+        <div className="fs-indexing">
+          <AiProgress label="Reading file" done={indexing.done} total={indexing.total} />
+          <button className="btn btn-ghost btn-sm" onClick={cancelAi}>Stop</button>
+          <span className="tool-hint">The first search in a folder reads its files. After that, only changed files are read again.</span>
+        </div>
+      ) : found === null ? (
+        <div className="ft-empty">
+          {meaning ? <>Describe what you're looking for.<span>{index ? `${plural(index.files, 'file')} ready to search.` : ''}</span></> : <>Type at least two letters.<span>Results appear as you type.</span></>}
+        </div>
+      ) : found.length === 0 ? (
+        <div className="ft-empty">
+          {meaning
+            ? <>Nothing here seems to be about “{q.trim()}”.<span>Try describing it another way, or search for exact words.</span></>
+            : <>No files contain “{q.trim()}”.<span>Spotlight may still be indexing new files, or this folder may be excluded.</span></>}
+        </div>
       ) : (
         <>
-          <div className="tool-hint">{plural(results.length, 'file')}</div>
+          <div className="tool-hint">{meaning ? `Best matches first · ${plural(found.length, 'file')}` : plural(found.length, 'file')}</div>
           <div className="ft-list fs-list">
-            {results.map(p => (
+            {meaning ? hits!.map(h => (
+              <button type="button" key={h.path} className="fs-row fs-row-meaning" onClick={() => open(h.path)} title={h.path}>
+                <FileIcon type={kindOf(h.path)} size={20} />
+                <span className="lo-name">
+                  <span>{basename(h.path)}</span>
+                  {relDir(h.path) && <small>{relDir(h.path)}</small>}
+                  {h.snippet ? <em className="fs-snippet">{h.snippet}</em> : <em className="fs-snippet">Matched by its name</em>}
+                </span>
+                <span className="fs-go">Show</span>
+              </button>
+            )) : results!.map(p => (
               <button type="button" key={p} className="fs-row" onClick={() => open(p)} title={p}>
                 <FileIcon type={kindOf(p)} size={20} />
                 <span className="lo-name"><span>{basename(p)}</span>{relDir(p) && <small>{relDir(p)}</small>}</span>

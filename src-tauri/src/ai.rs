@@ -433,8 +433,11 @@ const IMAGE_AS_IS: u64 = 4 * 1024 * 1024;
 /// Images this small go as they are even when a smaller picture is wanted.
 const IMAGE_SMALL: u64 = 300 * 1024;
 pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "avif"];
-/// Read with `docs::doc_to_text` (PDFKit or textutil).
-pub const DOC_EXTS: &[&str] = &["pdf", "doc", "docx", "rtf", "rtfd", "odt", "html", "htm", "webarchive", "wordml"];
+/// Read with `docs::doc_to_text` (PDFKit, our own PowerPoint and spreadsheet readers, or textutil).
+pub const DOC_EXTS: &[&str] = &[
+    "pdf", "doc", "docx", "rtf", "rtfd", "odt", "html", "htm", "webarchive", "wordml", "pptx", "ppsx", "potx", "pptm",
+    "xlsx", "xlsm", "xls", "ods",
+];
 const MEDIA_EXTS: &[&str] = &[
     "mp3", "m4a", "wav", "aac", "flac", "ogg", "aiff", "mp4", "mov", "m4v", "mkv", "avi", "webm", "wmv",
 ];

@@ -66,8 +66,127 @@ pub async fn detect_tools() -> Result<Vec<DetectedTool>, String> {
     .await
 }
 
-/// Plain text for any document we can read. PDF → PDFKit text; office and
-/// rich formats → `textutil -convert txt -stdout`; anything else → raw read.
+/// `&amp;` and friends, and numeric references, back to characters.
+fn unescape_xml(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(end) = rest.find(';').filter(|&e| e <= 10) else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let ent = &rest[1..end];
+        let ch = match ent {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => ent
+                .strip_prefix("#x")
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .or_else(|| ent.strip_prefix('#').and_then(|d| d.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match ch {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text runs (`<a:t>`) of a DrawingML part, a line per paragraph.
+fn drawingml_text(xml: &str) -> String {
+    static RUN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let run = RUN.get_or_init(|| regex::Regex::new(r"<a:t(?:\s[^>]*)?>([^<]*)</a:t>").expect("valid regex"));
+    xml.split("</a:p>")
+        .map(|para| run.captures_iter(para).map(|c| unescape_xml(&c[1])).collect::<String>())
+        .filter(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Slide text, in slide order, then the speaker notes. PowerPoint files
+/// are zips of XML; textutil can't read them.
+fn pptx_text(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f)).map_err(|e| format!("not a PowerPoint file: {e}"))?;
+    let numbered = |prefix: &str| -> Vec<(usize, String)> {
+        let mut v: Vec<(usize, String)> = zip
+            .file_names()
+            .filter_map(|n| {
+                let num = n.strip_prefix(prefix)?.strip_suffix(".xml")?.parse().ok()?;
+                Some((num, n.to_string()))
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let slides = numbered("ppt/slides/slide");
+    let notes = numbered("ppt/notesSlides/notesSlide");
+    let mut read = |name: &str| -> String {
+        let mut xml = String::new();
+        if let Ok(mut f) = zip.by_name(name) {
+            let _ = f.read_to_string(&mut xml);
+        }
+        drawingml_text(&xml)
+    };
+    let mut out = String::new();
+    for (n, name) in &slides {
+        let text = read(name);
+        if !text.is_empty() {
+            out.push_str(&format!("Slide {n}:\n{text}\n\n"));
+        }
+    }
+    let notes: Vec<String> = notes.iter().map(|(_, name)| read(name)).filter(|t| !t.trim().is_empty()).collect();
+    if !notes.is_empty() {
+        out.push_str("Speaker notes:\n");
+        out.push_str(&notes.join("\n\n"));
+    }
+    Ok(out)
+}
+
+/// Every sheet's cells as tab-separated rows, up to about 400k characters.
+fn sheet_text(path: &Path) -> Result<String, String> {
+    use calamine::Reader;
+    let mut wb = calamine::open_workbook_auto(path).map_err(|e| format!("can't open spreadsheet: {e}"))?;
+    let mut out = String::new();
+    for name in wb.sheet_names().to_vec() {
+        let Ok(range) = wb.worksheet_range(&name) else { continue };
+        out.push_str(&format!("Sheet {name}:\n"));
+        for row in range.rows() {
+            let cells: Vec<String> = row.iter().map(|c| c.to_string()).collect();
+            if cells.iter().any(|c| !c.is_empty()) {
+                out.push_str(&cells.join("\t"));
+                out.push('\n');
+            }
+            if out.len() > 400_000 {
+                return Ok(out);
+            }
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Plain text for any document we can read. PDF → PDFKit text;
+/// PowerPoint and spreadsheets → read from the file; office and rich
+/// formats → `textutil -convert txt -stdout`; anything else → raw read.
 pub fn doc_to_text(path: &Path) -> Result<String, String> {
     let ext = path
         .extension()
@@ -75,6 +194,12 @@ pub fn doc_to_text(path: &Path) -> Result<String, String> {
         .unwrap_or_default();
     if ext == "pdf" {
         return crate::pdf::doc_text(path);
+    }
+    if matches!(ext.as_str(), "pptx" | "ppsx" | "potx" | "pptm") {
+        return pptx_text(path);
+    }
+    if matches!(ext.as_str(), "xlsx" | "xlsm" | "xls" | "ods") {
+        return sheet_text(path);
     }
     if matches!(ext.as_str(), "txt" | "md" | "markdown" | "csv" | "log") {
         return std::fs::read_to_string(path)
@@ -324,6 +449,26 @@ pub async fn doc_compare(a: String, b: String) -> Result<DocDiff, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pptx_slides_and_notes_are_read() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("deck.pptx");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+        let opt = zip::write::SimpleFileOptions::default();
+        let slide = |t: &str| format!("<p:sld><a:p><a:r><a:t>{t}</a:t></a:r><a:r><a:t xml:space=\"preserve\"> &amp; more</a:t></a:r></a:p><a:p><a:r><a:t>Second line</a:t></a:r></a:p></p:sld>");
+        for (name, body) in [("ppt/slides/slide10.xml", slide("Ten")), ("ppt/slides/slide2.xml", slide("Two")), ("ppt/notesSlides/notesSlide1.xml", "<a:p><a:t>Say hi</a:t></a:p>".into())] {
+            z.start_file(name, opt).unwrap();
+            z.write_all(body.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        let text = doc_to_text(&p).unwrap();
+        assert!(text.starts_with("Slide 2:\nTwo & more\nSecond line"), "{text}");
+        assert!(text.find("Slide 10:").unwrap() > text.find("Slide 2:").unwrap(), "numeric order");
+        assert!(text.contains("Speaker notes:\nSay hi"));
+        assert_eq!(unescape_xml("a &lt;b&gt; &#233; &#x41; & c"), "a <b> é A & c");
+    }
+
     use super::*;
 
     #[test]

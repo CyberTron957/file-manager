@@ -25,6 +25,7 @@ mod pdftools;
 mod printing;
 mod rename;
 mod security;
+mod semantic;
 mod speech;
 mod terminal;
 mod thumbs;
@@ -259,6 +260,7 @@ pub fn run() {
             ai::ai_cancel,
             ai_tools::ai_suggest_names,
             ai_tools::ai_suggest_tags,
+            semantic::semantic_search,
             chatgpt::chatgpt_status,
             chatgpt::chatgpt_sign_in,
             chatgpt::chatgpt_cancel_sign_in,
