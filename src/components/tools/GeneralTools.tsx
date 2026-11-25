@@ -1056,34 +1056,163 @@ const FORMATS: [ArchiveFmt, string, string][] = [
   ['tar.gz', 'tar.gz', 'For Linux and developer tools. No password.'],
 ];
 
-export function CompressModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
-  const { compressItems, currentPath, entries } = useAppStore();
+interface PackGroup { id: string; count: number; bytes: number; examples: string[]; skipped: boolean }
+interface PackPlan { files: [string, number][]; file_count: number; total: number; groups: PackGroup[]; biggest: [string, number][]; bad_names: string[] }
+
+/** Leave-out groups found by pack_plan: title, what's usually in them, and a name for mid-sentence. */
+export const PACK_GROUPS: Record<string, [string, string, string]> = {
+  clutter: ['Mac clutter', '.DS_Store, ._ files, Office lock files', 'Mac clutter'],
+  git: ['Git history', '.git folders', 'Git history'],
+  deps: ['Downloaded packages', 'node_modules, virtual environments — anyone can reinstall these', 'downloaded packages'],
+  build: ['Build output and caches', '__pycache__, .class files, build folders', 'build output'],
+  editor: ['Editor settings', '.vscode, .idea, swap files', 'editor settings'],
+  secrets: ['Passwords and keys', '.env files, private keys', 'passwords and keys'],
+  ignored: ['Listed in .gitignore', 'Files the project says to keep out of Git', 'files listed in .gitignore'],
+};
+const groupWords = (gs: PackGroup[]) => gs.map(g => PACK_GROUPS[g.id]?.[2] ?? g.id).join(', ');
+const SUBMIT_SKIP = Object.keys(PACK_GROUPS);
+/** Uploads bigger than this get a "check the limit" warning. */
+const BIG_UPLOAD = 25 * 1024 * 1024;
+
+/** "hw3/node_modules" → "node_modules" when everything sits under one folder. */
+const insideName = (rel: string, oneRoot: boolean) => (oneRoot ? rel.split('/').slice(1).join('/') || rel : rel);
+
+export function CompressModal({ paths, submit, onClose }: { paths: string[]; submit?: boolean; onClose: () => void }) {
+  const compressItems = useAppStore(s => s.compressItems);
   const [format, setFormat] = useState<ArchiveFmt>('zip');
   const [level, setLevel] = useState<'fast' | 'balanced' | 'max'>('balanced');
   const [lock, setLock] = useState(false);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
-  const srcTotal = paths.reduce((acc, p) => acc + (entries.find(en => en.path === p && !en.is_dir)?.size ?? 0), 0);
-  const name = `${paths.length === 1 ? stemOf(paths[0]) : 'Archive'}.${format}`;
+  const [name, setName] = useState(paths.length === 1 ? stemOf(paths[0]) : 'Archive');
+  const [skip, setSkip] = useState<Set<string>>(() => new Set(submit ? SUBMIT_SKIP : ['clutter']));
+  const [plan, setPlan] = useState<PackPlan | null>(null);
+  const [planErr, setPlanErr] = useState<string | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [showFiles, setShowFiles] = useState(!!submit);
+  const [choosing, setChoosing] = useState(!!submit);
+  const dest = dirname(paths[0]);
+  const oneRoot = paths.length === 1;
+
+  useEffect(() => {
+    let live = true;
+    setChecking(true);
+    invoke<PackPlan>('pack_plan', { paths, skip: [...skip] })
+      .then(p => { if (live) { setPlan(p); setPlanErr(null); } }, e => { if (live) setPlanErr(String(e)); })
+      .finally(() => { if (live) setChecking(false); });
+    return () => { live = false; };
+  }, [paths, skip]);
+
+  const typed = name.trim().replace(/[/:]/g, '-').replace(/\.(zip|7z|tar\.gz|tgz)$/i, '').trim();
+  const fileName = `${typed && !typed.startsWith('.') ? typed : (paths.length === 1 ? stemOf(paths[0]) : 'Archive')}.${format}`;
   const canLock = format !== 'tar.gz';
   const pw = canLock && lock ? password : '';
+  const leftOut = plan?.groups.filter(g => g.skipped).reduce((a, g) => [a[0] + g.count, a[1] + g.bytes], [0, 0]) ?? [0, 0];
+  const keptSecrets = plan?.groups.find(g => g.id === 'secrets' && !g.skipped);
+  const empty = plan !== null && plan.file_count === 0;
+
+  const toggle = (id: string) => setSkip(prev => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
 
   const run = async () => {
     setBusy(true);
     const lvl = level === 'fast' ? 1 : level === 'max' ? 9 : undefined;
-    await compressItems(paths, currentPath, lvl, pw || undefined, format);
+    await compressItems(paths, dest, lvl, pw || undefined, format, { skip: [...skip], name: typed || undefined });
     setBusy(false);
     onClose();
   };
 
   return (
-    <Modal title="Compress" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'item')} onClose={onClose} size="md" className="ft-modal"
-      note={<>Saves <OutName dir={currentPath} name={name} /> in this folder{srcTotal ? ` · ${size(srcTotal)} of files before compressing` : ''}.</>}
+    <Modal title={submit ? 'Zip for Submission' : 'Compress'} subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'item')} onClose={onClose} size="md" className="ft-modal"
+      note={<>Saves <OutName dir={dest} name={fileName} /> {dest === useAppStore.getState().currentPath ? 'in this folder' : `in “${basename(dest)}”`}{plan ? ` · ${size(plan.total)} of files before compressing` : ''}.</>}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={busy || (lock && canLock && !password)} onClick={() => void run()}>{busy ? 'Compressing…' : `Create ${format.toUpperCase()}`}</button>
+        <button className="btn btn-primary" disabled={busy || empty || (lock && canLock && !password)} onClick={() => void run()}>{busy ? 'Compressing…' : `Create ${format.toUpperCase()}`}</button>
       </>}>
       <FileChips paths={paths} />
+      <Field label="Name" stack>
+        <span className="pk-name">
+          <input className="modal-input" value={name} onChange={e => setName(e.target.value)} spellCheck={false} aria-label="Archive name"
+            onKeyDown={e => { if (e.key === 'Enter' && !busy && !empty) void run(); }} />
+          <span className="pk-ext">.{format}</span>
+        </span>
+      </Field>
+      {planErr ? <ErrorCard title="Couldn't look inside" text={planErr} /> : !plan ? <Loading text="Checking what's inside…" /> : (
+        <div className={`pk-plan${checking ? ' pk-busy' : ''}`}>
+          {plan.groups.length > 0 && !choosing && (
+            <div className="pk-collapsed">
+              <span>
+                {plan.groups.some(g => g.skipped)
+                  ? <>Leaving out {groupWords(plan.groups.filter(g => g.skipped))}.</>
+                  : <>Everything goes in.</>}
+                {plan.groups.some(g => !g.skipped) && <> Also found: {groupWords(plan.groups.filter(g => !g.skipped))}.</>}
+              </span>
+              <button className="link-btn" onClick={() => setChoosing(true)}>Choose…</button>
+            </div>
+          )}
+          {plan.groups.length > 0 && choosing && (
+            <div className="pk-groups" role="group" aria-label="Leave out">
+              <div className="pk-head">Leave out</div>
+              {plan.groups.map(g => {
+                const [title, desc] = PACK_GROUPS[g.id] ?? [g.id, ''];
+                const ex = g.examples.map(e => insideName(e, oneRoot));
+                return (
+                  <label key={g.id} className={`pk-group${g.id === 'secrets' ? ' pk-warn' : ''}`}>
+                    <input type="checkbox" checked={skip.has(g.id)} onChange={() => toggle(g.id)} />
+                    <span className="pk-group-text">
+                      <b>{title}</b>
+                      <small title={ex.join('\n') || desc}>{ex.length ? ex.join(', ') : desc}</small>
+                    </span>
+                    <span className="pk-group-size">{g.skipped ? `${plural(g.count, 'file')} · ${size(g.bytes)}` : 'keeping'}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <div className="pk-summary">
+            <span><b>{plural(plan.file_count, 'file')}</b> going in · {size(plan.total)}{leftOut[0] > 0 && <> · leaving out {plural(leftOut[0], 'file')} ({size(leftOut[1])})</>}</span>
+            {plan.file_count > 0 && (
+              <button className="link-btn" aria-expanded={showFiles} onClick={() => setShowFiles(!showFiles)}>{showFiles ? 'Hide files' : 'Show files'}</button>
+            )}
+          </div>
+          {showFiles && plan.file_count > 0 && (
+            <>
+              <ul className="ar-files" aria-label="Files going in">
+                {plan.files.map(([f, sz]) => {
+                  const shown = insideName(f, oneRoot);
+                  const cut = shown.lastIndexOf('/');
+                  return (
+                    <li key={f} title={f}>
+                      <FileIcon type={kindOf(f)} size={14} />
+                      <span className="ar-file-name">{cut >= 0 && <span className="ar-file-dir">{shown.slice(0, cut + 1)}</span>}{shown.slice(cut + 1)}</span>
+                      <small>{size(sz)}</small>
+                    </li>
+                  );
+                })}
+              </ul>
+              {plan.file_count > plan.files.length && <div className="tool-hint">Showing the first {plan.files.length.toLocaleString()} of {plan.file_count.toLocaleString()} files.</div>}
+            </>
+          )}
+          {empty && <ErrorCard title="Nothing left to pack" text="Every file is in a group you're leaving out. Untick one above." />}
+          {(keptSecrets || plan.bad_names.length > 0 || plan.total > BIG_UPLOAD) && (
+            <div className="ar-flags">
+              <div className="ar-flags-head">⚠ Worth a look before you {submit ? 'hand this in' : 'share this'}</div>
+              {keptSecrets && (
+                <div className="ar-flag"><span>{keptSecrets.examples.map(e => insideName(e, oneRoot)).join(', ')}</span><small>may hold passwords or keys</small></div>
+              )}
+              {plan.bad_names.map(n => (
+                <div key={n} className="ar-flag"><span>{insideName(n, oneRoot)}</span><small>name won't open on Windows</small></div>
+              ))}
+              {plan.total > BIG_UPLOAD && plan.biggest.slice(0, 3).map(([f, sz]) => (
+                <div key={f} className="ar-flag"><span>{insideName(f, oneRoot)}</span><small>{size(sz)} · course sites often cap uploads</small></div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <div className="opt-cards" role="radiogroup" aria-label="Format">
         {FORMATS.map(([k, title, desc]) => (
           <button key={k} role="radio" aria-checked={format === k} className={`opt-card${format === k ? ' on' : ''}`} onClick={() => setFormat(k)}>

@@ -324,6 +324,7 @@ export function FolderToolsItems({ dir, close }: { dir: string; close: () => voi
       <Item icon={I.sort} onClick={act(() => openToolModal({ kind: 'organize', dir }))}>Tidy Up (Sort into Folders)…</Item>
       <Item icon={I.flatten} onClick={act(() => openToolModal({ kind: 'organize', dir, mode: 'flatten' }))}>Flatten Subfolders…</Item>
       <Item icon={I.compare} onClick={act(() => openToolModal({ kind: 'compareFolders', left: dir }))}>Compare with…</Item>
+      <Item icon={I.compress} onClick={act(() => openToolModal({ kind: 'compress', paths: [dir], submit: true }))}>Zip for Submission…</Item>
       <Item icon={I.replace} onClick={act(() => openToolModal({ kind: 'replace', paths: [dir] }))}>Find &amp; Replace in Files…</Item>
       <Item icon={I.list} onClick={list('txt')}>Save File List (.txt)</Item>
       <Item icon={I.list} onClick={list('csv')}>Save File List with Details (.csv)</Item>

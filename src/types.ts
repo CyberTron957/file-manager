@@ -329,7 +329,7 @@ export type ToolModal =
   | { kind: 'pdfCompress'; path: string }
   | { kind: 'checksums'; path: string }
   | { kind: 'secureDelete'; paths: string[] }
-  | { kind: 'compress'; paths: string[] }
+  | { kind: 'compress'; paths: string[]; submit?: boolean }
   | { kind: 'archiveInfo'; path: string }
   | { kind: 'pdfOrganize'; path: string }
   | { kind: 'pdfEditor'; paths: string[] }

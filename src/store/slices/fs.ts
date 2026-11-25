@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { FileEntry, DirListing } from '../../types';
 import type { SliceCreator } from '../types';
-import { uniqueName, joinPath, isArchiveName, archiveSplit, friendlyOpenError } from '../../utils';
+import { uniqueName, joinPath, isArchiveName, archiveSplit, friendlyOpenError, formatSize } from '../../utils';
 
 /**
  * Bumped on every navigation — and only navigation. A listing that resolves
@@ -80,7 +80,7 @@ export interface FsSlice {
   /** Go to the item's folder and select it. */
   revealPath: (path: string) => Promise<void>;
   /** Compresses the selection (or `paths`) into an archive in `destDir` — zip by default, or "7z" / "tar.gz". */
-  compressItems: (paths: string[], destDir: string, level?: number, password?: string, format?: string) => Promise<void>;
+  compressItems: (paths: string[], destDir: string, level?: number, password?: string, format?: string, opts?: { skip?: string[]; name?: string }) => Promise<void>;
   /** Extracts an archive into a sibling folder. */
   extractArchive: (path: string) => Promise<void>;
 }
@@ -404,17 +404,20 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     set({ selected: new Set([path]), cursorPath: path, anchorPath: path });
   },
 
-  compressItems: async (paths, destDir, level, password, format) => {
+  compressItems: async (paths, destDir, level, password, format, opts) => {
     const { refresh, addToast } = get();
     if (!paths.length) return;
     try {
-      const out: string = await invoke('compress_items', { paths, destDir, level: level ?? null, password: password ?? null, format: format ?? null });
+      const out: string = await invoke('compress_items', {
+        paths, destDir, level: level ?? null, password: password ?? null, format: format ?? null,
+        skip: opts?.skip ?? null, name: opts?.name ?? null,
+      });
       fire('journal_record', { op: { kind: 'create', items: [[out, false]] } });
       void get().refreshJournal();
       await refresh();
-      const live = get().entries.some(e => e.path === out);
-      if (live) set({ selected: new Set([out]), cursorPath: out, anchorPath: out });
-      addToast(`Created "${out.split('/').pop()}"`, 'success');
+      const made = get().entries.find(e => e.path === out);
+      if (made) set({ selected: new Set([out]), cursorPath: out, anchorPath: out });
+      addToast(`Created "${out.split('/').pop()}"${made ? ` (${formatSize(made.size, false)})` : ''}`, 'success');
     } catch (e) {
       addToast(`Compress failed: ${String(e)}`, 'error');
     }

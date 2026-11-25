@@ -300,50 +300,37 @@ fn zip_options<'k>(
     opts
 }
 
-/// Adds `src` under `arc_name` in the zip, recursing into directories.
-/// Symlinks are stored as links — following them would let a symlink cycle
-/// explode the archive.
-fn zip_add<'k>(
-    zw: &mut zip::ZipWriter<fs::File>,
-    src: &Path,
-    arc_name: &str,
-    level: Option<i64>,
-    password: Option<&'k str>,
-) -> Result<(), String> {
-    let meta = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    let opts = zip_options(&meta, level, password);
+/// What goes into an archive besides the selected items themselves: the
+/// groups to leave out (see `packfilter`) and an optional archive name.
+#[derive(Default)]
+pub struct Pack {
+    pub skip: HashSet<String>,
+    pub name: Option<String>,
+}
 
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(src).map_err(|e| e.to_string())?;
-        return zw
-            .add_symlink(arc_name, target.to_string_lossy(), opts)
-            .map_err(|e| e.to_string());
+impl Pack {
+    /// The archive's file name: the typed name (minus any archive extension
+    /// the user typed), else the item's own name or "Archive".
+    fn file_name(&self, paths: &[String], ext: &str) -> String {
+        let typed = self
+            .name
+            .as_deref()
+            .map(|n| n.trim().replace(['/', ':'], "-"))
+            .map(|n| {
+                let lower = n.to_lowercase();
+                [".tar.gz", ".tgz", ".zip", ".7z"]
+                    .iter()
+                    .find(|x| lower.ends_with(*x))
+                    .map(|x| n[..n.len() - x.len()].trim_end().to_string())
+                    .unwrap_or(n)
+            })
+            .filter(|n| !n.trim().is_empty() && !n.starts_with('.'));
+        format!("{}.{ext}", typed.unwrap_or_else(|| archive_base(paths)))
     }
+}
 
-    if meta.is_dir() {
-        zw.add_directory(format!("{arc_name}/"), opts)
-            .map_err(|e| e.to_string())?;
-        let mut children: Vec<PathBuf> = fs::read_dir(src)
-            .map_err(|e| format!("{}: {e}", src.display()))?
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        children.sort();
-        for child in children {
-            let child_name = format!(
-                "{}/{}",
-                arc_name,
-                child.file_name().unwrap_or_default().to_string_lossy()
-            );
-            zip_add(zw, &child, &child_name, level, password)?;
-        }
-        Ok(())
-    } else {
-        zw.start_file(arc_name, opts).map_err(|e| e.to_string())?;
-        let mut r = fs::File::open(src).map_err(|e| e.to_string())?;
-        std::io::copy(&mut r, zw).map_err(|e| e.to_string())?;
-        Ok(())
-    }
+fn read_err(e: &crate::packfilter::Entry, err: impl std::fmt::Display) -> String {
+    format!("Couldn't read “{}”: {err}", e.rel)
 }
 
 /// Compresses items into a .zip in `dest_dir`. Each item lands at the zip
@@ -354,52 +341,53 @@ fn compress_items_sync(
     level: Option<i64>,
     password: Option<String>,
 ) -> Result<String, String> {
+    zip_pack(paths, Path::new(dest_dir), level, password, &Pack::default())
+}
+
+/// Removes a half-written archive when packing fails.
+fn finish_or_remove(out: &Path, res: Result<(), String>) -> Result<String, String> {
+    match res {
+        Ok(()) => Ok(out.to_string_lossy().to_string()),
+        Err(e) => {
+            let _ = fs::remove_file(out);
+            Err(e)
+        }
+    }
+}
+
+fn zip_pack(paths: &[String], dest: &Path, level: Option<i64>, password: Option<String>, pack: &Pack) -> Result<String, String> {
+    use crate::packfilter::Kind;
     if paths.is_empty() {
         return Err("Nothing to compress".into());
     }
-    let dest = PathBuf::from(dest_dir);
     if !dest.is_dir() {
-        return Err(format!("Destination is not a directory: {dest_dir}"));
+        return Err(format!("Destination is not a directory: {}", dest.display()));
     }
-
-    let base = if paths.len() == 1 {
-        Path::new(&paths[0])
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string()
-    } else {
-        "Archive".to_string()
-    };
-    let out = crate::util::unique_dest(&dest, &format!("{base}.zip"));
-
+    let walk = crate::packfilter::walk(paths, &pack.skip)?;
+    let out = crate::util::unique_dest(dest, &pack.file_name(paths, "zip"));
     let file = fs::File::create(&out).map_err(|e| e.to_string())?;
     let mut zw = zip::ZipWriter::new(file);
-    let mut errs = Vec::new();
-    let mut wrote = false;
-
-    for p in paths {
-        let src = Path::new(p);
-        let name = match src.file_name() {
-            Some(n) => n.to_string_lossy().to_string(),
-            None => {
-                errs.push(format!("Invalid source path: {p}"));
-                continue;
+    let pw = password.as_deref();
+    let res = (|| -> Result<(), String> {
+        for e in &walk.entries {
+            let meta = fs::symlink_metadata(&e.abs).map_err(|err| read_err(e, err))?;
+            let opts = zip_options(&meta, level, pw);
+            match e.kind {
+                Kind::Link => {
+                    let target = fs::read_link(&e.abs).map_err(|err| read_err(e, err))?;
+                    zw.add_symlink(e.rel.as_str(), target.to_string_lossy(), opts).map_err(|err| err.to_string())?;
+                }
+                Kind::Dir => zw.add_directory(format!("{}/", e.rel), opts).map_err(|err| err.to_string())?,
+                Kind::File(_) => {
+                    let mut r = fs::File::open(&e.abs).map_err(|err| read_err(e, err))?;
+                    zw.start_file(e.rel.as_str(), opts).map_err(|err| err.to_string())?;
+                    std::io::copy(&mut r, &mut zw).map_err(|err| read_err(e, err))?;
+                }
             }
-        };
-        match zip_add(&mut zw, src, &name, level, password.as_deref()) {
-            Ok(()) => wrote = true,
-            Err(e) => errs.push(e),
         }
-    }
-
-    if !wrote {
-        drop(zw);
-        let _ = fs::remove_file(&out);
-        return Err(errs.first().cloned().unwrap_or_else(|| "Nothing compressed".into()));
-    }
-    zw.finish().map_err(|e| e.to_string())?;
-    Ok(out.to_string_lossy().to_string())
+        zw.finish().map(|_| ()).map_err(|e| e.to_string())
+    })();
+    finish_or_remove(&out, res)
 }
 
 /// Base name for an archive of `paths`.
@@ -413,49 +401,39 @@ fn archive_base(paths: &[String]) -> String {
 
 /// .tar.gz — what Linux/servers expect. No password support in the format.
 fn compress_tar_gz(paths: &[String], dest_dir: &Path, level: Option<i64>) -> Result<String, String> {
-    let out = crate::util::unique_dest(dest_dir, &format!("{}.tar.gz", archive_base(paths)));
+    tar_gz_pack(paths, dest_dir, level, &Pack::default())
+}
+
+fn tar_gz_pack(paths: &[String], dest_dir: &Path, level: Option<i64>, pack: &Pack) -> Result<String, String> {
+    use crate::packfilter::Kind;
+    let walk = crate::packfilter::walk(paths, &pack.skip)?;
+    let out = crate::util::unique_dest(dest_dir, &pack.file_name(paths, "tar.gz"));
     let file = fs::File::create(&out).map_err(|e| e.to_string())?;
     let lvl = level.map(|l| flate2::Compression::new(l.clamp(1, 9) as u32)).unwrap_or_default();
     let mut tb = tar::Builder::new(flate2::write::GzEncoder::new(file, lvl));
     tb.follow_symlinks(false);
     let res = (|| -> Result<(), String> {
-        for p in paths {
-            let src = Path::new(p);
-            let name = src.file_name().ok_or("bad path")?;
-            if src.is_dir() {
-                tb.append_dir_all(name, src).map_err(|e| e.to_string())?;
-            } else {
-                tb.append_path_with_name(src, name).map_err(|e| e.to_string())?;
+        for e in &walk.entries {
+            match e.kind {
+                Kind::Dir => tb.append_dir(&e.rel, &e.abs).map_err(|err| read_err(e, err))?,
+                _ => tb.append_path_with_name(&e.abs, &e.rel).map_err(|err| read_err(e, err))?,
             }
         }
         tb.into_inner().and_then(|gz| gz.finish()).map_err(|e| e.to_string())?;
         Ok(())
     })();
-    if let Err(e) = res {
-        let _ = fs::remove_file(&out);
-        return Err(e);
-    }
-    Ok(out.to_string_lossy().to_string())
+    finish_or_remove(&out, res)
 }
 
-fn push_7z(w: &mut sevenz_rust2::ArchiveWriter<fs::File>, path: &Path, name: String) -> Result<(), String> {
-    let entry = sevenz_rust2::ArchiveEntry::from_path(path, name.clone());
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.is_dir() {
-        w.push_archive_entry::<fs::File>(entry, None).map_err(|e| e.to_string())?;
-        for child in fs::read_dir(path).map_err(|e| e.to_string())?.flatten() {
-            push_7z(w, &child.path(), format!("{name}/{}", child.file_name().to_string_lossy()))?;
-        }
-    } else if meta.is_file() {
-        let f = fs::File::open(path).map_err(|e| e.to_string())?;
-        w.push_archive_entry(entry, Some(f)).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-/// .7z (LZMA2), optionally AES-256 encrypted.
+/// .7z (LZMA2), optionally AES-256 encrypted. Links are left out.
 fn compress_7z(paths: &[String], dest_dir: &Path, password: Option<String>) -> Result<String, String> {
-    let out = crate::util::unique_dest(dest_dir, &format!("{}.7z", archive_base(paths)));
+    sevenz_pack(paths, dest_dir, password, &Pack::default())
+}
+
+fn sevenz_pack(paths: &[String], dest_dir: &Path, password: Option<String>, pack: &Pack) -> Result<String, String> {
+    use crate::packfilter::Kind;
+    let walk = crate::packfilter::walk(paths, &pack.skip)?;
+    let out = crate::util::unique_dest(dest_dir, &pack.file_name(paths, "7z"));
     let res = (|| -> Result<(), String> {
         let mut w = sevenz_rust2::ArchiveWriter::create(&out).map_err(|e| e.to_string())?;
         if let Some(pw) = password.filter(|p| !p.is_empty()) {
@@ -464,18 +442,23 @@ fn compress_7z(paths: &[String], dest_dir: &Path, password: Option<String>) -> R
                 sevenz_rust2::EncoderMethod::LZMA2.into(),
             ]);
         }
-        for p in paths {
-            let src = Path::new(p);
-            push_7z(&mut w, src, src.file_name().ok_or("bad path")?.to_string_lossy().to_string())?;
+        for e in &walk.entries {
+            let entry = sevenz_rust2::ArchiveEntry::from_path(&e.abs, e.rel.clone());
+            match e.kind {
+                Kind::Dir => {
+                    w.push_archive_entry::<fs::File>(entry, None).map_err(|err| err.to_string())?;
+                }
+                Kind::File(_) => {
+                    let f = fs::File::open(&e.abs).map_err(|err| read_err(e, err))?;
+                    w.push_archive_entry(entry, Some(f)).map_err(|err| read_err(e, err))?;
+                }
+                Kind::Link => {}
+            }
         }
         w.finish().map_err(|e| e.to_string())?;
         Ok(())
     })();
-    if let Err(e) = res {
-        let _ = fs::remove_file(&out);
-        return Err(e);
-    }
-    Ok(out.to_string_lossy().to_string())
+    finish_or_remove(&out, res)
 }
 
 #[tauri::command]
@@ -485,11 +468,14 @@ pub async fn compress_items(
     level: Option<i64>,
     password: Option<String>,
     format: Option<String>,
+    skip: Option<Vec<String>>,
+    name: Option<String>,
 ) -> Result<String, String> {
+    let pack = Pack { skip: skip.unwrap_or_default().into_iter().collect(), name };
     crate::util::blocking(move || match format.as_deref() {
-        Some("tar.gz") => compress_tar_gz(&paths, Path::new(&dest_dir), level),
-        Some("7z") => compress_7z(&paths, Path::new(&dest_dir), password),
-        _ => compress_items_sync(&paths, &dest_dir, level, password),
+        Some("tar.gz") => tar_gz_pack(&paths, Path::new(&dest_dir), level, &pack),
+        Some("7z") => sevenz_pack(&paths, Path::new(&dest_dir), password, &pack),
+        _ => zip_pack(&paths, Path::new(&dest_dir), level, password, &pack),
     })
     .await
 }
@@ -799,6 +785,40 @@ mod tests {
         let members = zip_members(Path::new(&zip)).unwrap();
         let listed = members.iter().find(|m| m.0 == "note.txt").unwrap().3;
         assert!((listed as i64 - 1_750_000_000).abs() <= 2, "listed {listed}");
+    }
+
+    #[test]
+    fn packing_leaves_out_groups_and_uses_the_typed_name() {
+        let dir = tempdir().unwrap();
+        let proj = dir.path().join("hw3");
+        fs::create_dir_all(proj.join("node_modules/x")).unwrap();
+        fs::write(proj.join("node_modules/x/i.js"), b"1").unwrap();
+        fs::write(proj.join("main.js"), b"2").unwrap();
+        fs::write(proj.join(".DS_Store"), b"3").unwrap();
+        let pack = Pack { skip: ["deps", "clutter"].iter().map(|s| s.to_string()).collect(), name: Some("Doe_Jane_HW3.zip".into()) };
+        for fmt in ["zip", "tar.gz", "7z"] {
+            let paths = vec![s(&proj)];
+            let out = match fmt {
+                "zip" => zip_pack(&paths, dir.path(), None, None, &pack),
+                "tar.gz" => tar_gz_pack(&paths, dir.path(), None, &pack),
+                _ => sevenz_pack(&paths, dir.path(), None, &pack),
+            }
+            .unwrap();
+            assert!(out.ends_with(&format!("Doe_Jane_HW3.{fmt}")), "{out}");
+            let x = dir.path().join(format!("x-{fmt}"));
+            fs::create_dir_all(&x).unwrap();
+            let ok = match fmt {
+                "7z" => { sevenz_rust2::decompress_file(&out, &x).unwrap(); true }
+                _ => std::process::Command::new("tar").arg("-xf").arg(&out).arg("-C").arg(&x).status().unwrap().success(),
+            };
+            assert!(ok);
+            assert!(x.join("hw3/main.js").exists(), "{fmt}");
+            assert!(!x.join("hw3/node_modules").exists(), "{fmt} kept node_modules");
+            assert!(!x.join("hw3/.DS_Store").exists(), "{fmt} kept .DS_Store");
+        }
+        // A blank or dot-only name falls back to the item's own name.
+        let p = Pack { name: Some("  ".into()), ..Default::default() };
+        assert_eq!(p.file_name(&[s(&proj)], "zip"), "hw3.zip");
     }
 
     #[test]

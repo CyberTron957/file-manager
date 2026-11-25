@@ -15,6 +15,7 @@ mod journal;
 mod media;
 mod meta;
 mod models;
+mod packfilter;
 mod pdf;
 mod pdftools;
 mod rename;
@@ -115,6 +116,7 @@ pub fn run() {
             archive::extract_archive,
             archive::extract_archive_member,
             archive::analyze_archive,
+            packfilter::pack_plan,
             fstools::space_usage,
             fstools::find_large_old,
             fstools::organize_folder,
