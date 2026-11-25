@@ -11,13 +11,27 @@ import { getFileType, formatSize, archiveSplit } from '../utils';
  * Wrapped because `convertFileSrc` throws outside the app shell (tests, plain
  * `vite preview`), and a thrown converter would take down the whole panel.
  */
-function assetUrl(path: string): string | null {
+function assetUrl(path: string, version?: string): string | null {
   try {
-    return convertFileSrc(path);
+    const url = convertFileSrc(path);
+    return version ? withVersion(url, version) : url;
   } catch {
     return null;
   }
 }
+
+/**
+ * Tags an asset URL with the file's size and mtime. WebKit caches what it
+ * loaded from a URL, so without this a file rewritten in place (an edited
+ * photo, a re-exported PDF) kept showing its old pixels. The asset protocol
+ * serves by path and ignores the query.
+ */
+export function withVersion(url: string, version: string): string {
+  return `${url}${url.includes('?') ? '&' : '?'}v=${encodeURIComponent(version)}`;
+}
+
+/** Changes whenever the file's content does, as far as the listing can tell. */
+export const fileVersion = (e: Pick<FileEntry, 'modified' | 'size'>) => `${e.modified}-${e.size}`;
 
 interface MediaViewProps {
   entry: FileEntry;
@@ -100,9 +114,10 @@ export function MediaView({ entry, kind, zoom = 1 }: MediaViewProps) {
       .then(p => { if (!cancelled) setResolved(p); })
       .catch(() => { if (!cancelled) setResolved(entry.path); });
     return () => { cancelled = true; };
-  }, [entry.path]);
+  }, [entry.path, entry.modified, entry.size]);
 
-  const url = resolved ? assetUrl(resolved) : null;
+  const version = fileVersion(entry);
+  const url = resolved ? assetUrl(resolved, version) : null;
 
   if (resolved === null) {
     return (
@@ -138,7 +153,7 @@ export function MediaView({ entry, kind, zoom = 1 }: MediaViewProps) {
         {/* `key` forces a fresh element per file; reusing one leaves the
             previous frame on screen while the next loads. */}
         <video
-          key={entry.path}
+          key={`${entry.path}|${version}`}
           className="preview-video"
           // The #t fragment makes WebKit decode a frame for the poster
           // instead of showing a black box until playback starts.
@@ -157,7 +172,7 @@ export function MediaView({ entry, kind, zoom = 1 }: MediaViewProps) {
         <FileIcon type="audio" size={44} />
         <div className="preview-empty-title">{entry.name}</div>
         <audio
-          key={entry.path}
+          key={`${entry.path}|${version}`}
           className="preview-audio"
           src={url}
           controls
@@ -172,7 +187,7 @@ export function MediaView({ entry, kind, zoom = 1 }: MediaViewProps) {
   // text selection for free rather than shipping a JS renderer.
   return (
     <div className="preview-media">
-      <PdfEmbed key={entry.path} url={url} />
+      <PdfEmbed key={`${entry.path}|${version}`} url={url} />
     </div>
   );
 }
@@ -195,7 +210,7 @@ export function PdfEmbed({ url }: { url: string }) {
     <div className="pdf-sizer">
       <embed
         className="preview-pdf"
-        src={`${url}${url.includes('?') ? '&' : '?'}v=${nonce}`}
+        src={`${url}${url.includes('?') ? '&' : '?'}n=${nonce}`}
         type="application/pdf"
       />
     </div>

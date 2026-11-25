@@ -25,8 +25,12 @@ export interface UseTextPreviewResult {
  *
  * `path` should be `null` for directories and the "nothing selected" state —
  * the hook does not make a request in that case.
+ *
+ * `version` (the file's size and mtime) re-reads the same path when the file
+ * changes on disk, so the preview never keeps showing the old text. That
+ * re-read is quiet: the current text stays up until the new text arrives.
  */
-export function useTextPreview(path: string | null): UseTextPreviewResult {
+export function useTextPreview(path: string | null, version?: string): UseTextPreviewResult {
   // Results are stored with the path they were fetched for. On a path change
   // the state still holds the previous file's data for one render — gating on
   // `forPath` means consumers never see stale text or a stale 'ready' status.
@@ -48,7 +52,9 @@ export function useTextPreview(path: string | null): UseTextPreviewResult {
       return;
     }
 
-    setRes(r => ({ ...r, status: 'loading', error: null }));
+    // A new file shows "Loading…"; a new version of the same file keeps
+    // the old text up until the fresh read lands.
+    setRes(r => (r.forPath === path && r.status === 'ready' ? r : { ...r, status: 'loading', error: null }));
 
     const timer = setTimeout(async () => {
       try {
@@ -71,7 +77,7 @@ export function useTextPreview(path: string | null): UseTextPreviewResult {
     }, PREVIEW_DEBOUNCE_MS);
 
     return () => clearTimeout(timer);
-  }, [path]);
+  }, [path, version]);
 
   if (res.forPath !== path) {
     return { status: path ? 'loading' : 'idle', data: null, error: null };

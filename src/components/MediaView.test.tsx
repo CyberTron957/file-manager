@@ -27,11 +27,20 @@ beforeEach(() => {
 });
 
 describe('MediaView', () => {
+  it('loads a rewritten file fresh instead of from the cache', () => {
+    const { container, rerender } = render(<MediaView entry={entry()} kind="image" />);
+    const before = container.querySelector('img')!.getAttribute('src');
+    rerender(<MediaView entry={entry({ modified: 5, size: 5000 })} kind="image" />);
+    const after = container.querySelector('img')!.getAttribute('src');
+    expect(after).not.toBe(before);
+    expect(after).toBe('asset://localhost/dir/photo.png?v=5-5000');
+  });
+
   it('renders an image straight from the asset protocol', () => {
     render(<MediaView entry={entry()} kind="image" />);
 
     const img = screen.getByAltText('photo.png');
-    expect(img).toHaveAttribute('src', 'asset://localhost/dir/photo.png');
+    expect(img).toHaveAttribute('src', 'asset://localhost/dir/photo.png?v=0-4096');
     expect(convertFileSrc).toHaveBeenCalledWith('/dir/photo.png');
   });
 
@@ -41,7 +50,7 @@ describe('MediaView', () => {
     );
 
     const video = container.querySelector('video')!;
-    expect(video).toHaveAttribute('src', 'asset://localhost/dir/clip.mp4#t=0.1');
+    expect(video).toHaveAttribute('src', 'asset://localhost/dir/clip.mp4?v=0-4096#t=0.1');
     expect(video).toHaveAttribute('controls');
     // Streaming metadata only keeps switching between large files responsive.
     expect(video).toHaveAttribute('preload', 'metadata');
@@ -52,7 +61,7 @@ describe('MediaView', () => {
       <MediaView entry={entry({ name: 'song.mp3', path: '/dir/song.mp3', ext: 'mp3' })} kind="audio" />
     );
 
-    expect(container.querySelector('audio')).toHaveAttribute('src', 'asset://localhost/dir/song.mp3');
+    expect(container.querySelector('audio')).toHaveAttribute('src', 'asset://localhost/dir/song.mp3?v=0-4096');
     expect(screen.getByText('song.mp3')).toBeInTheDocument();
   });
 
@@ -62,7 +71,7 @@ describe('MediaView', () => {
     );
 
     const embed = container.querySelector('embed')!;
-    expect(embed.getAttribute('src')).toMatch(/^asset:\/\/localhost\/dir\/doc\.pdf\?v=\d+$/);
+    expect(embed.getAttribute('src')).toMatch(/^asset:\/\/localhost\/dir\/doc\.pdf\?v=0-4096&n=\d+$/);
     expect(embed).toHaveAttribute('type', 'application/pdf');
   });
 

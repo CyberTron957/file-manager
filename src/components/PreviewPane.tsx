@@ -8,7 +8,7 @@ import { useTextPreview } from '../hooks/useTextPreview';
 import { previewKind, isMediaKind, needsTextRead } from '../preview/kind';
 import type { CursorInfo } from '../editor/CodeView';
 import { FileIcon } from './FileIcon';
-import { MediaView } from './MediaView';
+import { MediaView, fileVersion } from './MediaView';
 import { DocumentView } from './DocumentView';
 import { PreviewFooter } from './PreviewFooter';
 import { getFileType, formatSize, formatDate } from '../utils';
@@ -113,7 +113,7 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
   // through IPC to decide it is not text.
   const previewPath =
     target && !target.is_dir && needsTextRead(kind) ? target.path : null;
-  const { status, data, error } = useTextPreview(previewPath);
+  const { status, data, error } = useTextPreview(previewPath, target ? fileVersion(target) : undefined);
 
   const editing = useAppStore(s => s.editing);
   const toggleEditing = useAppStore(s => s.toggleEditing);

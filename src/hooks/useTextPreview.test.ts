@@ -136,4 +136,23 @@ describe('useTextPreview', () => {
     expect(result.current.status).toBe('ready');
     expect(result.current.error).toBeNull();
   });
+
+  it('re-reads the same file when it changes on disk, keeping the old text up meanwhile', async () => {
+    invoke.mockResolvedValueOnce(textPreview({ content: 'old\n' }));
+    const { result, rerender } = renderHook(({ v }) => useTextPreview('/a.txt', v), {
+      initialProps: { v: '1-4' },
+    });
+    await settle();
+    expect(result.current.data?.content).toBe('old\n');
+
+    invoke.mockResolvedValueOnce(textPreview({ content: 'new\n' }));
+    rerender({ v: '2-4' });
+    // No "Loading…" flash while the fresh read is in flight.
+    expect(result.current.status).toBe('ready');
+    expect(result.current.data?.content).toBe('old\n');
+
+    await settle();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(result.current.data?.content).toBe('new\n');
+  });
 });
