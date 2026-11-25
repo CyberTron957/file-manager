@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}
 
 import { useAppStore } from '../../store';
 import { BatchRenameModal, FindModal } from './GeneralTools';
-import { AutoTagModal } from './AiTools';
+import { AiModal, AutoTagModal } from './AiTools';
 import type { AiAgent, ChatGptStatus, RenameRule } from '../../types';
 
 const ready: ChatGptStatus = {
@@ -130,5 +130,33 @@ describe('Search by meaning', () => {
     expect(screen.getByText('Lease')).toBeInTheDocument();
     const searches = calls('semantic_search').map(c => (c[1] as { query: string }).query);
     expect(searches).toEqual(['', 'rental contract']);
+  });
+});
+
+describe('Ask a folder', () => {
+  it('answers from the folder, and a citation shows the file', async () => {
+    const navigate = vi.fn(() => Promise.resolve(true));
+    useAppStore.setState({ navigate });
+    backend({ ai_ask_folder: () => 'It is a small CLI, see [[src/main.rs]]. Build it with `cargo build`.' });
+    render(<AiModal paths={['/d/proj']} folder onClose={() => {}} />);
+    expect(screen.getByText('Ask About This Folder')).toBeInTheDocument();
+    const chip = await screen.findByRole('button', { name: "What's in this folder?" });
+    await waitFor(() => expect(chip).toBeEnabled());
+    fireEvent.click(chip);
+    const cite = await screen.findByRole('button', { name: 'main.rs' });
+    expect(calls('ai_ask_folder')[0][1]).toMatchObject({ dir: '/d/proj', question: "What's in this folder?", agent: 'chatgpt', project: false });
+    expect(screen.getByText('cargo build').tagName).toBe('CODE');
+    fireEvent.click(cite);
+    expect(navigate).toHaveBeenCalledWith('/d/proj/src');
+    await waitFor(() => expect(useAppStore.getState().selected).toEqual(new Set(['/d/proj/src/main.rs'])));
+  });
+
+  it('Explain This Project asks straight away, with commands in code blocks', async () => {
+    backend({ ai_ask_folder: () => 'How to run it:\n```\nnpm install\nnpm start\n```' });
+    render(<AiModal paths={['/d/app']} folder project onClose={() => {}} />);
+    expect(await screen.findByText(/npm install/)).toBeInTheDocument();
+    expect(calls('ai_ask_folder')).toHaveLength(1);
+    expect(calls('ai_ask_folder')[0][1]).toMatchObject({ dir: '/d/app', question: '', project: true });
+    expect(screen.getByRole('button', { name: 'Copy code' })).toBeInTheDocument();
   });
 });

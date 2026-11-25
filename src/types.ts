@@ -370,6 +370,7 @@ export type ToolModal =
   | { kind: 'meta'; path: string }
   | { kind: 'ai'; paths: string[] }
   | { kind: 'autoTag'; paths: string[] }
+  | { kind: 'askFolder'; dir: string; project?: boolean }
   | { kind: 'workflow'; paths: string[] }
   | { kind: 'find'; dir: string; mode?: 'meaning' }
   | { kind: 'transcribe'; path: string }

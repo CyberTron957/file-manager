@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
 import { getFileType } from '../../utils';
@@ -15,9 +15,17 @@ const kindOf = (name: string) => getFileType({ is_dir: false, ext: extOf(name) }
 // ── Ask AI ──────────────────────────────────────────────────
 
 const QUICK_ASK = ['Summarize this briefly', 'What are the key points?', 'List any action items', 'What is this file for?'];
+const QUICK_ASK_FOLDER = ["What's in this folder?", 'Summarize the main topics', 'List any deadlines or due dates'];
+const EXPLAIN = 'Explain this project and how to run it';
 
-export function AiModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
-  const { askAi, cancelAi } = useAppStore();
+/**
+ * Ask AI about files, or about a whole folder. With one folder, the answer
+ * comes from the folder's files (the most relevant passages when it's big)
+ * and cites them; `project` opens on "explain this project" and asks it
+ * straight away.
+ */
+export function AiModal({ paths, folder, project, onClose }: { paths: string[]; folder?: boolean; project?: boolean; onClose: () => void }) {
+  const { askAi, aiRun, cancelAi, entries } = useAppStore();
   const ai = useAiProvider();
   const copy = useCopy();
   const [prompt, setPrompt] = useState('');
@@ -25,17 +33,35 @@ export function AiModal({ paths, onClose }: { paths: string[]; onClose: () => vo
   const [answer, setAnswer] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState<{ done: number; total: number } | null>(null);
+  // One folder picked from Ask AI… gets the folder treatment too.
+  const [isDir, setIsDir] = useState<boolean>(!!folder || entries.some(e => e.path === paths[0] && e.is_dir));
+  useEffect(() => {
+    if (folder || paths.length !== 1 || isDir) return;
+    let live = true;
+    invoke<{ is_dir: boolean }>('get_item_info', { path: paths[0] }).then(i => { if (live && i.is_dir) setIsDir(true); }).catch(() => {});
+    return () => { live = false; };
+  }, [paths, folder]); // eslint-disable-line react-hooks/exhaustive-deps
+  const onFolder = paths.length === 1 && isDir;
+  const dir = onFolder ? paths[0] : dirname(paths[0]);
 
-  const ask = async (p?: string) => {
+  const ask = async (p?: string, explain = false) => {
     const q = (p ?? prompt).trim();
     if (!q || busy || !ai.ready) return;
     setBusy(true);
     setAnswer('');
     setError(null);
     setAsked(q);
+    setReading(null);
     let streamed = '';
-    const res = await askAi(paths, q, ai.current, piece => { streamed += piece; setAnswer(streamed); });
+    const onDelta = (piece: string) => { setReading(null); streamed += piece; setAnswer(streamed); };
+    const res = onFolder
+      ? await aiRun<string>('ai_ask_folder', { dir, question: explain ? '' : q, agent: ai.current, project: explain }, {
+        onDelta, onProgress: (done, total) => setReading({ done, total }),
+      }).then(r => ('value' in r ? { text: r.value } : r))
+      : await askAi(paths, q, ai.current, onDelta);
     setBusy(false);
+    setReading(null);
     if ('text' in res) setAnswer(res.text);
     else {
       if (!streamed) setAnswer(null);
@@ -43,9 +69,26 @@ export function AiModal({ paths, onClose }: { paths: string[]; onClose: () => vo
     }
   };
 
+  // Explain This Project asks as soon as the AI is ready.
+  const started = useRef(false);
+  useEffect(() => {
+    if (!project || started.current || !ai.ready || !onFolder) return;
+    started.current = true;
+    void ask(EXPLAIN, true);
+  }, [project, ai.ready, onFolder]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const title = project ? 'Explain This Project' : onFolder ? 'Ask About This Folder' : 'Ask AI';
+  const subtitle = paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'file');
+  const note = !ai.ready ? undefined : onFolder
+    ? ai.onGpt
+      ? 'Sends the most relevant parts of this folder’s files to ChatGPT and uses your ChatGPT plan.'
+      : `Runs ${ai.name} in this folder. It can read the files but not change them.`
+    : aiNote(ai);
+  const quick = onFolder ? QUICK_ASK_FOLDER : QUICK_ASK;
+
   return (
-    <Modal title="Ask AI" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'file')} onClose={onClose} size="lg" className="ft-modal"
-      note={aiNote(ai)}
+    <Modal title={title} subtitle={subtitle} onClose={onClose} size="lg" className="ft-modal"
+      note={note}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Close</button>
         {busy
@@ -56,10 +99,12 @@ export function AiModal({ paths, onClose }: { paths: string[]; onClose: () => vo
       <AiProviderBar ai={ai} busy={busy} onChange={() => setError(null)} />
       {ai.ready && (
         <>
-          <textarea className="modal-input ai-prompt" placeholder="Ask anything about the file…" value={prompt} autoFocus
+          <textarea className="modal-input ai-prompt" value={prompt} autoFocus={!project}
+            placeholder={onFolder ? 'Ask anything about the files in this folder…' : 'Ask anything about the file…'}
             onChange={e => setPrompt(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void ask(); }} />
           <div className="chip-row" style={{ margin: 0 }}>
-            {QUICK_ASK.map(q => <button key={q} className="chip" disabled={busy} onClick={() => { setPrompt(q); void ask(q); }}>{q}</button>)}
+            {onFolder && <button className="chip" disabled={busy} onClick={() => void ask(EXPLAIN, true)}>{EXPLAIN}</button>}
+            {quick.map(q => <button key={q} className="chip" disabled={busy} onClick={() => { setPrompt(q); void ask(q); }}>{q}</button>)}
           </div>
         </>
       )}
@@ -71,8 +116,10 @@ export function AiModal({ paths, onClose }: { paths: string[]; onClose: () => vo
             {answer && !busy && <button className="btn btn-ghost btn-sm" onClick={() => copy(answer, 'Copied the answer')}>Copy</button>}
           </div>
           {answer
-            ? <AiText text={answer} root={dirname(paths[0])} />
-            : <Loading text={ai.onGpt ? 'Thinking…' : 'Thinking… this can take up to a minute.'} />}
+            ? <AiText text={answer} root={dir} />
+            : reading && reading.total > 0
+              ? <AiProgress label="Reading file" done={reading.done} total={reading.total} />
+              : <Loading text={ai.onGpt ? 'Thinking…' : 'Thinking… this can take up to a minute.'} />}
         </div>
       )}
       {ai.onGpt && <ChatGptWelcome />}

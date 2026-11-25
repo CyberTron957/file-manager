@@ -260,6 +260,7 @@ pub fn run() {
             ai::ai_cancel,
             ai_tools::ai_suggest_names,
             ai_tools::ai_suggest_tags,
+            ai_tools::ai_ask_folder,
             semantic::semantic_search,
             chatgpt::chatgpt_status,
             chatgpt::chatgpt_sign_in,

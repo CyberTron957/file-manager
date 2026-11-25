@@ -326,7 +326,7 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
  * background menu's Folder Tools.
  */
 export function FolderToolsItems({ dir, close }: { dir: string; close: () => void }) {
-  const { openToolModal, toolRun } = useAppStore();
+  const { openToolModal, toolRun, ensureAiAgents } = useAppStore();
   const act = (fn: () => void) => () => { fn(); close(); };
   const list = (format: 'txt' | 'csv') => act(() => void toolRun('export_file_list', { path: dir, recursive: true, format }, 'Saved file list of'));
   return (
@@ -339,6 +339,8 @@ export function FolderToolsItems({ dir, close }: { dir: string; close: () => voi
       <Item icon={I.compress} onClick={act(() => openToolModal({ kind: 'compress', paths: [dir], submit: true }))}>Zip for Submission…</Item>
       <Item icon={I.replace} onClick={act(() => openToolModal({ kind: 'replace', paths: [dir] }))}>Find &amp; Replace in Files…</Item>
       <Item icon={I.search} onClick={act(() => openToolModal({ kind: 'find', dir, mode: 'meaning' }))}>Search by Meaning…</Item>
+      <Item icon={I.magic} onClick={act(() => { void ensureAiAgents(); openToolModal({ kind: 'askFolder', dir }); })}>Ask AI About This Folder…</Item>
+      <Item icon={I.code} onClick={act(() => { void ensureAiAgents(); openToolModal({ kind: 'askFolder', dir, project: true }); })}>Explain This Project…</Item>
       <Item icon={I.list} onClick={list('txt')}>Save File List (.txt)</Item>
       <Item icon={I.list} onClick={list('csv')}>Save File List with Details (.csv)</Item>
     </>

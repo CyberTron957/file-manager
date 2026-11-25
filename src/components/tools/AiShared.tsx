@@ -249,6 +249,12 @@ export function AiText({ text, root, onCite }: { text: string; root?: string; on
     if (m[0].length === 0) break;
   }
   if (last < text.length) blocks.push({ code: false, text: text.slice(last) });
+  // The line breaks around a fence belong to the fence, not blank lines of their own.
+  blocks.forEach((b, i) => {
+    if (b.code) return;
+    if (blocks[i - 1]?.code) b.text = b.text.replace(/^\n/, '');
+    if (blocks[i + 1]?.code) b.text = b.text.replace(/\n$/, '');
+  });
 
   const resolve = (rel: string) => {
     const r = rel.trim().replace(/^\.\//, '');
@@ -273,7 +279,7 @@ export function AiText({ text, root, onCite }: { text: string; root?: string; on
       {blocks.map((b, i) => b.code ? (
         <div key={i} className="ai-code">
           <pre><code>{b.text}</code></pre>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+          <button type="button" className="btn btn-ghost btn-sm" aria-label="Copy code" title="Copy code" onClick={() => {
             void navigator.clipboard.writeText(b.text).then(() => addToast('Copied', 'success'), () => {});
           }}>Copy</button>
         </div>
