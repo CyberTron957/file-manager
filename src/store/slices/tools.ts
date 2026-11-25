@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { CompressResult, DuplicateGroup, RenameResult, ToolModal } from '../../types';
+import { listen } from '@tauri-apps/api/event';
+import type { AiAgent, AiAnswer, ChatGptStatus, CompressResult, DuplicateGroup, RenameResult, ToolModal } from '../../types';
 import type { SliceCreator } from '../types';
 import { archiveSplit, formatSize } from '../../utils';
 import { wfOrder, wfPassThrough } from '../workflow';
@@ -100,9 +101,23 @@ export interface ToolsSlice {
   sanitizeFile: (path: string) => Promise<boolean>;
   shareFiles: (paths: string[], service: string) => Promise<void>;
 
-  aiAgents: { id: string; name: string; installed: boolean }[] | null;
-  ensureAiAgents: () => Promise<void>;
-  askAi: (paths: string[], prompt: string, agent: string) => Promise<string | null>;
+  aiAgents: AiAgent[] | null;
+  /** Load the AI providers once; `force` reloads (after signing in or out). */
+  ensureAiAgents: (force?: boolean) => Promise<void>;
+  /** Ask `agent` about the files. `onDelta` gets ChatGPT's answer as it streams in. */
+  askAi: (paths: string[], prompt: string, agent: string, onDelta?: (piece: string) => void) => Promise<AiAnswer>;
+  /** Stop the request `askAi` is waiting on. */
+  cancelAi: () => void;
+
+  /** Sign in with ChatGPT. null until loaded. */
+  chatgpt: ChatGptStatus | null;
+  loadChatgpt: () => Promise<void>;
+  /** `consent` asks again for plan usage after the user turned it down. */
+  chatgptSignIn: (consent?: boolean) => Promise<void>;
+  chatgptCancelSignIn: () => void;
+  chatgptSignOut: () => Promise<void>;
+  chatgptAckWelcome: () => Promise<void>;
+  openChatgptUsage: () => void;
   runWorkflow: (paths: string[], steps: string[],
     onStep?: (step: string, status: 'run' | 'ok' | 'err', detail?: string) => void) => Promise<boolean>;
   pdfToImages: (path: string, format: string) => Promise<void>;
@@ -143,6 +158,9 @@ export interface ToolsSlice {
 
 export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
   const mediaTools: boolean | null = null;
+  /** The id of the AI request in flight, for cancelAi. */
+  let aiRequest: string | null = null;
+  let chatgptListening = false;
 
   const runMedia = async (
     cmd: string, args: Record<string, unknown>, verb: string,
@@ -490,8 +508,8 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
     },
 
     aiAgents: null,
-    ensureAiAgents: async () => {
-      if (get().aiAgents !== null) return;
+    ensureAiAgents: async (force) => {
+      if (!force && get().aiAgents !== null) return;
       try {
         set({ aiAgents: await invoke('ai_agents') });
       } catch {
@@ -499,14 +517,68 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
       }
     },
 
-    askAi: async (paths, prompt, agent) => {
+    askAi: async (paths, prompt, agent, onDelta) => {
+      const id = `ai-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      aiRequest = id;
+      const unlisten = onDelta
+        ? await listen<{ id: string; text: string }>('ai:delta', e => { if (e.payload.id === id) onDelta(e.payload.text); })
+        : null;
       try {
-        const text: string = await invoke('ai_ask', { paths, prompt, agent });
-        return text;
+        const text: string = await invoke('ai_ask', { paths, prompt, agent, id });
+        return { text };
       } catch (e) {
-        get().addToast(String(e), 'error');
-        return null;
+        const error = String(e);
+        // The Rust side already dropped the dead session; refresh what we show.
+        if (error.startsWith('CHATGPT_SIGNED_OUT')) void get().loadChatgpt();
+        return { error };
+      } finally {
+        unlisten?.();
+        if (aiRequest === id) aiRequest = null;
       }
+    },
+    cancelAi: () => {
+      if (aiRequest) void invoke('ai_cancel', { id: aiRequest });
+    },
+
+    chatgpt: null,
+    loadChatgpt: async () => {
+      if (!chatgptListening) {
+        chatgptListening = true;
+        // Every window (tool windows have their own store) follows sign-in changes.
+        void listen<ChatGptStatus>('chatgpt:status', e => {
+          set({ chatgpt: e.payload });
+          void get().ensureAiAgents(true);
+        });
+      }
+      try {
+        set({ chatgpt: await invoke<ChatGptStatus>('chatgpt_status') });
+      } catch {
+        set({ chatgpt: null });
+      }
+    },
+    chatgptSignIn: async (consent) => {
+      try {
+        set({ chatgpt: await invoke<ChatGptStatus>('chatgpt_sign_in', { consent: !!consent }) });
+        void get().ensureAiAgents(true);
+      } catch (e) {
+        if (String(e) !== 'CANCELLED') get().addToast(String(e), 'error');
+      }
+    },
+    chatgptCancelSignIn: () => { void invoke('chatgpt_cancel_sign_in'); },
+    chatgptSignOut: async () => {
+      try {
+        const confirmed = await invoke<boolean>('chatgpt_sign_out');
+        get().addToast(confirmed
+          ? 'Signed out of ChatGPT'
+          : "Signed out here, but OpenAI didn't confirm it. You can also disconnect this app in ChatGPT's settings.",
+        confirmed ? 'success' : 'info');
+      } catch (e) {
+        get().addToast(`Couldn't sign out: ${String(e)}`, 'error');
+      }
+    },
+    chatgptAckWelcome: async () => { await invoke('chatgpt_ack_welcome').catch(() => {}); },
+    openChatgptUsage: () => {
+      invoke('chatgpt_open_usage').catch(e => get().addToast(String(e), 'error'));
     },
 
     /** Run a chain of tool steps; each step consumes the file set and

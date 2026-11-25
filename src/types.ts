@@ -271,8 +271,34 @@ export interface DiffLine {
 export interface AiAgent {
   id: string;
   name: string;
+  /** Ready to use: the CLI is installed, or ChatGPT is signed in with plan usage on. */
   installed: boolean;
+  /** "account": signed into inside the app (ChatGPT). "cli": installed separately. */
+  kind?: 'account' | 'cli';
 }
+
+/** Sign in with ChatGPT, as the Rust side reports it (`chatgpt:status`). */
+export interface ChatGptStatus {
+  signedIn: boolean;
+  /** The account let this app use its ChatGPT plan. */
+  planUsage: boolean;
+  name: string | null;
+  email: string | null;
+  /** Model slug picked by the user; null = the first one the plan lists. */
+  model: string | null;
+  /** Show the one-time "You're using your ChatGPT plan" notice. */
+  showWelcome: boolean;
+  /** A browser sign-in is waiting to finish. */
+  signingIn: boolean;
+}
+
+export interface ChatGptModel {
+  slug: string;
+  name: string;
+}
+
+/** An AI answer, or why there isn't one ("CANCELLED" when stopped). */
+export type AiAnswer = { text: string } | { error: string };
 
 export interface MetaGroup {
   group: string;

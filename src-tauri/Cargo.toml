@@ -56,6 +56,8 @@ urlencoding = "2"
 dirs = "6"
 objc2-web-kit = { version = "0.3.2", features = ["WKWebView", "WKSnapshotConfiguration", "block2"] }
 tiny_http = "0.12"
+# HTTPS for Sign in with ChatGPT, on macOS's own TLS (no bundled TLS stack).
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 # Image encoders macOS doesn't ship: ImageIO reads WebP/AVIF but can't write them.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 webp = { version = "0.3", default-features = false }

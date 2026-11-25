@@ -2,6 +2,7 @@ mod ai;
 mod archive;
 #[cfg(debug_assertions)]
 mod browser_bridge;
+mod chatgpt;
 mod commands;
 mod datatools;
 #[cfg(debug_assertions)]
@@ -250,9 +251,18 @@ pub fn run() {
             meta::file_metadata,
             meta::sanitize_file,
             meta::share_files,
-            // AI assistant (agent CLIs)
+            // AI assistant (Sign in with ChatGPT + agent CLIs)
             ai::ai_agents,
             ai::ai_ask,
+            ai::ai_cancel,
+            chatgpt::chatgpt_status,
+            chatgpt::chatgpt_sign_in,
+            chatgpt::chatgpt_cancel_sign_in,
+            chatgpt::chatgpt_sign_out,
+            chatgpt::chatgpt_models,
+            chatgpt::chatgpt_set_model,
+            chatgpt::chatgpt_ack_welcome,
+            chatgpt::chatgpt_open_usage,
             // Thumbnails + Spotlight
             thumbs::thumbnail,
             thumbs::content_search,
