@@ -385,7 +385,16 @@ export default function App() {
       }
 
       // Clipboard
-      if (e.metaKey && e.key === 'c') { e.preventDefault(); copySelected(); return; }
+      if (e.metaKey && e.key === 'c') {
+        // Text selected in the preview (a PDF's words, a document) is what
+        // ⌘C copies, not the selected files, while the keyboard is there.
+        // (Clicking the file list leaves a selection behind but takes focus.)
+        const sel = window.getSelection();
+        const focus = document.activeElement;
+        if (sel && !sel.isCollapsed && sel.toString().trim() &&
+            (!focus || focus === document.body || focus.contains(sel.anchorNode))) return;
+        e.preventDefault(); copySelected(); return;
+      }
       if (e.metaKey && e.key === 'x') { e.preventDefault(); cutSelected(); return; }
       if (e.metaKey && e.key === 'v') { e.preventDefault(); paste(); return; }
 

@@ -190,6 +190,7 @@ pub fn run() {
             pdftools::pdf_flatten,
             pdftools::pdf_grayscale,
             pdftools::pdf_page_image,
+            pdftools::pdf_page_text,
             printing::printers,
             printing::print_open_settings,
             printing::print_sources,

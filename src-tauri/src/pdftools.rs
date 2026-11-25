@@ -167,6 +167,130 @@ fn group_label(g: &[usize]) -> String {
     }
 }
 
+// ── Selectable text for the preview ─────────────────────────
+//
+// The preview shows pages as images, so their text is laid over them as
+// invisible words the user can select and copy. Each word comes with where
+// it sits on the page as shown (crop box, page rotation applied).
+
+/// One word, or the piece of one that sits on one line.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct TextRun {
+    /// The text.
+    pub t: String,
+    /// What follows it when copied: 0 nothing, 1 a space, 2 a line break.
+    pub s: u8,
+    /// Its centre, in points from the shown page's top-left corner.
+    pub x: f64,
+    pub y: f64,
+    /// Its length along the line and its height, in points.
+    pub w: f64,
+    pub h: f64,
+}
+
+/// A page's words, and the page's size as shown (points) and rotation.
+#[derive(Serialize, Debug)]
+pub struct PageText {
+    pub w: f64,
+    pub h: f64,
+    pub rot: i64,
+    pub runs: Vec<TextRun>,
+}
+
+/// A box in PDF page space (origin bottom-left).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    fn is_empty(&self) -> bool {
+        self.w <= 0.0 || self.h <= 0.0
+    }
+    fn union(self, o: Rect) -> Rect {
+        if self.is_empty() {
+            return o;
+        }
+        if o.is_empty() {
+            return self;
+        }
+        let (x0, y0) = (self.x.min(o.x), self.y.min(o.y));
+        let (x1, y1) = ((self.x + self.w).max(o.x + o.w), (self.y + self.h).max(o.y + o.h));
+        Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+}
+
+fn is_line_break(c: u16) -> bool {
+    matches!(c, 0x0A | 0x0C | 0x0D | 0x2028 | 0x2029)
+}
+
+fn is_blank(c: u16) -> bool {
+    matches!(c, 0x09 | 0x20 | 0xA0 | 0x2000..=0x200B | 0x3000) || is_line_break(c)
+}
+
+/// Groups a page's characters (UTF-16 units, each with its box) into words.
+/// A word also ends where the next character starts a new line or jumps far
+/// along it (table columns). The separators copy exactly what the page's
+/// text has between words, so copied text reads as the PDF's own does.
+pub fn word_runs(units: &[u16], boxes: &[Rect]) -> Vec<(String, u8, Rect)> {
+    let mut out: Vec<(String, u8, Rect)> = Vec::new();
+    let mut cur: Option<(Vec<u16>, Rect)> = None;
+    fn flush(cur: &mut Option<(Vec<u16>, Rect)>, out: &mut Vec<(String, u8, Rect)>, sep: u8) {
+        if let Some((u, r)) = cur.take() {
+            out.push((String::from_utf16_lossy(&u), sep, r));
+        }
+    }
+    for (i, &c) in units.iter().enumerate() {
+        if is_blank(c) {
+            let sep = if is_line_break(c) { 2 } else { 1 };
+            if cur.is_some() {
+                flush(&mut cur, &mut out, sep);
+            } else if let Some(last) = out.last_mut() {
+                last.1 = last.1.max(sep);
+            }
+            continue;
+        }
+        let b = boxes.get(i).copied().unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+        if let Some((u, r)) = cur.as_mut() {
+            // A mark with no box of its own (an accent) stays with its letter.
+            if b.is_empty() || r.is_empty() {
+                u.push(c);
+                *r = r.union(b);
+                continue;
+            }
+            let line = r.h.max(b.h);
+            let same_line = ((r.y + r.h / 2.0) - (b.y + b.h / 2.0)).abs() < line * 0.5;
+            let gap = b.x - (r.x + r.w);
+            if same_line && gap > -line * 0.3 && gap < line {
+                u.push(c);
+                *r = r.union(b);
+                continue;
+            }
+            flush(&mut cur, &mut out, 0);
+        }
+        cur = Some((vec![c], b));
+    }
+    flush(&mut cur, &mut out, 0);
+    out.retain(|(_, _, r)| !r.is_empty());
+    out
+}
+
+/// The centre of `r` (page space) on the page as shown: measured from the
+/// top-left of the crop box after turning it by `rot` degrees clockwise.
+pub fn shown_centre(r: Rect, crop: Rect, rot: i64) -> (f64, f64) {
+    let u = r.x + r.w / 2.0 - crop.x;
+    let v = crop.y + crop.h - (r.y + r.h / 2.0);
+    match rot.rem_euclid(360) {
+        90 => (crop.h - v, u),
+        180 => (crop.w - u, crop.h - v),
+        270 => (v, crop.w - u),
+        _ => (u, v),
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) mod imp {
     use super::*;
@@ -444,7 +568,8 @@ pub(crate) mod imp {
             let doc = open(path, None)?;
             let page = unsafe { doc.pageAtIndex(index) }.ok_or_else(|| format!("page {} doesn't exist", index + 1))?;
             let (pw, ph) = page_size(&page);
-            let w = width.clamp(32.0, 2400.0);
+            // Up to 3600 px, so a zoomed preview page stays sharp on Retina.
+            let w = width.clamp(32.0, 3600.0);
             let h = (w * ph / pw).max(1.0);
             let img = unsafe { page.thumbnailOfSize_forBox(CGSize::new(w, h), PDFDisplayBox::CropBox) };
             let tiff = img.TIFFRepresentation().ok_or("could not render page")?;
@@ -452,6 +577,48 @@ pub(crate) mod imp {
             let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }
                 .ok_or("could not encode page")?;
             Ok((unsafe { data.as_bytes_unchecked() }.to_vec(), pw, ph))
+        })
+    }
+
+    /// A page's words and where they sit, for the preview's text layer.
+    pub fn page_text(path: &Path, index: usize) -> Result<PageText, String> {
+        autoreleasepool(|_| {
+            let doc = open(path, None)?;
+            let page = unsafe { doc.pageAtIndex(index) }.ok_or_else(|| format!("page {} doesn't exist", index + 1))?;
+            let cb = unsafe { page.boundsForBox(PDFDisplayBox::CropBox) };
+            let crop = Rect { x: cb.origin.x, y: cb.origin.y, w: cb.size.width, h: cb.size.height };
+            let rot = (unsafe { page.rotation() } as i64).rem_euclid(360);
+            let (w, h) = if rot == 90 || rot == 270 { (crop.h, crop.w) } else { (crop.w, crop.h) };
+            let units: Vec<u16> = unsafe { page.string() }
+                .map(|s| s.to_string().encode_utf16().collect())
+                .unwrap_or_default();
+            // Each character's box as PDFKit selects it (its advance by the
+            // line's height). `characterBoundsAtIndex` isn't used: its index
+            // drifts from the text's wherever PDFKit adds a line break that
+            // has no glyph, so every box after it belongs to the next letter.
+            let boxes: Vec<Rect> = units
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| {
+                    if is_blank(c) {
+                        return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+                    }
+                    unsafe { page.selectionForRange(NSRange::new(i, 1)) }
+                        .map(|sel| {
+                            let b = unsafe { sel.boundsForPage(&page) };
+                            Rect { x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height }
+                        })
+                        .unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+                })
+                .collect();
+            let runs = word_runs(&units, &boxes)
+                .into_iter()
+                .map(|(t, s, r)| {
+                    let (x, y) = shown_centre(r, crop, rot);
+                    TextRun { t, s, x, y, w: r.w, h: r.h }
+                })
+                .collect();
+            Ok(PageText { w, h, rot, runs })
         })
     }
 
@@ -694,6 +861,7 @@ mod imp {
     pub fn flatten(_: &Path, _: &Path) -> Result<PathBuf, String> { Err(NA.into()) }
     pub fn grayscale(_: &Path, _: &Path) -> Result<PathBuf, String> { Err(NA.into()) }
     pub fn page_png(_: &Path, _: usize, _: f64) -> Result<(Vec<u8>, f64, f64), String> { Err(NA.into()) }
+    pub fn page_text(_: &Path, _: usize) -> Result<PageText, String> { Err(NA.into()) }
     pub fn crop(_: &Path, _: Option<Margins>, _: &Path) -> Result<PathBuf, String> { Err(NA.into()) }
     pub fn to_docx(_: &Path, _: &Path) -> Result<PathBuf, String> { Err(NA.into()) }
     pub fn to_text(_: &Path, _: &Path) -> Result<PathBuf, String> { Err(NA.into()) }
@@ -814,6 +982,13 @@ pub async fn pdf_page_image(path: String, page: usize, width: f64) -> Result<(St
     .await
 }
 
+/// A page's words and their places, so the preview can make its text
+/// selectable over the page image.
+#[command]
+pub async fn pdf_page_text(path: String, page: usize) -> Result<PageText, String> {
+    blocking(move || imp::page_text(Path::new(&path), page)).await
+}
+
 /// Crop every page by fixed margins (points), or trim whitespace when
 /// `margins` is None.
 #[command]
@@ -892,6 +1067,96 @@ mod tests {
         let dest = dir.join("src.pdf");
         crate::pdf::images_to_pdf_pub(&imgs, &dest).unwrap();
         dest
+    }
+
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    /// Lays `text` out as fixed-width letters on lines 12 pt apart, the way
+    /// PDFKit reports a page's characters (blanks have no box).
+    fn laid_out(text: &str) -> (Vec<u16>, Vec<Rect>) {
+        let (mut x, mut y) = (10.0, 100.0);
+        let mut boxes = Vec::new();
+        let units: Vec<u16> = text.encode_utf16().collect();
+        for &c in &units {
+            if c == 0x0A {
+                boxes.push(r(0.0, 0.0, 0.0, 0.0));
+                x = 10.0;
+                y -= 12.0;
+            } else if c == 0x20 {
+                boxes.push(r(0.0, 0.0, 0.0, 0.0));
+                x += 3.0;
+            } else {
+                boxes.push(r(x, y, 5.0, 10.0));
+                x += 5.0;
+            }
+        }
+        (units, boxes)
+    }
+
+    #[test]
+    fn words_carry_their_separators_and_boxes() {
+        let (u, b) = laid_out("Hello big  world\nnext line");
+        let runs = word_runs(&u, &b);
+        let words: Vec<(&str, u8)> = runs.iter().map(|(t, s, _)| (t.as_str(), *s)).collect();
+        assert_eq!(words, vec![("Hello", 1), ("big", 1), ("world", 2), ("next", 1), ("line", 0)]);
+        assert_eq!(runs[0].2, r(10.0, 100.0, 25.0, 10.0));
+        assert_eq!(runs[3].2, r(10.0, 88.0, 20.0, 10.0));
+        // "space then newline" copies as one line break.
+        let (u, b) = laid_out("end \nnew");
+        let words: Vec<(String, u8)> = word_runs(&u, &b).into_iter().map(|(t, s, _)| (t, s)).collect();
+        assert_eq!(words, vec![("end".into(), 2), ("new".into(), 0)]);
+    }
+
+    #[test]
+    fn words_split_where_the_line_or_column_changes() {
+        // No blank between them in the text, but the second part is on the
+        // next line, or far along this one (another table column).
+        let u: Vec<u16> = "abcd".encode_utf16().collect();
+        let b = vec![r(10.0, 100.0, 5.0, 10.0), r(15.0, 100.0, 5.0, 10.0), r(10.0, 88.0, 5.0, 10.0), r(200.0, 88.0, 5.0, 10.0)];
+        let runs: Vec<(String, u8)> = word_runs(&u, &b).into_iter().map(|(t, s, _)| (t, s)).collect();
+        assert_eq!(runs, vec![("ab".into(), 0), ("c".into(), 0), ("d".into(), 0)]);
+        // An accent with no box of its own stays with its letter.
+        let u: Vec<u16> = "e\u{301}x".encode_utf16().collect();
+        let b = vec![r(10.0, 100.0, 5.0, 10.0), r(0.0, 0.0, 0.0, 0.0), r(15.0, 100.0, 5.0, 10.0)];
+        assert_eq!(word_runs(&u, &b)[0].0, "e\u{301}x");
+    }
+
+    #[test]
+    fn centres_follow_the_page_rotation() {
+        // A 100×200 pt crop box with a word near its top-left corner.
+        let crop = r(0.0, 0.0, 100.0, 200.0);
+        let w = r(10.0, 180.0, 20.0, 10.0); // centre (20, 185) → 15 from the top
+        assert_eq!(shown_centre(w, crop, 0), (20.0, 15.0));
+        assert_eq!(shown_centre(w, crop, 90), (185.0, 20.0));
+        assert_eq!(shown_centre(w, crop, 180), (80.0, 185.0));
+        assert_eq!(shown_centre(w, crop, 270), (15.0, 80.0));
+        // A crop box that doesn't start at the media box's origin.
+        assert_eq!(shown_centre(r(60.0, 230.0, 20.0, 10.0), r(50.0, 50.0, 100.0, 200.0), 0), (20.0, 15.0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn page_text_finds_stamped_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = fixture(dir.path(), 2);
+        let spec = StampSpec {
+            texts: vec![TextStamp { text: "Page {n} of {total}".into(), align: "center".into(), vertical: "bottom".into(), size: 10.0, color: "#000000".into() }],
+            watermark: None,
+            pages: None,
+            start: Some(1),
+        };
+        let stamped = imp::stamp(&src, &spec, &dir.path().join("stamped.pdf")).unwrap();
+        let t = imp::page_text(&stamped, 1).unwrap();
+        let words: Vec<&str> = t.runs.iter().map(|r| r.t.as_str()).collect();
+        assert_eq!(words, vec!["Page", "2", "of", "2"]);
+        // Centred near the bottom of the page.
+        let first = &t.runs[0];
+        assert!(first.y > t.h * 0.8 && first.y < t.h, "{first:?} on a {}×{} page", t.w, t.h);
+        assert!(first.x > t.w * 0.2 && first.x < t.w * 0.6, "{first:?}");
+        assert!(first.h > 4.0 && first.w > first.h);
+        assert!(imp::page_text(&stamped, 9).is_err());
     }
 
     #[cfg(target_os = "macos")]
