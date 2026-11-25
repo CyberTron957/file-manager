@@ -7,6 +7,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}
 
 import { useAppStore } from '../../store';
 import { BatchRenameModal } from './GeneralTools';
+import { AutoTagModal } from './AiTools';
 import type { AiAgent, ChatGptStatus, RenameRule } from '../../types';
 
 const ready: ChatGptStatus = {
@@ -82,5 +83,35 @@ describe('Smart Rename', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Suggest Names' }));
     expect(await screen.findByText('Usage limit reached')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Rename' })).toBeDisabled();
+  });
+});
+
+describe('Auto-Tag', () => {
+  const paths = ['/d/receipt.pdf', '/d/notes.md'];
+
+  it('suggests tags, lets you leave one out, and adds the rest with undo', async () => {
+    useAppStore.setState({
+      entries: [
+        { name: 'receipt.pdf', path: paths[0], is_dir: false, size: 1, modified: 0, ext: 'pdf', is_hidden: false, is_symlink: false, tags: ['Red'] },
+        { name: 'notes.md', path: paths[1], is_dir: false, size: 1, modified: 0, ext: 'md', is_hidden: false, is_symlink: false, tags: ['Work'] },
+      ],
+    });
+    backend({
+      ai_suggest_tags: () => [{ path: paths[0], tags: ['Receipt', 'Tax 2024'] }, { path: paths[1], tags: ['Work', 'Lecture Notes'] }],
+      add_tags: ({ items }) => (items as [string, string[]][]).map(([p, t]) => [p, [], t]),
+    });
+    render(<AutoTagModal paths={paths} onClose={() => {}} />);
+    const suggest = await screen.findByRole('button', { name: 'Suggest Tags' });
+    await waitFor(() => expect(suggest).toBeEnabled());
+    fireEvent.click(suggest);
+    await waitFor(() => expect(calls('ai_suggest_tags')).toHaveLength(1));
+    expect((calls('ai_suggest_tags')[0][1] as { known: string[] }).known).toEqual(expect.arrayContaining(['Red', 'Work']));
+    // "Work" is already on notes.md, so it isn't offered again.
+    fireEvent.click(await screen.findByRole('button', { name: '+ Tax 2024' }));
+    expect(screen.getByRole('button', { name: 'Tax 2024' })).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'Add 2 Tags' }));
+    await waitFor(() => expect(calls('add_tags')).toHaveLength(1));
+    expect(calls('add_tags')[0][1]).toEqual({ items: [[paths[0], ['Receipt']], [paths[1], ['Lecture Notes']]] });
+    await waitFor(() => expect(calls('journal_record')[0][1]).toMatchObject({ op: { kind: 'tags' } }));
   });
 });

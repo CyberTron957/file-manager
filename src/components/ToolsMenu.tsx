@@ -54,6 +54,7 @@ const I = {
   copy: 'M16 1H4a2 2 0 00-2 2v14h2V3h12V1zm3 4H8a2 2 0 00-2 2v14a2 2 0 002 2h11a2 2 0 002-2V7a2 2 0 00-2-2zm0 16H8V7h11v14z',
   unlock: 'M12 17a2 2 0 100-4 2 2 0 000 4zm6-9h-1V6A5 5 0 007.1 5h1.98A3 3 0 0115 6v2H6a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V10a2 2 0 00-2-2zm0 12H6V10h12v10z',
   big: 'M3 5v14h18V5H3zm16 12H5V7h14v10zM7 9h4v2H7V9zm0 4h10v2H7v-2z',
+  tag: 'M21.41 11.58l-9-9A2 2 0 0011 2H4a2 2 0 00-2 2v7c0 .55.22 1.05.59 1.42l9 9c.36.36.86.58 1.41.58s1.05-.22 1.41-.59l7-7c.37-.36.59-.86.59-1.41s-.23-1.06-.59-1.42zM5.5 7a1.5 1.5 0 110-3 1.5 1.5 0 010 3z',
 };
 
 /** Files whose quarantine flag makes macOS call them "damaged". */
@@ -278,6 +279,7 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
           <Item icon={I.magic} onClick={act(() => openToolModal({ kind: 'rename', paths: selPaths, mode: 'ai' }))}>
             Smart Rename{selEntries.length > 1 ? ` ${selEntries.length} Items` : ''}…
           </Item>
+          <Item icon={I.tag} onClick={act(() => openToolModal({ kind: 'autoTag', paths: selPaths }))}>Auto-Tag…</Item>
         </>
       )}
 

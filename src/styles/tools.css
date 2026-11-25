@@ -772,6 +772,16 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 .br-edit-cell { display: flex; flex-direction: column; align-items: stretch; gap: 2px; overflow: visible; }
 .br-edit.modal-input { height: 24px; padding: 2px 6px; font-size: 12.5px; }
 .br-edit-cell small { color: var(--danger); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.at-list { max-height: 46vh; }
+.at-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 10px; align-items: center; padding: 6px 12px; font-size: 12.5px; border-bottom: 1px solid var(--border-subtle, var(--border)); }
+.at-row:last-child { border-bottom: none; }
+.at-name { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.at-tags { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.at-tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border: 1px dashed var(--border); border-radius: 999px; background: none; color: var(--text-muted); font: inherit; font-size: 11.5px; line-height: 18px; cursor: pointer; text-decoration: line-through; }
+.at-tag.on { border-style: solid; border-color: transparent; background: var(--accent-dim); color: var(--text-accent); font-weight: 500; text-decoration: none; }
+.at-tag.at-has { cursor: default; border-style: solid; text-decoration: none; color: var(--text-secondary); }
+.at-tag i { width: 8px; height: 8px; border-radius: 50%; }
+.at-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .wf-list { display: flex; flex-direction: column; gap: 6px; }
 .wf-step {

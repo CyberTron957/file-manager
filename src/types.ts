@@ -369,6 +369,7 @@ export type ToolModal =
   | { kind: 'media'; path: string }
   | { kind: 'meta'; path: string }
   | { kind: 'ai'; paths: string[] }
+  | { kind: 'autoTag'; paths: string[] }
   | { kind: 'workflow'; paths: string[] }
   | { kind: 'find'; dir: string }
   | { kind: 'transcribe'; path: string }

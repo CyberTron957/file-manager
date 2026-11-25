@@ -13,7 +13,7 @@ import { PdfEditor } from './tools/PdfEditor';
 import { MediaToolsModal } from './tools/MediaTools';
 import { PdfCompressModal, PdfCropModal, PdfExtractModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
 import { PrintModal } from './tools/PrintModal';
-import { AiModal } from './tools/AiTools';
+import { AiModal, AutoTagModal } from './tools/AiTools';
 import {
   ArchiveInfoModal, BatchRenameModal, ChecksumsModal, CompareModal, CompressModal, DuplicatesModal, FindModal, MetaModal,
   OcrTextModal, PdfRedactModal, SecureDeleteModal, ToPdfModal, TranscribeModal, WorkflowModal,
@@ -120,6 +120,7 @@ export function ToolModalView({ modal: toolModal, onClose: closeToolModal }: { m
     case 'media': return <MediaToolsModal path={toolModal.path} onClose={closeToolModal} />;
     case 'meta': return <MetaModal path={toolModal.path} onClose={closeToolModal} />;
     case 'ai': return <AiModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'autoTag': return <AutoTagModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'workflow': return <WorkflowModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'find': return <FindModal dir={toolModal.dir} onClose={closeToolModal} />;
     case 'transcribe': return <TranscribeModal path={toolModal.path} onClose={closeToolModal} />;

@@ -1,10 +1,16 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store';
-import { Loading, Modal, basename, dirname } from './Modal';
+import { getFileType } from '../../utils';
+import type { FileEntry } from '../../types';
+import { FileIcon } from '../FileIcon';
+import { Field, Loading, Modal, basename, dirname, extOf } from './Modal';
 import { FileChips, useCopy } from './GeneralTools';
-import { AiProblemCard, AiProviderBar, AiText, ChatGptWelcome, aiNote, useAiProvider } from './AiShared';
+import { tagColor } from './FileTools';
+import { AiProblemCard, AiProgress, AiProviderBar, AiText, ChatGptWelcome, aiNote, useAiProvider } from './AiShared';
 
 const plural = (n: number, word: string, many = `${word}s`) => `${n.toLocaleString()} ${n === 1 ? word : many}`;
+const kindOf = (name: string) => getFileType({ is_dir: false, ext: extOf(name) } as FileEntry);
 
 // ── Ask AI ──────────────────────────────────────────────────
 
@@ -69,6 +75,134 @@ export function AiModal({ paths, onClose }: { paths: string[]; onClose: () => vo
             : <Loading text={ai.onGpt ? 'Thinking…' : 'Thinking… this can take up to a minute.'} />}
         </div>
       )}
+      {ai.onGpt && <ChatGptWelcome />}
+    </Modal>
+  );
+}
+
+// ── Auto-Tag ────────────────────────────────────────────────
+
+const TAG_MEMORY = 'fm.ai.tags';
+/** Tags Auto-Tag added before, newest first, so later runs reuse them. */
+function rememberedTags(): string[] {
+  try { return JSON.parse(localStorage.getItem(TAG_MEMORY) ?? '[]') as string[]; } catch { return []; }
+}
+function rememberTags(tags: string[]) {
+  const all = [...new Set([...tags, ...rememberedTags()])].slice(0, 60);
+  try { localStorage.setItem(TAG_MEMORY, JSON.stringify(all)); } catch { /* private window */ }
+}
+
+interface TagRowState { path: string; tags: string[]; on: Set<string> }
+
+export function AutoTagModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const { aiRun, cancelAi, entries, addToast, refresh, refreshJournal } = useAppStore();
+  const ai = useAiProvider();
+  const [hint, setHint] = useState('');
+  const [rows, setRows] = useState<TagRowState[] | null>(null);
+  const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [applying, setApplying] = useState(false);
+
+  const has = (p: string) => entries.find(e => e.path === p)?.tags ?? [];
+  // Tags already in this folder, then ones Auto-Tag used before.
+  const known = useMemo(() => [...new Set([...entries.flatMap(e => e.tags ?? []), ...rememberedTags()])].slice(0, 80), [entries]);
+
+  const suggest = async () => {
+    setBusy({ done: 0, total: paths.length });
+    setError(null);
+    const res = await aiRun<{ path: string; tags: string[] }[]>('ai_suggest_tags', { paths, known, hint, agent: ai.current }, {
+      onProgress: (done, total) => setBusy({ done, total }),
+    });
+    setBusy(null);
+    if ('error' in res) { setError(res.error); return; }
+    setRows(paths.map(p => {
+      const tags = (res.value.find(r => r.path === p)?.tags ?? []).filter(t => !has(p).includes(t));
+      return { path: p, tags, on: new Set(tags) };
+    }));
+  };
+
+  const toggle = (path: string, tag: string) => setRows(rs => rs && rs.map(r => {
+    if (r.path !== path) return r;
+    const on = new Set(r.on);
+    if (on.has(tag)) on.delete(tag); else on.add(tag);
+    return { ...r, on };
+  }));
+
+  const chosen = (rows ?? []).filter(r => r.on.size);
+  const count = chosen.reduce((n, r) => n + r.on.size, 0);
+
+  const apply = async () => {
+    setApplying(true);
+    try {
+      const items = chosen.map(r => [r.path, [...r.on]] as [string, string[]]);
+      const changed = await invoke<[string, string[], string[]][]>('add_tags', { items });
+      if (changed.length) {
+        void invoke('journal_record', { op: { kind: 'tags', items: changed } }).catch(() => {});
+        void refreshJournal();
+      }
+      rememberTags(chosen.flatMap(r => [...r.on]));
+      await refresh({ force: true });
+      addToast(`Tagged ${plural(changed.length, 'file')}. ⌘Z undoes it.`, 'success');
+      onClose();
+    } catch (e) {
+      addToast(`Couldn't tag: ${String(e)}`, 'error');
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  return (
+    <Modal title="Auto-Tag" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'file')} onClose={onClose} size="lg" className="ft-modal"
+      note={rows ? <><b>{plural(count, 'tag')}</b> will be added to {plural(chosen.length, 'file')}. Click a tag to leave it out.</> : aiNote(ai)}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={!count || applying || !!busy} onClick={() => void apply()}>
+          {applying ? 'Tagging…' : count ? `Add ${plural(count, 'Tag')}` : 'Add Tags'}
+        </button>
+      </>}>
+      <div className="br-panel">
+        <Field label="What should the tags say? (optional)" stack>
+          <input className="modal-input" value={hint} onChange={e => setHint(e.target.value)} spellCheck={false}
+            placeholder="e.g. which course, which client, or what it's for"
+            onKeyDown={e => { if (e.key === 'Enter' && ai.ready && !busy) void suggest(); }} />
+        </Field>
+        <AiProviderBar ai={ai} busy={!!busy} onChange={() => setError(null)} />
+        <div className="br-row">
+          {busy ? (
+            <>
+              <AiProgress label="Reading file" done={busy.done} total={busy.total} />
+              <button className="btn btn-ghost btn-sm" onClick={cancelAi}>Stop</button>
+            </>
+          ) : (
+            <>
+              <button className="btn btn-primary btn-sm" disabled={!ai.ready} onClick={() => void suggest()}>{rows ? 'Suggest Again' : 'Suggest Tags'}</button>
+              <span className="tool-hint">Reads each file and suggests Finder tags. Tags you already use come first.</span>
+            </>
+          )}
+        </div>
+        <AiProblemCard error={error} onClear={() => setError(null)} />
+      </div>
+      <div className="ft-list at-list">
+        {(rows ?? paths.map(p => ({ path: p, tags: [], on: new Set<string>() }))).map(r => {
+          const name = basename(r.path);
+          const now = has(r.path);
+          return (
+            <div key={r.path} className="at-row">
+              <span className="at-name" title={r.path}><FileIcon type={kindOf(name)} size={14} />{name}</span>
+              <span className="at-tags">
+                {now.map(t => <span key={t} className="at-tag at-has" title="Already tagged">{tagColor(t) && <i style={{ background: tagColor(t) }} />}{t}</span>)}
+                {r.tags.map(t => (
+                  <button key={t} type="button" className={`at-tag${r.on.has(t) ? ' on' : ''}`} aria-pressed={r.on.has(t)}
+                    title={r.on.has(t) ? 'Click to leave this tag out' : 'Click to add this tag'} onClick={() => toggle(r.path, t)}>
+                    {r.on.has(t) ? '+ ' : ''}{t}
+                  </button>
+                ))}
+                {rows && !r.tags.length && <span className="tool-hint">No new tags</span>}
+              </span>
+            </div>
+          );
+        })}
+      </div>
       {ai.onGpt && <ChatGptWelcome />}
     </Modal>
   );
