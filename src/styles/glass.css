@@ -260,6 +260,7 @@ body,
 /* ── Popovers: dense frosted glass with a lit rim ── */
 .context-menu,
 .agent-menu,
+.path-suggest,
 .toast,
 .transfer-panel,
 .modal {
@@ -270,7 +271,9 @@ body,
   backdrop-filter: blur(30px) saturate(1.8);
 }
 .context-menu,
-.agent-menu { border-radius: 14px; padding: 6px; }
+.agent-menu,
+.path-suggest { border-radius: 14px; padding: 6px; }
+.path-suggest-row { border-radius: 8px; }
 .ctx-item { border-radius: 8px; }
 .ctx-item:hover,
 .ctx-item:focus { background: var(--tint); }

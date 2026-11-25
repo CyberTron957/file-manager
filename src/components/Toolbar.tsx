@@ -1,14 +1,158 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { AgentMenu } from './AgentMenu';
 import { folderMenu } from './PathBar';
-import type { GroupBy } from '../types';
+import type { DirListing, GroupBy } from '../types';
+import { expandHome, splitTyped, suggestChildren, suggestPlaces, type PathSuggestion } from '../pathSuggest';
 
 /** Folder name used as the Finder-style window title. */
 function dirTitle(path: string): string {
   if (!path || path === '/') return 'Macintosh HD';
   const parts = path.split('/').filter(Boolean);
   return parts[parts.length - 1] ?? '/';
+}
+
+/** Subfolder names per folder, for the life of one edit. */
+type FolderCache = Map<string, string[] | 'error'>;
+
+/**
+ * The ⌘L field: type a path and the matching subfolders drop down beneath
+ * it (or, for a bare word, matching sidebar places and recent folders).
+ * ↑/↓ pick, Tab completes the picked one (or the first), Enter goes there,
+ * a click goes there too.
+ */
+function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
+  value: string;
+  onChange: (v: string) => void;
+  onGo: (path: string) => void;
+  onCancel: () => void;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+}) {
+  const quickLocations = useAppStore(s => s.quickLocations);
+  const customLocations = useAppStore(s => s.customLocations);
+  const history = useAppStore(s => s.history);
+  const home = useMemo(
+    () => quickLocations.find(l => l.icon === 'home')?.path
+      ?? quickLocations.find(l => /^\/Users\/[^/]+$/.test(l.path))?.path
+      ?? '',
+    [quickLocations],
+  );
+
+  // Nothing drops down until the user types: the field opens holding the
+  // current path, and suggesting its siblings then would only be noise.
+  const [typed, setTyped] = useState(false);
+  const [active, setActive] = useState(-1);
+  const cache = useRef<FolderCache>(new Map());
+  const [, bump] = useState(0);
+
+  const split = typed ? splitTyped(value, home) : null;
+  const listing = split ? cache.current.get(split.dir) : undefined;
+
+  useEffect(() => {
+    if (!split || cache.current.has(split.dir)) return;
+    const dir = split.dir;
+    let dead = false;
+    invoke<DirListing>('list_directory', { path: dir, showHidden: true })
+      .then(l => {
+        cache.current.set(dir, l.entries.filter(e => e.is_dir).map(e => e.name));
+      })
+      .catch(() => { cache.current.set(dir, 'error'); })
+      .finally(() => { if (!dead) bump(n => n + 1); });
+    return () => { dead = true; };
+  }, [split?.dir]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const suggestions: PathSuggestion[] = useMemo(() => {
+    if (!typed || !value.trim()) return [];
+    if (split) return Array.isArray(listing) ? suggestChildren(listing, split) : [];
+    const places = [
+      ...quickLocations.map(l => l.path),
+      ...customLocations.map(l => l.path),
+      ...[...history].reverse(),
+    ];
+    return suggestPlaces(value, places, home);
+  }, [typed, value, split?.dir, split?.partial, listing, quickLocations, customLocations, history, home]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A new list starts with nothing picked, so Enter still means "what I typed".
+  useEffect(() => { setActive(-1); }, [suggestions.length, value]);
+
+  const complete = (s: PathSuggestion) => {
+    onChange(s.display + '/');
+    setTyped(true);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const n = suggestions.length;
+    if (e.key === 'ArrowDown' && n) {
+      e.preventDefault();
+      setActive(a => (a + 1) % n);
+    } else if (e.key === 'ArrowUp' && n) {
+      e.preventDefault();
+      setActive(a => (a <= 0 ? n - 1 : a - 1));
+    } else if (e.key === 'Tab' && n && !e.shiftKey) {
+      e.preventDefault();
+      complete(suggestions[Math.max(active, 0)]);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      onGo(active >= 0 && suggestions[active] ? suggestions[active].path : expandHome(value.trim(), home));
+    } else if (e.key === 'Escape') {
+      // Swallow it so the window doesn't also clear the selection.
+      e.stopPropagation();
+      onCancel();
+    }
+  };
+
+  const open = suggestions.length > 0;
+  return (
+    <div className="path-input-wrap">
+      <input
+        ref={inputRef}
+        className="toolbar-title-input"
+        value={value}
+        onChange={e => { onChange(e.target.value); setTyped(true); }}
+        onKeyDown={onKeyDown}
+        onBlur={() => onGo(expandHome(value.trim(), home))}
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
+        aria-label="Go to folder path"
+        role="combobox"
+        aria-expanded={open}
+        aria-controls="path-suggest"
+        aria-autocomplete="list"
+        aria-activedescendant={active >= 0 ? `path-suggest-${active}` : undefined}
+      />
+      {open && (
+        <div className="path-suggest" id="path-suggest" role="listbox" aria-label="Folders">
+          {suggestions.map((s, i) => (
+            <div
+              key={s.path}
+              id={`path-suggest-${i}`}
+              role="option"
+              aria-selected={i === active}
+              className={`path-suggest-row${i === active ? ' active' : ''}`}
+              // mousedown, not click: the field mustn't blur (and go to
+              // what was typed) before the pick lands.
+              onMouseDown={e => { e.preventDefault(); onGo(s.path); }}
+              onMouseEnter={() => setActive(i)}
+              title={s.path}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="var(--color-folder)" aria-hidden="true">
+                <path d="M10 4H4c-1.11 0-2 .89-2 2v12c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2h-8l-2-2z"/>
+              </svg>
+              <span className="path-suggest-name">
+                {s.name.slice(0, s.match[0])}
+                <b>{s.name.slice(s.match[0], s.match[1])}</b>
+                {s.name.slice(s.match[1])}
+              </span>
+              {s.hint && <span className="path-suggest-hint">{s.hint}</span>}
+            </div>
+          ))}
+          <div className="path-suggest-foot">Tab completes · Enter opens</div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function Toolbar() {
@@ -34,27 +178,29 @@ export function Toolbar() {
   const canBack    = historyIndex > 0;
   const canForward = historyIndex < history.length - 1;
 
+  const editingRef = useRef(false);
+
   const handleTitleClick = () => {
     setPathInput(currentPath);
+    editingRef.current = true;
     setEditingPath(true);
     setTimeout(() => inputRef.current?.select(), 20);
   };
 
-  const handlePathSubmit = () => {
-    const val = pathInput.trim();
+  const goTo = (path: string) => {
+    // Enter and the blur that follows both land here; only the first counts.
+    if (!editingRef.current) return;
+    editingRef.current = false;
     setEditingPath(false);
-    if (val && val !== currentPath) useAppStore.getState().navigate(val);
+    const val = path.replace(/(.)\/+$/, '$1');
+    if (val && val !== currentPath) void useAppStore.getState().navigate(val);
   };
 
-  const handlePathKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter')  handlePathSubmit();
-    if (e.key === 'Escape') {
-      // Swallow it so the window doesn't also clear the selection, and put
-      // focus back on the title rather than dropping it on <body>.
-      e.stopPropagation();
-      setEditingPath(false);
-      setTimeout(() => titleRef.current?.focus(), 0);
-    }
+  const cancelPath = () => {
+    editingRef.current = false;
+    setEditingPath(false);
+    // Back on the title rather than dropped on <body>.
+    setTimeout(() => titleRef.current?.focus(), 0);
   };
 
   // ⌘L — "go to location", the browser-standard way to type a path.
@@ -84,15 +230,12 @@ export function Toolbar() {
 
       {/* Window title — click to type a path, like Finder's proxy title */}
       {editingPath ? (
-        <input
-          ref={inputRef}
-          className="toolbar-title-input"
+        <PathInput
+          inputRef={inputRef}
           value={pathInput}
-          onChange={e => setPathInput(e.target.value)}
-          onKeyDown={handlePathKeyDown}
-          onBlur={handlePathSubmit}
-          spellCheck={false}
-          aria-label="Go to folder path"
+          onChange={setPathInput}
+          onGo={goTo}
+          onCancel={cancelPath}
         />
       ) : (
         <button
