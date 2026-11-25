@@ -24,6 +24,7 @@
         "transparent": true,
         "windowEffects": { "effects": ["sidebar"], "state": "followsWindowActiveState" },
         "center": true,
+        "visible": false,
         "devtools": false
       }
     ],

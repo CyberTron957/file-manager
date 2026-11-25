@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use tauri::window::{Effect, EffectState, EffectsBuilder};
 use tauri::{AppHandle, LogicalPosition, TitleBarStyle, WebviewUrl, WebviewWindowBuilder};
+use crate::winstate;
 use tauri::command;
 
 static WINDOW_SEQ: AtomicUsize = AtomicUsize::new(1);
@@ -23,11 +24,12 @@ pub fn spawn_window(app: &AppHandle, dir: Option<&str>) -> Result<(), String> {
         Some(d) => WebviewUrl::App(format!("index.html?dir={}", urlencoding::encode(d)).into()),
         None => WebviewUrl::App("index.html".into()),
     };
-    WebviewWindowBuilder::new(app, format!("win-{n}"), url)
+    // Where the user left the last window (cascaded off any window already
+    // there), else a default-sized one in the middle of the screen.
+    let frame = winstate::initial_frame(app);
+    let builder = WebviewWindowBuilder::new(app, format!("win-{n}"), url)
         .title("Files")
-        .inner_size(1100.0, 700.0)
         .min_inner_size(700.0, 450.0)
-        .center()
         // No Web Inspector, even in debug builds: it put "Inspect Element"
         // in every right-click menu the app doesn't draw itself.
         .devtools(false)
@@ -45,10 +47,17 @@ pub fn spawn_window(app: &AppHandle, dir: Option<&str>) -> Result<(), String> {
                 .effect(Effect::Sidebar)
                 .state(EffectState::FollowsWindowActiveState)
                 .build(),
-        )
-        .build()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        );
+    let builder = match frame {
+        Some((f, _)) => builder.inner_size(f.w, f.h).position(f.x, f.y),
+        None => builder.inner_size(1100.0, 700.0).center(),
+    };
+    let win = builder.build().map_err(|e| e.to_string())?;
+    if matches!(frame, Some((_, true))) {
+        let _ = win.maximize();
+    }
+    winstate::track(&win);
+    Ok(())
 }
 
 #[command]

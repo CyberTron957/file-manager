@@ -29,6 +29,7 @@ mod util;
 mod vision;
 mod watch;
 mod window;
+mod winstate;
 
 use commands::{edit, fs as fs_cmd, locations, preview, system};
 use journal::Journal;
@@ -49,18 +50,30 @@ pub fn run() {
             // automation (see debug.rs). Never compiled into release.
             #[cfg(debug_assertions)]
             debug::start_poller(app.handle().clone());
+            // The configured window starts hidden (tauri.conf.json) so it can
+            // be put where the user left the last one before it appears.
+            #[allow(unused_mut)]
+            let mut show_main = true;
             // Debug builds only, opt-in via FILES_BROWSER_BRIDGE: serve the
             // backend over localhost so the UI can run in a plain browser
             // (see browser_bridge.rs).
             #[cfg(debug_assertions)]
             if let Some(port) = browser_bridge::configured_port() {
                 browser_bridge::start(app.handle().clone(), port);
-                // The backend keeps one directory watcher; hide the native
-                // window so it stays idle and the browser tab owns it.
+                // The backend keeps one directory watcher; keep the native
+                // window hidden so it stays idle and the browser tab owns it.
                 if std::env::var_os("FILES_BROWSER_BRIDGE_SHOW_WINDOW").is_none() {
-                    use tauri::Manager;
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.hide();
+                    show_main = false;
+                }
+            }
+            {
+                use tauri::Manager;
+                if let Some(w) = app.get_webview_window("main") {
+                    winstate::restore(&w);
+                    winstate::track(&w);
+                    if show_main {
+                        let _ = w.show();
+                        let _ = w.set_focus();
                     }
                 }
             }
