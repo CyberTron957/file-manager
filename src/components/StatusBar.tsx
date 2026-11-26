@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { formatSize } from '../utils';
@@ -34,6 +34,14 @@ export function StatusBar() {
 
   const totalItems = entries.length;
   const selCount = selected.size;
+  // While the search field filters the list, count what it shows (the same
+  // name match FileList uses), not the whole folder.
+  const searchQuery = useAppStore(s => s.searchQuery);
+  const shownItems = useMemo(() => {
+    if (!searchQuery) return totalItems;
+    const q = searchQuery.toLowerCase();
+    return entries.filter(e => e.name.toLowerCase().includes(q)).length;
+  }, [entries, searchQuery, totalItems]);
 
   const activeJobs = jobs.filter(j =>
     j.phase === 'running' || j.phase === 'scanning' || j.phase === 'paused' || j.phase === 'conflict'
@@ -106,6 +114,8 @@ export function StatusBar() {
     if (selSize !== null) statusText = `${base} · ${formatSize(selSize, false)}`;
     else if (sizePending) statusText = `${base} · calculating…`;
     else statusText = base;
+  } else if (searchQuery) {
+    statusText = `${shownItems} of ${totalItems} item${totalItems !== 1 ? 's' : ''} match`;
   } else {
     statusText = `${totalItems} item${totalItems !== 1 ? 's' : ''}`;
   }
