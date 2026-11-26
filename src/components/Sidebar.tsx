@@ -237,7 +237,9 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
         e.stopPropagation();
         setMenu({ x: e.clientX, y: e.clientY, place: loc, kind: kindOf(loc.path) });
       }}
-      title={loc.path}
+      // A narrow sidebar can cut the name short; the tooltip carries it whenever
+      // the path doesn't already end in it ("Macintosh HD" is just "/").
+      title={loc.path.split('/').pop() === loc.name ? loc.path : `${loc.name} — ${loc.path}`}
     >
       <button
         type="button"
