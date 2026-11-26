@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { IN_TAURI } from '../glass';
 import { useAppStore } from '../store';
 import { AgentMenu } from './AgentMenu';
 import { folderMenu } from './PathBar';
@@ -202,6 +204,16 @@ export function Toolbar() {
     // Back on the title rather than dropped on <body>.
     setTimeout(() => titleRef.current?.focus(), 0);
   };
+
+  // The native title is hidden (this toolbar is the title bar), but the
+  // Window menu, Mission Control and VoiceOver still name the window by it:
+  // follow the folder, as Finder does, rather than every window being "Files".
+  useEffect(() => {
+    if (!IN_TAURI || !currentPath) return;
+    try {
+      void getCurrentWebviewWindow().setTitle(dirTitle(currentPath)).catch(() => {});
+    } catch { /* not in the app shell */ }
+  }, [currentPath]);
 
   // ⌘L — "go to location", the browser-standard way to type a path.
   (window as any).__editPath = handleTitleClick;
