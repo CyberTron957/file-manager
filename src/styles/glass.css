@@ -9,8 +9,11 @@
       aurora in the user's macOS accent colour (AccentColor) under the
       glass, plus a whisper of grain so it reads as a material.
    2. Glass over content hurts legibility. Glass is the *frame* only;
-      files live on one opaque sheet, and every popover is ≥ 86% opaque so
-      text never depends on what's behind it.
+      files live on one opaque sheet, and every popover is solid so text
+      never depends on what's behind it. (The webview's backdrop-filter
+      doesn't reliably blur in the app window: an 88% fill let file names
+      and sidebar labels read straight through menus, and even 97% left
+      them faintly legible.)
    3. Floating sidebar slabs were heavy. The sidebar sits directly on the
       glass — no card, no border.
    4. Colourless sidebar icons were unpopular. Locations keep colour.
@@ -42,7 +45,7 @@
   --aurora-warm:     rgba(255, 170, 120, 0.10);
   --grain-opacity:   0.035;
 
-  --pop-fill:        rgba(252, 252, 254, 0.88);
+  --pop-fill:        rgb(250, 250, 252);
   --pop-rim:         rgba(255, 255, 255, 0.9);
   --pop-edge:        rgba(0, 0, 0, 0.10);
   --pop-shadow:      0 22px 50px -12px rgba(20, 30, 60, 0.30), 0 4px 12px rgba(20, 30, 60, 0.08);
@@ -71,7 +74,7 @@
     --aurora-warm:     rgba(255, 120, 90, 0.07);
     --grain-opacity:   0.05;
 
-    --pop-fill:        rgba(36, 36, 42, 0.88);
+    --pop-fill:        rgb(38, 38, 44);
     --pop-rim:         rgba(255, 255, 255, 0.10);
     --pop-edge:        rgba(0, 0, 0, 0.6);
     --pop-shadow:      0 24px 60px -12px rgba(0, 0, 0, 0.7), 0 4px 14px rgba(0, 0, 0, 0.4);
