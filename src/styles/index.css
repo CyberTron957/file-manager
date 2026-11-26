@@ -1715,6 +1715,11 @@ input {
   animation: toast-in 0.2s ease;
   pointer-events: all;
 }
+/* The Transfers panel holds the bottom-right corner (14px + 320px): centre
+   toasts in the room beside it so a narrow window doesn't stack one on
+   top of the other. */
+body:has(.transfer-panel) .toast-container { left: calc((100vw - 334px) / 2); }
+body:has(.transfer-panel) .toast { max-width: min(520px, calc(100vw - 334px - 24px)); }
 .toast.success { border-color: rgba(52, 199, 123, 0.4); }
 .toast.error   { border-color: var(--danger); color: var(--danger); }
 .toast.info    { border-color: rgba(0, 122, 255, 0.4); }
