@@ -241,7 +241,8 @@ export function LargeOldModal({ dir, onClose }: { dir: string; onClose: () => vo
     <Modal title="Large & Old Files" subtitle={`In “${basename(dir)}” and its subfolders`} onClose={onClose} size="lg" className="ft-modal"
       note={picked.size
         ? <><b>{plural(picked.size, 'file')} · {size(pickedSize)}</b> will go to the Trash, so you can still put them back.</>
-        : 'Tick the files you no longer need. The biggest are at the top.'}
+        // Nothing found means nothing to tick: the empty card says what to try.
+        : list.length ? 'Tick the files you no longer need. The biggest are at the top.' : undefined}
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>Done</button>
         <button className="btn btn-primary danger" disabled={busy || picked.size === 0} onClick={() => void trash()}>

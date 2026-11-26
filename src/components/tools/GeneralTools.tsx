@@ -1384,7 +1384,9 @@ export function DuplicatesModal() {
   return (
     <Modal title="Duplicate Files" subtitle={dupesScanning ? 'Looking…' : dupeGroups.length ? `${plural(dupeGroups.length, 'set')} of identical files · up to ${size(possible)} to free` : undefined}
       onClose={closeDupes} size="lg" className="ft-modal"
-      note={dupeChecked.size ? <><b>{plural(dupeChecked.size, 'copy', 'copies')} · {size(waste)}</b> will go to the Trash. Unticked files are kept.</> : 'Tick the copies you don’t need. Unticked files are kept.'}
+      note={dupeChecked.size ? <><b>{plural(dupeChecked.size, 'copy', 'copies')} · {size(waste)}</b> will go to the Trash. Unticked files are kept.</>
+        // With no duplicates there's nothing to tick.
+        : dupeGroups.length ? 'Tick the copies you don’t need. Unticked files are kept.' : undefined}
       footer={<>
         <button className="btn btn-ghost" onClick={closeDupes}>Done</button>
         {dupeGroups.length > 0 && (
