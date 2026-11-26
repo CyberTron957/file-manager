@@ -2387,7 +2387,9 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .transfer-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 
 /* ── Conflict dialog ─────────────────────────── */
-.conflict-modal { width: 420px; }
+/* Wide enough for its four buttons on one line (at 420px "Cancel transfer"
+   and "Keep Both" broke onto two lines inside their pills). */
+.conflict-modal { width: 470px; max-width: calc(100vw - 32px); }
 .conflict-dir { font-family: var(--font-mono); font-size: 11.5px; }
 .conflict-compare {
   display: flex;
@@ -2431,7 +2433,8 @@ input[type='checkbox'] { accent-color: var(--accent); }
   user-select: none;
 }
 .conflict-apply-all input { accent-color: var(--accent); }
-.conflict-actions { align-items: center; }
+.conflict-actions { align-items: center; flex-wrap: wrap; row-gap: 8px; }
+.conflict-actions .btn { white-space: nowrap; }
 .conflict-spacer { flex: 1; }
 
 /* ── Status bar additions ────────────────────── */
