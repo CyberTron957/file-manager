@@ -435,6 +435,8 @@ input {
   .toolbar .group-by-select { display: none; }
   .toolbar .search-wrap { width: 128px; }
   .toolbar .search-wrap:focus-within { width: 168px; }
+  /* 260px would shove the search field off the window's edge at 700px. */
+  .path-input-wrap { min-width: 180px; }
 }
 
 /* ── Path bar (Finder's bottom breadcrumbs) ──── */
