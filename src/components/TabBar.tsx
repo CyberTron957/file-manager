@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { useAppStore } from '../store';
 
 /**
@@ -10,6 +11,19 @@ export function TabBar() {
   const activateTab = useAppStore(s => s.activateTab);
   const closeTab = useAppStore(s => s.closeTab);
   const newTab = useAppStore(s => s.newTab);
+  const barRef = useRef<HTMLDivElement>(null);
+
+  // When the strip has to scroll, keep the active tab in view (a new tab
+  // opens at the end, past the edge of a narrow window).
+  useEffect(() => {
+    const bar = barRef.current;
+    const el = bar?.querySelector<HTMLElement>('.tab-item.active');
+    if (!bar || !el) return;
+    const b = bar.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.left < b.left) bar.scrollLeft -= b.left - r.left + 12;
+    else if (r.right > b.right) bar.scrollLeft += r.right - b.right + 12;
+  }, [activeTabId, tabs.length]);
 
   // Like Finder, the strip only appears once there's a second tab (⌘T) —
   // a lone tab just repeats the window title and costs a row.
@@ -46,6 +60,7 @@ export function TabBar() {
 
   return (
     <div
+      ref={barRef}
       className="tab-bar"
       // Double-click empty strip space opens a new tab, like Explorer.
       onDoubleClick={e => {

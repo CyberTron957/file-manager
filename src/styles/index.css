@@ -2117,14 +2117,16 @@ body:has(.transfer-panel) .toast { max-width: min(520px, calc(100vw - 334px - 24
   align-items: center;
   gap: 6px;
   padding: 5px 8px;
-  min-width: 90px;
+  /* Long names give up width before the strip scrolls, down to a size that
+     still shows a short name ("fixture") beside the icon and close button. */
+  min-width: 100px;
   max-width: 180px;
   border-radius: var(--r-sm);
   font-size: 12px;
   color: var(--text-secondary);
   cursor: default;
   user-select: none;
-  flex-shrink: 0;
+  flex: 0 1 auto;
 }
 .tab-item:hover { background: var(--bg-hover); color: var(--text-primary); }
 .tab-item.active {
