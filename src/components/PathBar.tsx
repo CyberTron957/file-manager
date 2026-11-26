@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store';
 import { pathParts } from '../utils';
 
@@ -7,8 +8,9 @@ import { pathParts } from '../utils';
  * onto an ancestor folder, same as the old toolbar breadcrumbs.
  *
  * Crumbs are buttons in a labelled nav so keyboard and VoiceOver users can
- * jump to any ancestor. When space runs out the ancestors shrink with an
- * ellipsis — the current folder at the end never does.
+ * jump to any ancestor. When space runs out the long ancestors shrink with an
+ * ellipsis, then the earliest crumbs give way off the start — the current
+ * folder at the end stays whole.
  */
 export function PathBar() {
   // In the compact layout the crumbs ride in the status bar instead.
@@ -37,11 +39,29 @@ export function Breadcrumbs() {
   const dropTarget = useAppStore(s => s.dropTarget);
   const navigate = useAppStore(s => s.navigate);
   const parts = pathParts(currentPath);
+  const listRef = useRef<HTMLOListElement>(null);
+  const [clipped, setClipped] = useState(false);
+
+  // A deep path gives way from its start (see .breadcrumbs); note when it
+  // does so that edge can fade instead of cutting a name in half.
+  useLayoutEffect(() => {
+    const ol = listRef.current;
+    if (!ol) return;
+    const check = () => {
+      const first = ol.firstElementChild;
+      setClipped(!!first && first.getBoundingClientRect().left < ol.getBoundingClientRect().left - 0.5);
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(ol);
+    if (ol.parentElement) ro.observe(ol.parentElement);
+    return () => ro.disconnect();
+  }, [currentPath]);
 
   const isDrop = (p: string) => dropTarget?.kind === 'dir' && dropTarget.path === p;
 
   return (
-    <ol className="breadcrumbs">
+    <ol ref={listRef} className={`breadcrumbs${clipped ? ' clipped' : ''}`}>
       <li className="breadcrumb">
         <button
           type="button"
