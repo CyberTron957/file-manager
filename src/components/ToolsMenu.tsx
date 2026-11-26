@@ -68,11 +68,18 @@ function Icon({ d }: { d: string }) {
   );
 }
 
-function Item({ icon, onClick, children }: { icon: string; onClick: () => void; children: React.ReactNode }) {
+function Item({ icon, onClick, shortcut, children }: {
+  icon: string;
+  onClick: () => void;
+  shortcut?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="ctx-item" role="menuitem" onClick={onClick}>
       <span className="ctx-item-icon"><Icon d={icon} /></span>
-      {children}
+      {/* Cut short with an ellipsis when the submenu is narrowed to fit. */}
+      <span className="ctx-item-label">{children}</span>
+      {shortcut && <span className="ctx-shortcut">{shortcut}</span>}
     </div>
   );
 }
@@ -285,8 +292,8 @@ export function ToolsMenuItems({ files, selEntries, selPaths, targetPath, single
 
       {/* ── Any file ── */}
       <Sep />
-      <Item icon={I.copy} onClick={act(() => void copyPaths(selPaths))}>
-        Copy Path{selPaths.length > 1 ? 's' : ''}<span className="ctx-shortcut">⌥⌘C</span>
+      <Item icon={I.copy} onClick={act(() => void copyPaths(selPaths))} shortcut="⌥⌘C">
+        Copy Path{selPaths.length > 1 ? 's' : ''}
       </Item>
       {selEntries.length > 1 && (
         <Item icon={I.rename} onClick={act(() => openToolModal({ kind: 'rename', paths: selPaths }))}>Rename {selEntries.length} Items…</Item>

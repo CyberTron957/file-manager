@@ -906,10 +906,18 @@ button.chip.active { background: var(--accent); border-color: transparent; color
 /* Crop margins: labels share one width so the boxes line up. */
 .crop-fields .tool-field-label { width: 52px; }
 
-/* A context submenu taller than the window scrolls its items between ▲ / ▼
-   rows, so nothing slides under them (ContextMenu.tsx Submenu). */
+/* A context menu or submenu taller than the window scrolls its items between
+   ▲ / ▼ rows, so nothing slides under them (menuScroll.tsx). The arrows say
+   there's more, as in macOS, so there's no scrollbar; long rows are cut
+   short (.ctx-item-label) instead of scrolling sideways. */
 .ctx-submenu { display: flex; flex-direction: column; }
-.ctx-submenu-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.ctx-scroll {
+  flex: 1 1 auto; min-height: 0;
+  overflow-x: hidden; overflow-y: auto;
+  scrollbar-width: none;
+}
+.ctx-scroll::-webkit-scrollbar { display: none; }
+.ctx-scroll > .ctx-item { min-width: 0; }
 .ctx-scroll-arrow {
   flex: none; display: flex; align-items: center; justify-content: center; height: 18px;
   color: var(--text-secondary); cursor: default;

@@ -9,6 +9,7 @@ import { AppIcon, appLabels, useAppsFor } from './OpenWith';
 import { FolderToolsItems, ToolsMenuItems } from './ToolsMenu';
 import { TagRow } from './tools/FileTools';
 import { PRINTABLE_EXTS } from './tools/PrintModal';
+import { MENU_MARGIN, ScrollArrow, minMenuTop, placeSubmenu, useScrollEdges } from './menuScroll';
 
 // Glyphs shared by several rows (Material-style 24×24 paths, like the rest).
 const TERMINAL_ICON = 'M20 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V6a2 2 0 00-2-2zm0 14H4V8h16v10zm-2-1h-6v-2h6v2zM7.5 17l-1.41-1.41L8.67 13l-2.59-2.59L7.5 9l4 4-4 4z';
@@ -19,11 +20,10 @@ const SUBMIT_ICON = 'M20 6h-8l-2-2H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V
 const PRINT_ICON = 'M19 8H5a3 3 0 00-3 3v6h4v4h12v-4h4v-6a3 3 0 00-3-3zm-3 11H8v-5h8v5zm3-7a1 1 0 110-2 1 1 0 010 2zM18 3H6v4h12V3z';
 const TOOLS_ICON = 'M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z';
 
-const SCROLL_TRIANGLE = <svg width="9" height="5" viewBox="0 0 9 5" aria-hidden="true"><path d="M0 0h9L4.5 5z" fill="currentColor" /></svg>;
-
 /**
- * A row that flies out a submenu beside itself (hover or click), flipped to
- * the left near the window's right edge and clamped vertically. It renders
+ * A row that flies out a submenu beside its menu (hover or click): to the
+ * right, else the left, else narrowed to fit the roomier side, so it never
+ * covers the menu it came from (menuScroll.tsx placeSubmenu). It renders
  * through a portal: the menu's backdrop-filter and scroll overflow would
  * otherwise contain and clip a fixed-position child.
  */
@@ -33,7 +33,7 @@ function Submenu({ label, icon, children }: {
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<ReturnType<typeof placeSubmenu> | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const subRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<number | undefined>(undefined);
@@ -49,34 +49,18 @@ function Submenu({ label, icon, children }: {
 
   // Taller than the window: macOS-style ▴ / ▾ rows say there's more, and
   // resting the pointer on one scrolls.
-  const [edge, setEdge] = useState({ up: false, down: false });
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const measure = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const up = el.scrollTop > 1;
-    const down = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
-    setEdge(e => (e.up === up && e.down === down ? e : { up, down }));
-  };
-  const scrollTimer = useRef<number | undefined>(undefined);
-  const stopScroll = () => window.clearInterval(scrollTimer.current);
-  const startScroll = (dir: 1 | -1) => {
-    stopScroll();
-    scrollTimer.current = window.setInterval(() => scrollRef.current?.scrollBy({ top: dir * 6 }), 16);
-  };
-  useEffect(() => () => stopScroll(), []);
+  const scroll = useScrollEdges(open && pos !== null);
 
   useLayoutEffect(() => {
-    if (!open || !rowRef.current || !subRef.current) { setPos(null); return; }
-    const r = rowRef.current.getBoundingClientRect();
-    const w = subRef.current.offsetWidth;
-    const h = subRef.current.offsetHeight;
-    let left = r.right + 2;
-    if (left + w > window.innerWidth - 8) left = Math.max(8, r.left - w - 2);
-    const top = Math.max(8, Math.min(r.top - 6, window.innerHeight - h - 8));
-    setPos({ left, top });
+    const row = rowRef.current;
+    const parent = row?.closest('.context-menu');
+    if (!open || !row || !parent || !subRef.current) { setPos(null); return; }
+    setPos(placeSubmenu(
+      parent.getBoundingClientRect(),
+      row.getBoundingClientRect(),
+      { w: subRef.current.offsetWidth, h: subRef.current.offsetHeight },
+    ));
   }, [open]);
-  useLayoutEffect(() => { if (open && pos) measure(); else stopScroll(); }, [open, pos]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div
@@ -109,12 +93,12 @@ function Submenu({ label, icon, children }: {
             rowRef.current?.focus({ preventScroll: true });
           }}
           style={pos
-            ? { left: pos.left, top: pos.top, maxHeight: window.innerHeight - 16 }
+            ? { left: pos.left, top: pos.top, maxHeight: pos.maxHeight, maxWidth: pos.maxWidth }
             : { left: 0, top: 0, visibility: 'hidden' }}
         >
-          {edge.up && <div className="ctx-scroll-arrow up" aria-hidden="true" onMouseEnter={() => startScroll(-1)} onMouseLeave={stopScroll}>{SCROLL_TRIANGLE}</div>}
-          <div ref={scrollRef} className="ctx-submenu-scroll" onScroll={measure}>{children}</div>
-          {edge.down && <div className="ctx-scroll-arrow down" aria-hidden="true" onMouseEnter={() => startScroll(1)} onMouseLeave={stopScroll}>{SCROLL_TRIANGLE}</div>}
+          {scroll.edge.up && <ScrollArrow dir="up" onStart={scroll.start} onStop={scroll.stop} />}
+          <div ref={scroll.ref} className="ctx-scroll" onScroll={scroll.measure}>{children}</div>
+          {scroll.edge.down && <ScrollArrow dir="down" onStart={scroll.start} onStop={scroll.stop} />}
         </div>,
         document.body,
       )}
@@ -138,6 +122,7 @@ export function ContextMenu() {
 
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuSize, setMenuSize] = useState({ w: 0, h: 0 });
+  const scroll = useScrollEdges(Boolean(contextMenu));
 
   // Open With looks up apps for the right-clicked file as soon as the menu
   // opens, so the submenu is filled by the time the pointer reaches it.
@@ -211,16 +196,20 @@ export function ContextMenu() {
     .filter((e): e is NonNullable<typeof e> => Boolean(e));
   const files = selEntries.filter(e => !e.is_dir);
 
-  // Clamp to viewport — cap height at the viewport minus margins and let
-  // the CSS scroll the overflow (menus on small files can run 600px+).
-  const maxH = window.innerHeight - 16;
+  // Clamp to the window, below the traffic lights when it reaches that far
+  // left. A menu taller than the room left scrolls between ▴ / ▾ rows.
+  const M = MENU_MARGIN;
+  const effW = Math.max(menuSize.w || 220, 200);
+  const left = Math.max(M, Math.min(x, window.innerWidth - effW - M));
+  const minTop = minMenuTop(left);
+  const maxH = window.innerHeight - minTop - M;
   const effH = Math.min(menuSize.h || maxH, maxH);
-  const effW = Math.max(menuSize.w || 228, 228);
   const style: React.CSSProperties = {
-    left: Math.max(8, Math.min(x, window.innerWidth - effW - 8)),
-    top:  Math.max(8, Math.min(y, window.innerHeight - effH - 8)),
+    left,
+    top: Math.max(minTop, Math.min(y, window.innerHeight - effH - M)),
     maxHeight: maxH,
-    overflowY: 'auto',
+    display: 'flex',
+    flexDirection: 'column',
   };
 
   const close = () => setContextMenu(null);
@@ -276,6 +265,8 @@ export function ContextMenu() {
 
   return (
     <div ref={menuRef} className="context-menu" style={style} onContextMenu={e => e.preventDefault()}>
+      {scroll.edge.up && <ScrollArrow dir="up" onStart={scroll.start} onStop={scroll.stop} />}
+      <div ref={scroll.ref} className="ctx-scroll" onScroll={scroll.measure}>
       {targetPath ? (
         /* ── Item context menu ── */
         <>
@@ -696,6 +687,8 @@ export function ContextMenu() {
           </div>
         </>
       )}
+      </div>
+      {scroll.edge.down && <ScrollArrow dir="down" onStart={scroll.start} onStop={scroll.stop} />}
     </div>
   );
 }

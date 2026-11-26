@@ -59,3 +59,37 @@
 .status-crumbs .breadcrumb-sep {
   color: var(--text-secondary);
 }
+
+/* ── Menus in a small window ─────────────────── */
+/* Web menus can't leave the window the way native ones do, so in a short
+   window the 24px rows filled it top to bottom and a folder's menu
+   (17 rows + tags) still had to scroll. Rows here go to 20px with 12px text,
+   about macOS's small menu size, and both the item and folder menus fit
+   a 450pt-tall window without scrolling. Any window size, either layout. */
+@media (max-height: 600px) {
+  .context-menu,
+  .agent-menu { padding: 4px; border-radius: 11px; }
+  .ctx-item {
+    gap: 7px;
+    padding: 3px 8px;
+    font-size: 12px;
+    line-height: 14px;
+    border-radius: 6px;
+  }
+  .ctx-item-icon { width: 14px; height: 14px; }
+  .ctx-item-icon > svg { width: 12px; height: 12px; }
+  .ctx-app-icon { width: 14px; height: 14px; }
+  .ctx-shortcut { font-size: 10.5px; padding-left: 16px; }
+  .ctx-chevron { font-size: 14px; }
+  .ctx-separator { margin: 3px 8px; }
+  .ctx-label { padding: 3px 8px 2px; font-size: 10.5px; }
+  .ctx-tags { gap: 6px; padding: 3px 10px 3px 29px; }
+  .ctx-tag { width: 12px; height: 12px; }
+  .ctx-tag-clear { width: 14px; height: 14px; font-size: 10px; line-height: 12px; }
+  .ctx-scroll-arrow { height: 14px; }
+}
+/* A narrow window leaves less room beside a menu for its submenu. */
+@media (max-width: 860px) {
+  .context-menu { min-width: 200px; }
+  .ctx-submenu { max-width: 300px; }
+}
