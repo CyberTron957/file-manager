@@ -56,7 +56,9 @@
   --chrome-hover:    rgba(0, 0, 0, 0.06);
   --side-active:     color-mix(in srgb, var(--tint) 15%, rgba(255, 255, 255, 0.55));
 
-  --sheet-radius:    16px;
+  /* The file sheet and side panels. 16px read as a bubbly card, most of all
+     in a small window; 10px sits with the 8px rows and the window's corners. */
+  --sheet-radius:    10px;
   --pill:            999px;
   --font-display:    ui-rounded, 'SF Pro Rounded', var(--font-ui);
 }
