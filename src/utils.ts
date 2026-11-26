@@ -1,31 +1,52 @@
 import type { DateField, FileEntry, GroupBy, SortCol, SortDir } from './types';
+import { usePrefs, type Prefs, type SizeUnits } from './prefs';
 
 // ── Formatting ──────────────────────────────────────────────
-export function formatSize(bytes: number, isDir: boolean): string {
+// Both follow Settings → Appearance (prefs.ts): sizes count 1 KB as 1,024
+// bytes or, as Finder does, 1,000; dates can say Today and Yesterday, read
+// as "Nov 3", 03/11/2026 or 2026-11-03, on a 12- or 24-hour clock.
+
+export function formatSize(bytes: number, isDir: boolean, units: SizeUnits = usePrefs.getState().sizeUnits): string {
   if (isDir) return '—';
   if (bytes === 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1073741824) return `${(bytes / 1048576).toFixed(1)} MB`;
-  return `${(bytes / 1073741824).toFixed(2)} GB`;
+  const k = units === 'decimal' ? 1000 : 1024;
+  if (bytes < k) return `${bytes} B`;
+  if (bytes < k ** 2) return `${(bytes / k).toFixed(1)} KB`;
+  if (bytes < k ** 3) return `${(bytes / k ** 2).toFixed(1)} MB`;
+  if (bytes < k ** 4) return `${(bytes / k ** 3).toFixed(2)} GB`;
+  return `${(bytes / k ** 4).toFixed(2)} TB`;
 }
 
-export function formatDate(unix: number): string {
+type DatePrefs = Pick<Prefs, 'relativeDates' | 'dateFormat' | 'clock24'>;
+
+export function formatDate(unix: number, p: DatePrefs = usePrefs.getState()): string {
   if (!unix) return '—';
   const d = new Date(unix * 1000);
   const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const fileDay = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const time = d.toLocaleTimeString('en-US', p.clock24
+    ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+    : { hour: '2-digit', minute: '2-digit' });
 
-  if (fileDay.getTime() === today.getTime()) {
-    return 'Today, ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  if (p.relativeDates) {
+    const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const ago = Math.round((day(now) - day(d)) / 86_400_000);
+    if (ago === 0) return 'Today, ' + time;
+    if (ago === 1) return 'Yesterday, ' + time;
   }
 
+  if (p.dateFormat === 'iso') {
+    const two = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${time}`;
+  }
+  if (p.dateFormat === 'numeric') {
+    // The Mac's own order (day/month or month/day), from its region.
+    return d.toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' }) + ' ' + time;
+  }
   return d.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
     year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined,
-  }) + ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  }) + ' ' + time;
 }
 
 export function joinPath(base: string, name: string): string {

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { FileEntry, DirListing } from '../../types';
 import type { SliceCreator } from '../types';
+import { usePrefs } from '../../prefs';
 import { uniqueName, joinPath, isArchiveName, archiveSplit, friendlyOpenError, formatSize } from '../../utils';
 
 /**
@@ -360,6 +361,11 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     const { selected, refresh, addToast, clearSelection } = get();
     if (!selected.size) return;
     const paths = [...selected];
+    // Settings → General can ask first; the dialog then calls trashPaths.
+    if (usePrefs.getState().confirmTrash) {
+      get().openToolModal({ kind: 'confirmTrash', paths });
+      return;
+    }
     set({ busy: true });
     try {
       // trash_items returns (original, trashed) pairs — what undo needs to

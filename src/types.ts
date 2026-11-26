@@ -387,7 +387,7 @@ export interface ArchiveAnalysis {
 }
 
 /** The panes of the Settings window. */
-export type SettingsTab = 'general' | 'view' | 'sidebar' | 'terminal' | 'ai' | 'tools' | 'shortcuts';
+export type SettingsTab = 'general' | 'appearance' | 'sidebar' | 'editor' | 'terminal' | 'privacy' | 'shortcuts';
 
 /** Which tool dialog is open; `null` when none. */
 export type ToolModal =
@@ -398,6 +398,7 @@ export type ToolModal =
   | { kind: 'pdfCompress'; path: string }
   | { kind: 'checksums'; path: string }
   | { kind: 'secureDelete'; paths: string[] }
+  | { kind: 'confirmTrash'; paths: string[] }
   | { kind: 'compress'; paths: string[]; submit?: boolean }
   | { kind: 'print'; paths: string[] }
   | { kind: 'archiveInfo'; path: string }

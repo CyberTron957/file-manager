@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { EditorState, Compartment, Annotation } from '@codemirror/state';
+import { EditorState, Compartment, Annotation, Prec } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
 import {
   EditorView, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -14,7 +14,25 @@ import {
   openSearchPanel, gotoLine,
 } from '@codemirror/search';
 import { systemTheme } from './theme';
+import { usePrefs, type Prefs } from '../prefs';
 import { describeLanguage, loadLanguage } from './language';
+
+type EditorPrefs = Pick<Prefs, 'editorFontSize' | 'editorWrap' | 'editorLineNumbers' | 'editorTabSize'>;
+
+/** Settings → Editor: text size, wrapping, line numbers and tab width. */
+function editorPrefs(p: EditorPrefs): Extension {
+  return [
+    p.editorLineNumbers ? lineNumbers() : [],
+    p.editorWrap ? EditorView.lineWrapping : [],
+    indentUnit.of(' '.repeat(p.editorTabSize)),
+    EditorState.tabSize.of(p.editorTabSize),
+    Prec.highest(EditorView.theme({ '&': { fontSize: `${p.editorFontSize}px` } })),
+  ];
+}
+
+const sameEditorPrefs = (a: EditorPrefs, b: EditorPrefs) =>
+  a.editorFontSize === b.editorFontSize && a.editorWrap === b.editorWrap
+  && a.editorLineNumbers === b.editorLineNumbers && a.editorTabSize === b.editorTabSize;
 
 /**
  * Marks a document replacement made by us rather than typed by the user, so the
@@ -91,6 +109,7 @@ export function CodeView({
   const langCompartment = useRef(new Compartment());
   const editableCompartment = useRef(new Compartment());
   const themeCompartment = useRef(new Compartment());
+  const prefsCompartment = useRef(new Compartment());
 
   // Callbacks live in a ref so changing them never rebuilds the editor.
   const callbacks = useRef({ onChange, onSave, onCursorChange, onViewReady, onLanguageChange });
@@ -125,7 +144,7 @@ export function CodeView({
     const state = EditorState.create({
       doc: content,
       extensions: [
-        lineNumbers(),
+        prefsCompartment.current.of(editorPrefs(usePrefs.getState())),
         foldGutter(),
         highlightActiveLine(),
         highlightActiveLineGutter(),
@@ -135,14 +154,11 @@ export function CodeView({
         crosshairCursor(),
         bracketMatching(),
         indentOnInput(),
-        indentUnit.of('  '),
         history(),
         EditorState.allowMultipleSelections.of(true),
         // `searchKeymap` only supplies commands; the panel itself comes from
         // `search()`. Docked at the top so it does not cover the last lines.
         search({ top: true }),
-        // The panel is narrow, so wrapping beats a horizontal scrollbar.
-        EditorView.lineWrapping,
         keymap.of([
           ...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, indentWithTab,
         ]),
@@ -208,6 +224,12 @@ export function CodeView({
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
+
+  // ── Follow Settings → Editor live ────────────────────────
+  useEffect(() => usePrefs.subscribe((p, prev) => {
+    if (sameEditorPrefs(p, prev)) return;
+    view.current?.dispatch({ effects: prefsCompartment.current.reconfigure(editorPrefs(p)) });
+  }), []);
 
   // ── Toggle editability in place ──────────────────────────
   useEffect(() => {

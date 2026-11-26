@@ -1,9 +1,11 @@
 import { useAppStore } from '../store';
 import { FileIcon } from './FileIcon';
 import { formatSize, formatDate, getFileType } from '../utils';
+import { usePrefs } from '../prefs';
 
 export function PropertiesPanel() {
   const { propertiesPath, propertiesInfo, closeProperties } = useAppStore();
+  usePrefs(p => `${p.sizeUnits}${p.relativeDates}${p.dateFormat}${p.clock24}`); // follow Settings
 
   if (!propertiesPath) return null;
 

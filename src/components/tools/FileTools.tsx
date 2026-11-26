@@ -190,21 +190,18 @@ export function SpaceUsageModal({ dir, onClose }: { dir: string; onClose: () => 
 
 interface FoundFile { path: string; size: number; modified: number; accessed: number }
 
-export const MIN_SIZES: [number, string][] = [[10, '10 MB'], [50, '50 MB'], [100, '100 MB'], [500, '500 MB'], [1000, '1 GB'], [5000, '5 GB']];
-export const AGES: [number, string][] = [[0, 'Any time'], [30, '1 month'], [90, '3 months'], [180, '6 months'], [365, '1 year'], [730, '2 years']];
-/** Where Large & Old remembers its last filters (Settings → Tools shows them). */
-export const LARGE_OLD_MIN_KEY = 'largeold_min';
-export const LARGE_OLD_AGE_KEY = 'largeold_age';
+const MIN_SIZES: [number, string][] = [[10, '10 MB'], [50, '50 MB'], [100, '100 MB'], [500, '500 MB'], [1000, '1 GB'], [5000, '5 GB']];
+const AGES: [number, string][] = [[0, 'Any time'], [30, '1 month'], [90, '3 months'], [180, '6 months'], [365, '1 year'], [730, '2 years']];
 const LIMIT = 500;
 
 export function LargeOldModal({ dir, onClose }: { dir: string; onClose: () => void }) {
   const { trashPaths, revealPath } = useAppStore();
   // The last filters used come back next time (a per-viewer convenience).
   const saved = (k: string, d: number) => { try { const v = Number(localStorage.getItem(k)); return Number.isFinite(v) && localStorage.getItem(k) !== null ? v : d; } catch { return d; } };
-  const [minMb, setMinMbState] = useState(() => saved(LARGE_OLD_MIN_KEY, 100));
-  const [age, setAgeState] = useState(() => saved(LARGE_OLD_AGE_KEY, 0));
-  const setMinMb = (v: number) => { setMinMbState(v); try { localStorage.setItem(LARGE_OLD_MIN_KEY, String(v)); } catch { /* private mode */ } };
-  const setAge = (v: number) => { setAgeState(v); try { localStorage.setItem(LARGE_OLD_AGE_KEY, String(v)); } catch { /* private mode */ } };
+  const [minMb, setMinMbState] = useState(() => saved('largeold_min', 100));
+  const [age, setAgeState] = useState(() => saved('largeold_age', 0));
+  const setMinMb = (v: number) => { setMinMbState(v); try { localStorage.setItem('largeold_min', String(v)); } catch { /* private mode */ } };
+  const setAge = (v: number) => { setAgeState(v); try { localStorage.setItem('largeold_age', String(v)); } catch { /* private mode */ } };
   const [found, setFound] = useState<FoundFile[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);

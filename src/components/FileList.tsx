@@ -10,6 +10,7 @@ import { FileIcon } from './FileIcon';
 import { TagDots } from './tools/FileTools';
 import '../styles/columns.css';
 import { thumbable, useThumb } from '../thumbs';
+import { displayName, usePrefs } from '../prefs';
 
 // ── Lazy thumbnails (icon view) ───────────────────────────
 // Non-thumbable types (and dirs) skip straight to the file icon; hook order
@@ -194,6 +195,9 @@ function useCellState(path: string) {
   // The date column shows the date the folder is sorted by, else the
   // field picked from the column header.
   const dateField = useAppStore(s => dateFieldFor(s.sortCol, s.dateColumn));
+  // Settings → Appearance: redraw when names, sizes or dates should read
+  // differently (formatSize/formatDate/displayName read the prefs).
+  usePrefs(p => `${p.showExtensions}${p.sizeUnits}${p.relativeDates}${p.dateFormat}${p.clock24}`);
   return { selected, isCut, renaming, isCursor, gitXy, gitDirty, dirSize, dateField };
 }
 
@@ -279,7 +283,7 @@ const DetailsRow = memo(function DetailsRow({ entry, isDropTarget, h }: CellProp
         {st.renaming ? (
           <RenameInput entry={entry} onCommit={n => h.onRenameCommit(entry, n)} onCancel={h.onRenameCancel} />
         ) : (
-          <span className={`file-name-text${st.gitXy ? ' ' + (gitBadge(st.gitXy)?.cls ?? '') : ''}`}>{entry.name}</span>
+          <span className={`file-name-text${st.gitXy ? ' ' + (gitBadge(st.gitXy)?.cls ?? '') : ''}`}>{displayName(entry.name, entry.is_dir)}</span>
         )}
         {entry.is_symlink && <span className="file-symlink-badge">→</span>}
         <TagDots tags={entry.tags} />
@@ -308,7 +312,7 @@ const ListRow = memo(function ListRow({ entry, isDropTarget, h }: CellProps) {
       {st.renaming ? (
         <RenameInput entry={entry} onCommit={n => h.onRenameCommit(entry, n)} onCancel={h.onRenameCancel} />
       ) : (
-        <span className="list-item-name">{entry.name}</span>
+        <span className="list-item-name">{displayName(entry.name, entry.is_dir)}</span>
       )}
       <TagDots tags={entry.tags} />
       <GitMark entry={entry} gitXy={st.gitXy} gitDirty={st.gitDirty} />
@@ -370,7 +374,7 @@ const IconCell = memo(function IconCell({ entry, isDropTarget, h }: CellProps) {
       {st.renaming ? (
         <RenameInput entry={entry} onCommit={n => h.onRenameCommit(entry, n)} onCancel={h.onRenameCancel} />
       ) : (
-        <div className="icon-item-label">{breakable(middleEllipsis(entry.name, iconLabelBudget(iconCellGeometry(iconSize).minW)))}<TagDots tags={entry.tags} /></div>
+        <div className="icon-item-label">{breakable(middleEllipsis(displayName(entry.name, entry.is_dir), iconLabelBudget(iconCellGeometry(iconSize).minW)))}<TagDots tags={entry.tags} /></div>
       )}
       <GitMark entry={entry} gitXy={st.gitXy} gitDirty={st.gitDirty} />
     </div>

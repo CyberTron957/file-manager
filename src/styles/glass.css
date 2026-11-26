@@ -63,6 +63,24 @@
   --font-display:    ui-rounded, 'SF Pro Rounded', var(--font-ui);
 }
 
+/* Settings → Appearance → Accent color: one of macOS's accents in place of
+   the Mac's own (AccentColor). The whole palette derives from --tint. */
+:root[data-accent='blue']     { --tint: #007AFF; }
+:root[data-accent='purple']   { --tint: #953D96; }
+:root[data-accent='pink']     { --tint: #F74F9E; }
+:root[data-accent='red']      { --tint: #E0383E; }
+:root[data-accent='orange']   { --tint: #F7821B; }
+:root[data-accent='yellow']   { --tint: #FCB827; --text-on-accent: #1D1D1F; }
+:root[data-accent='green']    { --tint: #62BA46; }
+:root[data-accent='graphite'] { --tint: #989898; }
+@media (prefers-color-scheme: dark) {
+  :root[data-accent='blue']     { --tint: #0A84FF; }
+  :root[data-accent='purple']   { --tint: #A550A7; }
+  :root[data-accent='red']      { --tint: #FF5257; }
+  :root[data-accent='yellow']   { --tint: #FFC600; }
+  :root[data-accent='graphite'] { --tint: #8C8C8C; }
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     --text-accent:     color-mix(in srgb, var(--tint) 72%, white);

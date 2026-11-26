@@ -1047,6 +1047,30 @@ const PASSES: [number, string, string][] = [
   [7, '7 times', 'Slowest. Old government standard.'],
 ];
 
+/**
+ * Move to Trash, asked first (Settings → General → Ask before moving to the
+ * Trash). Return takes the default button; Undo brings the items back.
+ */
+export function ConfirmTrashModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+  const trashPaths = useAppStore(s => s.trashPaths);
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    await trashPaths(paths);
+    onClose();
+  };
+  return (
+    <Modal title="Move to Trash?" subtitle={paths.length === 1 ? basename(paths[0]) : plural(paths.length, 'item')} onClose={onClose} size="md" className="ft-modal"
+      note={paths.length === 1 ? 'Undo (⌘Z) puts it back.' : 'Undo (⌘Z) puts them back.'}
+      footer={<>
+        <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary danger" autoFocus disabled={busy} onClick={() => void run()}>{busy ? 'Moving…' : 'Move to Trash'}</button>
+      </>}>
+      <FileChips paths={paths} />
+    </Modal>
+  );
+}
+
 export function SecureDeleteModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const secureDelete = useAppStore(s => s.secureDelete);
   const [passes, setPasses] = useState(1);

@@ -21,11 +21,11 @@ import { PreviewPane }      from './components/PreviewPane';
 import { TransferPanel }    from './components/TransferPanel';
 import { ConflictDialog }   from './components/ConflictDialog';
 import { GitPanel }         from './components/GitPanel';
-import { ProfilesModal }    from './components/AgentMenu';
 import { ToolModals } from './components/ToolModals';
 import { PRINTABLE_EXTS } from './components/tools/PrintModal';
 import { useMenuBar } from './menuBar';
 import { useSettingsListener } from './settingsSync';
+import { newWindowDir } from './prefs';
 import './styles/index.css';
 
 /** Sidebar resize bounds, and the width its divider snaps back to. */
@@ -308,10 +308,12 @@ export default function App() {
         void useAppStore.getState().newTab();
         return;
       }
-      // ⌘N → new window at the current directory.
+      // ⌘N → new window, at the current directory unless Settings names a folder.
       if (e.metaKey && !e.shiftKey && !e.altKey && (e.code === 'KeyN' || e.key === 'n')) {
         e.preventDefault();
-        void invoke('open_new_window', { path: useAppStore.getState().currentPath }).catch(() => {});
+        void newWindowDir(useAppStore.getState().currentPath)
+          .then(path => invoke('open_new_window', { path }))
+          .catch(() => {});
         return;
       }
       if (e.metaKey && !e.shiftKey && !e.altKey && (e.code === 'KeyW' || e.key === 'w')) {
@@ -529,7 +531,6 @@ export default function App() {
       <ToastContainer />
       <TransferPanel />
       <ConflictDialog />
-      <ProfilesModal />
       <ToolModals />
 
       {/* New item modal */}

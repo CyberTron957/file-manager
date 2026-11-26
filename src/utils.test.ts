@@ -428,3 +428,29 @@ describe('date column field', () => {
     expect(sortEntries([a, b, c], 'opened', 'asc').map(e => e.name)).toEqual(['a', 'c', 'b']);
   });
 });
+
+describe('formatting follows Settings', () => {
+  it('counts 1 KB as 1,000 bytes when asked (as Finder does)', () => {
+    expect(formatSize(1000, false, 'decimal')).toBe('1.0 KB');
+    expect(formatSize(1_500_000, false, 'decimal')).toBe('1.5 MB');
+    expect(formatSize(1000, false, 'binary')).toBe('1000 B');
+    expect(formatSize(2 * 1024 ** 4, false, 'binary')).toBe('2.00 TB');
+  });
+
+  const at = (d: Date) => Math.floor(d.getTime() / 1000);
+  const base = { relativeDates: true, dateFormat: 'short', clock24: false } as const;
+
+  it('says Yesterday, or the date when relative dates are off', () => {
+    const y = new Date();
+    y.setDate(y.getDate() - 1);
+    expect(formatDate(at(y), base)).toMatch(/^Yesterday, /);
+    expect(formatDate(at(new Date()), { ...base, relativeDates: false })).not.toMatch(/Today/);
+  });
+
+  it('writes ISO dates and a 24-hour clock', () => {
+    const d = new Date(2019, 0, 2, 15, 5, 0);
+    expect(formatDate(at(d), { ...base, dateFormat: 'iso', clock24: true })).toBe('2019-01-02 15:05');
+    const midnight = new Date(2019, 0, 2, 0, 30, 0);
+    expect(formatDate(at(midnight), { ...base, dateFormat: 'iso', clock24: true })).toBe('2019-01-02 00:30');
+  });
+});

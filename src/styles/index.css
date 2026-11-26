@@ -2576,65 +2576,6 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .agent-set-default { cursor: pointer; }
 .ctx-item:hover .agent-set-default { color: var(--text-accent); }
 
-/* ── Profiles modal ──────────────────────────── */
-.profiles-modal { width: 460px; }
-.profiles-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 10px;
-  max-height: 220px;
-  overflow-y: auto;
-}
-.profile-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 6px;
-  border-radius: var(--r-sm);
-  background: var(--bg-base);
-}
-.profile-name {
-  font-size: 12px;
-  color: var(--text-primary);
-  min-width: 90px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.profile-cmd {
-  flex: 1;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.profile-terminal {
-  font-size: 11px;
-  background: var(--bg-raised);
-  color: var(--text-secondary);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  padding: 2px 4px;
-}
-.profile-delete { font-size: 14px; line-height: 1; }
-.profile-add {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-.profile-add .modal-input { flex: 1; min-width: 0; }
-.profile-preferred {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  margin-bottom: 4px;
-}
-
 /* ── Status bar git ──────────────────────────── */
 .status-git {
   font-size: 11px;

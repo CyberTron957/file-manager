@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { formatSize } from '../utils';
+import { usePrefs } from '../prefs';
 import { ICON_SIZE_MIN, ICON_SIZE_MAX } from '../store/settings';
 import { Breadcrumbs } from './PathBar';
 
@@ -16,6 +17,7 @@ export function StatusBar() {
   const loading = useAppStore(s => s.loading);
   const busy = useAppStore(s => s.busy);
   const jobs = useAppStore(s => s.jobs);
+  usePrefs(p => p.sizeUnits); // sizes below follow Settings
   const gitRoot = useAppStore(s => s.gitRoot);
   const gitBranch = useAppStore(s => s.gitBranch);
   const gitDetached = useAppStore(s => s.gitDetached);

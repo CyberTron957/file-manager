@@ -18,7 +18,7 @@ import { SettingsModal } from './tools/SettingsModal';
 import { AiModal, AutoTagModal, FolderRulesModal, activityText } from './tools/AiTools';
 import {
   ArchiveInfoModal, BatchRenameModal, ChecksumsModal, CompareModal, CompressModal, DuplicatesModal, FindModal, MetaModal,
-  OcrTextModal, PdfRedactModal, SecureDeleteModal, ToPdfModal, TranscribeModal, WorkflowModal,
+  OcrTextModal, PdfRedactModal, SecureDeleteModal, ConfirmTrashModal, ToPdfModal, TranscribeModal, WorkflowModal,
 } from './tools/GeneralTools';
 
 /**
@@ -137,6 +137,7 @@ export function ToolModalView({ modal: toolModal, onClose: closeToolModal }: { m
     case 'pdfCompress': return <PdfCompressModal path={toolModal.path} onClose={closeToolModal} />;
     case 'checksums': return <ChecksumsModal path={toolModal.path} onClose={closeToolModal} />;
     case 'secureDelete': return <SecureDeleteModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'confirmTrash': return <ConfirmTrashModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'print': return <PrintModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'compress': return <CompressModal paths={toolModal.paths} submit={toolModal.submit} onClose={closeToolModal} />;
     case 'archiveInfo': return <ArchiveInfoModal path={toolModal.path} onClose={closeToolModal} />;

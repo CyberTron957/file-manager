@@ -30,12 +30,6 @@ const Icon = {
   zoom: <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M7.7 7.7L11 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>,
 };
 
-/** Where Edit Pages remembers its thumbnail size (Settings → Tools shows it). */
-export const PDF_THUMB_KEY = 'pdf_editor_thumb';
-/** Edit Pages' thumbnail size slider bounds. */
-export const PDF_THUMB_MIN = 72;
-export const PDF_THUMB_MAX = 220;
-
 export function PdfEditor({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const merge = paths.length > 1;
   const recordOutputs = useAppStore(s => s.recordOutputs);
@@ -46,7 +40,7 @@ export function PdfEditor({ paths, onClose }: { paths: string[]; onClose: () => 
   const [initial, setInitial] = useState<string>('');
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [focus, setFocus] = useState(0);
-  const [size, setSize] = useState(() => { try { return Number(localStorage.getItem(PDF_THUMB_KEY)) || 112; } catch { return 112; } });
+  const [size, setSize] = useState(() => { try { return Number(localStorage.getItem('pdf_editor_thumb')) || 112; } catch { return 112; } });
   const [zoom, setZoom] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -69,7 +63,7 @@ export function PdfEditor({ paths, onClose }: { paths: string[]; onClose: () => 
     return () => { live = false; };
   }, [paths]);
 
-  useEffect(() => { try { localStorage.setItem(PDF_THUMB_KEY, String(size)); } catch { /* storage off */ } }, [size]);
+  useEffect(() => { try { localStorage.setItem('pdf_editor_thumb', String(size)); } catch { /* storage off */ } }, [size]);
 
   const list = items ?? [];
   const colorOf = useCallback((p: string) => SOURCE_COLORS[Math.max(0, sources.indexOf(p)) % SOURCE_COLORS.length], [sources]);
@@ -420,7 +414,7 @@ export function PdfEditor({ paths, onClose }: { paths: string[]; onClose: () => 
         </span>
         <label className="pe-size" title="Thumbnail size">
           <svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><rect x="1" y="1" width="8" height="10" rx="1" fill="none" stroke="currentColor" /></svg>
-          <input type="range" min={PDF_THUMB_MIN} max={PDF_THUMB_MAX} step={4} value={size} onChange={e => setSize(Number(e.target.value))} aria-label="Thumbnail size" />
+          <input type="range" min={72} max={220} step={4} value={size} onChange={e => setSize(Number(e.target.value))} aria-label="Thumbnail size" />
           <svg width="14" height="16" viewBox="0 0 14 16" aria-hidden="true"><rect x="1" y="1" width="12" height="14" rx="1.5" fill="none" stroke="currentColor" /></svg>
         </label>
       </div>

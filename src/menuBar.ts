@@ -15,6 +15,7 @@ import { useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { IN_TAURI } from './glass';
+import { newWindowDir } from './prefs';
 import { useAppStore, type AppState } from './store';
 import { previewTarget } from './store/selectors';
 import { ICON_SIZE_MAX, ICON_SIZE_MIN, ICON_SIZE_STEP } from './store/settings';
@@ -156,7 +157,7 @@ export function runMenu(id: string, host: MenuHost): void {
     case 'shortcuts': s.openToolModal({ kind: 'settings', tab: 'shortcuts' }); return;
 
     // ── File ──
-    case 'new_window': void invoke('open_new_window', { path: dir }).catch(() => {}); return;
+    case 'new_window': void newWindowDir(dir).then(path => invoke('open_new_window', { path })).catch(() => {}); return;
     case 'new_tab': void s.newTab(); return;
     case 'new_folder': host.newItem('folder'); return;
     case 'new_file': host.newItem('file'); return;

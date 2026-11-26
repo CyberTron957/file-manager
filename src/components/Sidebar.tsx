@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import { copyPaths } from './tools/FileTools';
+import { setPrefs, usePrefs } from '../prefs';
 
 interface SidebarProps {
   sidebarWidth: number;
@@ -145,9 +146,15 @@ function SidebarMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         () => st.openToolModal({ kind: 'spaceUsage', dir: path }))}
       {item('Large & Old Files…', 'M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z',
         () => st.openToolModal({ kind: 'largeOld', dir: path }))}
-      {at.kind === 'pinned' && <div className="ctx-separator" />}
-      {at.kind === 'pinned' && item('Remove from Sidebar', 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
-        () => st.unpinFromSidebar(path))}
+      {(at.kind !== 'volume' || isRoot) && <div className="ctx-separator" />}
+      {(at.kind !== 'volume' || isRoot) && item('Remove from Sidebar', 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+        () => {
+          if (at.kind === 'pinned') return st.unpinFromSidebar(path);
+          // A built-in place: hidden, not gone. Settings → Sidebar shows it again.
+          const hidden = usePrefs.getState().sidebarHidden;
+          setPrefs({ sidebarHidden: [...hidden.filter(h => h !== at.place.icon), at.place.icon] });
+          st.addToast(`Removed “${name}” from the sidebar. Settings → Sidebar brings it back.`, 'info');
+        })}
       {at.kind === 'volume' && !isRoot && <div className="ctx-separator" />}
       {at.kind === 'volume' && !isRoot && item(`Eject “${name}”`, 'M5 17h14v2H5zm7-12L5.33 15h13.34z', async () => {
         try {
@@ -175,8 +182,13 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
   const dropTarget = useAppStore(s => s.dropTarget);
   // Finder's split: user folders under Favorites, the boot volume and any
   // mounted drives under Locations. Pins get their own section.
-  const favorites = quickLocations.filter(l => l.icon !== 'drive');
-  const locations = [...quickLocations.filter(l => l.icon === 'drive'), ...volumes];
+  // Settings → Sidebar can leave out any built-in place.
+  const hidden = usePrefs(p => p.sidebarHidden);
+  const favorites = quickLocations.filter(l => l.icon !== 'drive' && !hidden.includes(l.icon));
+  const locations = [
+    ...quickLocations.filter(l => l.icon === 'drive' && !hidden.includes('drive')),
+    ...(hidden.includes('volumes') ? [] : volumes),
+  ];
 
   // One Tab stop for the whole sidebar (the current location, else the first
   // item); arrows move between items, like Finder's sidebar.
@@ -287,7 +299,8 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
       aria-label="Sidebar"
       onKeyDown={onKeyDown}
     >
-      {section('sb-favorites', 'Favorites', favorites.map(loc => renderItem(loc)))}
+      {favorites.length > 0 &&
+        section('sb-favorites', 'Favorites', favorites.map(loc => renderItem(loc)))}
       {customLocations.length > 0 &&
         section('sb-pinned', 'Pinned', customLocations.map(loc => renderItem(loc, true)))}
       {locations.length > 0 &&

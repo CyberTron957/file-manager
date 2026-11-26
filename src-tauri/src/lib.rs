@@ -23,6 +23,7 @@ mod models;
 mod packfilter;
 mod pdf;
 mod pdftools;
+mod prefs;
 mod printing;
 mod rename;
 mod rules;
@@ -311,6 +312,7 @@ pub fn run() {
             system::open_external,
             // Menu bar
             appmenu::menu_sync,
+            prefs::set_app_theme,
             appmenu::menu_native_edit,
             // Windows & shared clipboard
             window::open_new_window,

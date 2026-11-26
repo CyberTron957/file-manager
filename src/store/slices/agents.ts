@@ -55,13 +55,11 @@ export interface AgentsSlice {
   agentProfiles: AgentProfile[];
   preferredTerminal: string;
   agentMenuOpen: boolean;
-  profilesModalOpen: boolean;
 
   /** Fetches terminals + probes profile binaries. Called once at boot. */
   loadLaunchInfo: () => Promise<void>;
   setPreferredTerminal: (id: string) => void;
   setAgentMenuOpen: (open: boolean) => void;
-  setProfilesModalOpen: (open: boolean) => void;
   addAgentProfile: (name: string, command: string) => void;
   removeAgentProfile: (id: string) => void;
   setProfileTerminal: (id: string, terminal: string) => void;
@@ -84,7 +82,6 @@ export const createAgentsSlice: SliceCreator<AgentsSlice> = (set, get) => {
     agentProfiles: initial.agentProfiles,
     preferredTerminal: initial.preferredTerminal,
     agentMenuOpen: false,
-    profilesModalOpen: false,
 
     loadLaunchInfo: async () => {
       try {
@@ -108,7 +105,6 @@ export const createAgentsSlice: SliceCreator<AgentsSlice> = (set, get) => {
     },
 
     setAgentMenuOpen: (open) => set({ agentMenuOpen: open }),
-    setProfilesModalOpen: (open) => set({ profilesModalOpen: open }),
 
     addAgentProfile: (name, command) => {
       const trimmed = name.trim();
