@@ -24,3 +24,13 @@
 .col-date-menu { min-width: 180px; }
 .col-date-menu .ctx-item.focused { background: var(--accent); color: var(--text-on-accent); }
 .col-date-menu .ctx-item.focused .ctx-item-icon { color: var(--text-on-accent); }
+
+/* No room for the date column (FileList sets .no-date-col): the grid loses
+   its third track and the date cells step out, instead of the column being
+   cut off mid-word at the list's edge. */
+.file-list-header.no-date-col,
+.no-date-col .file-row {
+  grid-template-columns: minmax(140px, 1fr) var(--col-size, 90px);
+}
+.file-list-header.no-date-col > :nth-child(3),
+.no-date-col .file-row > :nth-child(3) { display: none; }

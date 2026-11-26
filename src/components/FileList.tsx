@@ -1304,6 +1304,12 @@ export function FileList() {
     ['--col-size' as any]: `${columnWidths.size}px`,
     ['--col-modified' as any]: `${columnWidths.modified}px`,
   };
+  // A narrow list (a side panel open in a small window) drops the date
+  // column rather than slicing it off mid-word at the edge; each row's
+  // accessible label still reads the date. 140 = the name column's minimum
+  // (minmax in the grid), 12 = the rows' side margins.
+  const noDateCol = viewMode === 'details' && vp.width > 0 &&
+    vp.width < 140 + columnWidths.size + columnWidths.modified + 12;
 
   const showEmpty = !loading && !error && displayEntries.length === 0;
   const folderLabel = currentPath === '/' ? 'Macintosh HD' : currentPath.split('/').filter(Boolean).pop() ?? currentPath;
@@ -1312,6 +1318,7 @@ export function FileList() {
     'file-list',
     isIcons && 'icons-view',
     viewMode === 'list' && 'list-view',
+    noDateCol && 'no-date-col',
     dragActive && 'dragging',
     dropTarget?.kind === 'cwd' && 'bg-drop-target',
   ].filter(Boolean).join(' ');
@@ -1320,7 +1327,7 @@ export function FileList() {
     <>
       {viewMode === 'details' && (
         <div
-          className="file-list-header"
+          className={`file-list-header${noDateCol ? ' no-date-col' : ''}`}
           // Rows sit 6px in from each edge (.file-row margin); match it so
           // the column titles line up with the values beneath them.
           style={{ ...colVars, paddingLeft: 6, paddingRight: 6 + vp.scrollbar }}
