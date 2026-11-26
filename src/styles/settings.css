@@ -1,0 +1,241 @@
+/* ── Settings (SettingsModal.tsx) ───────────────────────────────────
+   A sidebar of panes on the left, grouped rows on the right, in the
+   manner of macOS System Settings. */
+
+.modal.settings-modal { width: 680px; padding: 0; }
+.settings-modal > .tool-head { padding: 16px 20px 10px; }
+.tool-window .modal.settings-modal > .tool-head { padding-left: 84px; }
+
+.settings-layout {
+  display: flex;
+  min-height: 430px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* The panes: one tab stop, ↑/↓ moves between them. */
+.settings-nav {
+  flex: none;
+  width: 156px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--border-subtle);
+}
+.settings-tab {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 9px;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: default;
+}
+.settings-tab:hover { background: var(--chrome-hover, var(--bg-hover)); }
+.settings-tab.on { background: var(--accent); color: var(--text-on-accent); }
+.settings-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-secondary) 16%, transparent);
+  color: var(--text-secondary);
+}
+.settings-tab.on .settings-tab-icon { background: rgba(255, 255, 255, 0.22); color: var(--text-on-accent); }
+
+.settings-pane {
+  flex: 1;
+  min-width: 0;
+  max-height: 560px;
+  overflow-y: auto;
+  padding: 14px 20px 18px;
+}
+
+/* ── Groups and rows ── */
+.set-group + .set-group { margin-top: 16px; }
+.set-group-title {
+  margin: 0 0 6px 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.set-card {
+  border-radius: 10px;
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 0.5px var(--border);
+}
+.set-group-hint {
+  margin: 6px 2px 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 38px;
+  padding: 7px 12px;
+}
+.set-row + .set-row { border-top: 1px solid var(--border-subtle); }
+.set-row-text { flex: 1; min-width: 0; }
+.set-label { display: block; font-size: 13px; color: var(--text-primary); }
+.set-row-hint {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+.set-control {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.set-inline { display: flex; align-items: center; gap: 8px; }
+.set-empty { padding: 12px; font-size: 12.5px; color: var(--text-muted); text-align: center; }
+
+.set-select { width: auto; min-width: 150px; padding-top: 4px; padding-bottom: 4px; font-size: 12.5px; }
+.set-select-sm { min-width: 110px; }
+.set-num { width: 90px; }
+.set-range { display: flex; align-items: center; gap: 10px; }
+.set-range input[type='range'] { width: 150px; }
+.set-value { min-width: 48px; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
+/* A macOS-style switch on a real checkbox (role="switch"). */
+.set-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 19px;
+  margin: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-secondary) 32%, transparent);
+  transition: background 0.15s;
+  cursor: default;
+}
+.set-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transition: transform 0.15s;
+}
+.set-switch:checked { background: var(--accent); }
+.set-switch:checked::after { transform: translateX(13px); }
+[data-input='keyboard'] .set-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .set-switch, .set-switch::after { transition: none; }
+}
+
+/* Segmented control. */
+.set-seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+}
+.set-seg-btn {
+  padding: 3px 11px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: default;
+}
+.set-seg-btn.on {
+  background: var(--seg-on, var(--bg-elevated, #fff));
+  box-shadow: var(--seg-on-shadow, 0 1px 2px rgba(0, 0, 0, 0.16));
+}
+
+/* Lists inside a group: pinned folders, launchers. */
+.set-list-row { gap: 10px; }
+.set-pin-icon { display: inline-flex; color: var(--accent); }
+.set-path, .set-code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.set-code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; }
+.set-icon-btns { gap: 4px; }
+.set-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-secondary);
+  cursor: default;
+}
+.set-icon-btn:hover:not(:disabled) { background: var(--chrome-hover, var(--bg-hover)); color: var(--text-primary); }
+.set-icon-btn.danger:hover:not(:disabled) { color: var(--danger); }
+.set-icon-btn:disabled { opacity: 0.3; }
+.set-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  opacity: 0.5;
+}
+.set-dot.on { background: #30d158; opacity: 1; }
+.set-tag {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  vertical-align: 1px;
+}
+.set-add { gap: 8px; }
+.set-add .modal-input { width: 130px; padding-top: 5px; padding-bottom: 5px; font-size: 12.5px; }
+.set-add .set-grow { flex: 1; width: auto; min-width: 0; }
+
+.set-ai { padding: 10px 12px; }
+.set-sig {
+  max-width: 120px;
+  max-height: 34px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #fff;
+  object-fit: contain;
+}
+
+/* Shortcuts. */
+.set-key-row { min-height: 32px; padding-top: 5px; padding-bottom: 5px; }
+.set-key-row .set-label { flex: 1; }
+.set-keys { display: flex; gap: 6px; }
+.set-keys kbd {
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-base, transparent);
+  box-shadow: 0 0 0 0.5px var(--border-strong, var(--border)), 0 1px 0 var(--border);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  text-align: center;
+  color: var(--text-secondary);
+}

@@ -204,12 +204,15 @@ interface TextStats {
 
 const readingTime = (m: number) => (m < 1 ? '< 1 min' : m < 60 ? `${Math.round(m)} min` : `${Math.floor(m / 60)} h ${Math.round(m % 60)} min`);
 
+/** Where Word Count remembers its word limit (Settings → Tools shows it). */
+export const WORD_LIMIT_KEY = 'wc_limit';
+
 export function TextStatsModal({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const addToast = useAppStore(s => s.addToast);
   const [stats, setStats] = useState<TextStats[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [limit, setLimit] = useState(() => { try { return Number(localStorage.getItem('wc_limit')) || 0; } catch { return 0; } });
-  useEffect(() => { try { localStorage.setItem('wc_limit', String(limit)); } catch { /* storage off */ } }, [limit]);
+  const [limit, setLimit] = useState(() => { try { return Number(localStorage.getItem(WORD_LIMIT_KEY)) || 0; } catch { return 0; } });
+  useEffect(() => { try { localStorage.setItem(WORD_LIMIT_KEY, String(limit)); } catch { /* storage off */ } }, [limit]);
 
   useEffect(() => {
     invoke<TextStats[]>('text_stats', { paths }).then(setStats).catch(e => setErr(String(e)));

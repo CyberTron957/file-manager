@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
+import { SIDEBAR_RESET_EVENT } from '../settingsSync';
 
 const KEY = 'fm.sidebarWidth.v1';
+/** Whether a width has been saved (Settings greys out Reset when not). */
+export function sidebarWidthSaved(): boolean {
+  return Object.keys(load()).length > 0;
+}
 
 type Saved = Partial<Record<string, number>>;
 
@@ -33,6 +38,16 @@ export function useSidebarWidth(
 
   const [width, setWidth] = useState(() => pick(layout));
   useEffect(() => setWidth(pick(layout)), [layout, pick]);
+
+  // Settings → Sidebar → Reset Width: forget every layout's width.
+  useEffect(() => {
+    const reset = () => {
+      try { localStorage.removeItem(KEY); } catch { /* nothing saved to forget */ }
+      setWidth(fallback);
+    };
+    window.addEventListener(SIDEBAR_RESET_EVENT, reset);
+    return () => window.removeEventListener(SIDEBAR_RESET_EVENT, reset);
+  }, [fallback]);
 
   const commit = useCallback((w: number) => {
     try {

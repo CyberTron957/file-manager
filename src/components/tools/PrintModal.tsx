@@ -25,7 +25,7 @@ interface Printer {
 interface Source { path: string; pdf: string | null; sizes: [number, number][]; warning: string | null; error: string | null }
 
 const TO_PDF = '\u0000pdf';
-const PREFS = 'fm.print.v1';
+export const PREFS = 'fm.print.v1';
 type Sides = 'off' | 'on' | 'hand';
 type Prefs = { printer?: string; paper?: string; gray?: boolean; quality?: string; sides?: Sides };
 

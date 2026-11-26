@@ -14,6 +14,7 @@ import { PdfEditor } from './tools/PdfEditor';
 import { MediaToolsModal } from './tools/MediaTools';
 import { PdfCompressModal, PdfCropModal, PdfExtractModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
 import { PrintModal } from './tools/PrintModal';
+import { SettingsModal } from './tools/SettingsModal';
 import { AiModal, AutoTagModal, FolderRulesModal, activityText } from './tools/AiTools';
 import {
   ArchiveInfoModal, BatchRenameModal, ChecksumsModal, CompareModal, CompressModal, DuplicatesModal, FindModal, MetaModal,
@@ -129,6 +130,7 @@ function DupesTool({ dir, onClose }: { dir: string; onClose: () => void }) {
 /** One tool dialog. */
 export function ToolModalView({ modal: toolModal, onClose: closeToolModal }: { modal: ToolModal; onClose: () => void }) {
   switch (toolModal.kind) {
+    case 'settings': return <SettingsModal initial={toolModal.tab} onClose={closeToolModal} />;
     case 'rename': return <BatchRenameModal paths={toolModal.paths} initial={toolModal.mode} onClose={closeToolModal} />;
     case 'image': return <ImageToolsModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'pdfExtract': return <PdfExtractModal path={toolModal.path} onClose={closeToolModal} />;

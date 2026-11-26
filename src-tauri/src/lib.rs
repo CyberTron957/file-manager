@@ -1,5 +1,6 @@
 mod ai;
 mod ai_tools;
+mod appmenu;
 mod archive;
 #[cfg(debug_assertions)]
 mod browser_bridge;
@@ -52,6 +53,7 @@ pub fn run() {
         .manage(WatchState::default())
         .manage(window::SharedClipboard::default())
         .manage(fs_cmd::FolderSizesState::default())
+        .manage(appmenu::MenuHandles::default())
         .setup(|app| {
             // Debug builds only: file-driven eval/snapshot loop for UI
             // automation (see debug.rs). Never compiled into release.
@@ -59,6 +61,10 @@ pub fn run() {
             debug::start_poller(app.handle().clone());
             // Folder Rules: sort new files in folders that have rules.
             rules::start(app.handle().clone());
+            // The menu bar: File, Edit, View, Go, Tools… (appmenu.rs).
+            if let Err(e) = appmenu::install(app.handle()) {
+                eprintln!("menu bar: {e}");
+            }
             // The configured window starts hidden (tauri.conf.json) so it can
             // be put where the user left the last one before it appears.
             #[allow(unused_mut)]
@@ -303,6 +309,9 @@ pub fn run() {
             system::choose_application,
             system::open_in_terminal,
             system::open_external,
+            // Menu bar
+            appmenu::menu_sync,
+            appmenu::menu_native_edit,
             // Windows & shared clipboard
             window::open_new_window,
             // Tool dialogs in their own windows

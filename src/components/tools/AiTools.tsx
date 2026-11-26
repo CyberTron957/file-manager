@@ -130,7 +130,7 @@ export function AiModal({ paths, folder, project, onClose }: { paths: string[]; 
 
 // ── Auto-Tag ────────────────────────────────────────────────
 
-const TAG_MEMORY = 'fm.ai.tags';
+export const TAG_MEMORY = 'fm.ai.tags';
 /** Tags Auto-Tag added before, newest first, so later runs reuse them. */
 function rememberedTags(): string[] {
   try { return JSON.parse(localStorage.getItem(TAG_MEMORY) ?? '[]') as string[]; } catch { return []; }

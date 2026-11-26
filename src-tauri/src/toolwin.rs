@@ -43,6 +43,8 @@ struct Slot {
     /// Bumped by every open, reveal and close, so a fade-out that finishes
     /// after the window was reused doesn't hide it.
     gen: u64,
+    /// Showing Settings, which there is only ever one of.
+    settings: bool,
 }
 
 static SLOTS: Mutex<BTreeMap<String, Slot>> = Mutex::new(BTreeMap::new());
@@ -154,6 +156,22 @@ pub fn tool_window_open(app: AppHandle, parent: String, payload: String) -> Resu
         .get_webview_window(&parent)
         .ok_or_else(|| format!("no window {parent}"))?;
     hook_parent(&app, &parent_win);
+    // Settings is one window: ⌘, while it's open brings it forward (on the
+    // pane asked for) instead of opening another.
+    let is_settings = serde_json::from_str::<serde_json::Value>(&payload)
+        .ok()
+        .and_then(|v| v["modal"]["kind"].as_str().map(|k| k == "settings"))
+        .unwrap_or(false);
+    if is_settings {
+        let open = slots().iter().find(|(_, s)| s.busy && s.settings).map(|(l, _)| l.clone());
+        if let Some(label) = open {
+            if let Some(w) = app.get_webview_window(&label) {
+                app.emit_to(label.as_str(), "tool:show", payload).map_err(|e| e.to_string())?;
+                let _ = w.set_focus();
+                return Ok(());
+            }
+        }
+    }
     let free = slots().iter().find(|(_, s)| !s.busy).map(|(l, _)| l.clone());
     let label = match free {
         Some(l) => l,
@@ -163,6 +181,7 @@ pub fn tool_window_open(app: AppHandle, parent: String, payload: String) -> Resu
         let mut g = slots();
         let s = g.get_mut(&label).ok_or("the tool window closed")?;
         s.busy = true;
+        s.settings = is_settings;
         s.parent = Some(parent);
         s.large = false;
         s.placed = None;
@@ -256,6 +275,7 @@ pub fn tool_window_close(app: AppHandle, window: WebviewWindow) {
         let other_free = g.iter().any(|(l, s)| l != &label && !s.busy);
         let Some(s) = g.get_mut(&label) else { return };
         s.busy = false;
+        s.settings = false;
         s.pending = None;
         s.large = false;
         s.placed = None;

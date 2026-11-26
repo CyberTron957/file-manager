@@ -386,8 +386,12 @@ export interface ArchiveAnalysis {
   files: [string, number][];
 }
 
+/** The panes of the Settings window. */
+export type SettingsTab = 'general' | 'view' | 'sidebar' | 'terminal' | 'ai' | 'tools' | 'shortcuts';
+
 /** Which tool dialog is open; `null` when none. */
 export type ToolModal =
+  | { kind: 'settings'; tab?: SettingsTab }
   | { kind: 'rename'; paths: string[]; mode?: 'ai' }
   | { kind: 'image'; paths: string[] }
   | { kind: 'pdfExtract'; path: string }

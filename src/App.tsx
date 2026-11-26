@@ -24,6 +24,8 @@ import { GitPanel }         from './components/GitPanel';
 import { ProfilesModal }    from './components/AgentMenu';
 import { ToolModals } from './components/ToolModals';
 import { PRINTABLE_EXTS } from './components/tools/PrintModal';
+import { useMenuBar } from './menuBar';
+import { useSettingsListener } from './settingsSync';
 import './styles/index.css';
 
 /** Sidebar resize bounds, and the width its divider snaps back to. */
@@ -261,6 +263,11 @@ export default function App() {
 
   // Every modal traps focus, closes on Escape and hands focus back.
   useModalFocus();
+
+  // The macOS menu bar acts on this window while it's in front, and
+  // changes made in Settings reach it.
+  useMenuBar({ newItem: setNewItemModal });
+  useSettingsListener();
 
   // Global keyboard shortcuts
   useEffect(() => {

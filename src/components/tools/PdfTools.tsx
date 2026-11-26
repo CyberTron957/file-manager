@@ -448,7 +448,7 @@ export function PdfStampModal({ path, onClose, initial }: { path: string; onClos
 
 // ── Sign ────────────────────────────────────────────────────
 
-const SIG_KEY = 'filemanager_signature';
+export const SIG_KEY = 'filemanager_signature';
 const SCRIPT_FONTS = ['Snell Roundhand', 'Bradley Hand', 'Apple Chancery', 'Noteworthy', 'Zapfino'];
 
 function readSaved(): string | null {
