@@ -267,8 +267,8 @@ export function Toolbar() {
         >
           <span className="git-branch-label">
             {gitDetached ? 'detached' : gitBranch}
-            {gitAhead > 0 && `↑${gitAhead}`}
-            {gitBehind > 0 && `↓${gitBehind}`}
+            {gitAhead > 0 && ` ↑${gitAhead}`}
+            {gitBehind > 0 && ` ↓${gitBehind}`}
           </span>
         </button>
       )}

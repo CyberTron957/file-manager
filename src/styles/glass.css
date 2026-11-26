@@ -134,6 +134,17 @@ body,
 .toolbar-title-input { border-radius: var(--pill); padding: 5px 12px; }
 .toolbar-branch { border-radius: var(--pill); }
 
+/* Narrow windows: the folder name keeps the room. The gap tightens here
+   (index.css's narrow rule loses to the gap above), and the branch chip
+   steps aside — the status bar still names the branch and the Git button
+   still opens the panel. */
+@media (max-width: 900px) {
+  .toolbar { gap: 6px; }
+}
+@media (max-width: 820px) {
+  .toolbar .toolbar-branch { display: none; }
+}
+
 /* Segmented controls only — they really are one control. */
 .toolbar-nav,
 .view-toggle {
