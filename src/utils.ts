@@ -218,6 +218,8 @@ export function isArchiveName(name: string): boolean {
  * prefix. Returns null when the path isn't inside a browsable archive.
  */
 export function archiveSplit(path: string): { archive: string; inner: string } | null {
+  // A zip on a server is a file there, not a folder to browse.
+  if (path.startsWith('/@remote/')) return null;
   const parts = path.split('/');
   for (let i = 1; i < parts.length; i++) {
     if (isArchiveName(parts[i])) {

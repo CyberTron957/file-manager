@@ -22,6 +22,7 @@ import { previewTarget } from './store/selectors';
 import { ICON_SIZE_MAX, ICON_SIZE_MIN, ICON_SIZE_STEP } from './store/settings';
 import type { GroupBy, SortCol } from './types';
 import { archiveSplit } from './utils';
+import { isRemote } from './remote';
 import { copyPaths } from './components/tools/FileTools';
 import { PRINTABLE_EXTS } from './components/tools/PrintModal';
 
@@ -41,6 +42,9 @@ export function menuStateFor(s: AppState): MenuSync {
   const sel = s.selected.size;
   const icons = s.viewMode === 'icons';
   const inArchive = archiveSplit(s.currentPath) !== null;
+  // On a server: files can be opened, renamed, copied, moved and deleted;
+  // the tools that read or rewrite files on this Mac's disk can't run there.
+  const onServer = isRemote(s.currentPath);
   const selFiles = s.entries.filter(e => s.selected.has(e.path) && !e.is_dir);
   const first = [...s.selected][0];
 
@@ -59,18 +63,20 @@ export function menuStateFor(s: AppState): MenuSync {
   for (const c of SORT_IDS) checks[`sort_${c}`] = s.sortCol === c;
   for (const g of GROUP_IDS) checks[`group_${g}`] = s.groupBy === g;
 
-  const folderTools = !inArchive && !!s.currentPath;
+  const folderTools = !inArchive && !onServer && !!s.currentPath;
+  const fileTools = !inArchive && !onServer;
   const enabled: Record<string, boolean> = {
     back: s.historyIndex > 0,
     forward: s.historyIndex < s.history.length - 1,
-    up: !!s.currentPath && s.currentPath !== '/',
+    up: !!s.currentPath && s.currentPath !== '/' && !/^\/@remote\/[^/]+$/.test(s.currentPath),
     open: sel > 0,
+    open_terminal: !onServer,
     quick_look: s.previewOpen || !!previewTarget(s),
     get_info: sel > 0 || !!s.propertiesPath,
     rename: sel === 1 && !inArchive,
-    compress: sel > 0 && !inArchive,
+    compress: sel > 0 && fileTools,
     zip_submit: folderTools,
-    print: selFiles.some(f => PRINTABLE_EXTS.has(f.ext)),
+    print: !onServer && selFiles.some(f => PRINTABLE_EXTS.has(f.ext)),
     trash: sel > 0 && !inArchive,
     new_folder: !inArchive,
     new_file: !inArchive,
@@ -95,9 +101,9 @@ export function menuStateFor(s: AppState): MenuSync {
     tool_ask: folderTools,
     tool_explain: folderTools,
     tool_rules: folderTools,
-    tool_rename_batch: sel > 0 && !inArchive,
-    tool_smart_rename: sel > 0 && !inArchive,
-    tool_auto_tag: selFiles.length > 0 && !inArchive,
+    tool_rename_batch: sel > 0 && fileTools,
+    tool_smart_rename: sel > 0 && fileTools,
+    tool_auto_tag: selFiles.length > 0 && fileTools,
   };
 
   const labels: Record<string, string> = {
@@ -237,6 +243,7 @@ export function runMenu(id: string, host: MenuHost): void {
     case 'go_downloads': void home().then(h => s.navigate(`${h}/Downloads`)); return;
     case 'go_applications': void s.navigate('/Applications'); return;
     case 'go_to_folder': global.__editPath?.(); return;
+    case 'connect_server': s.openToolModal({ kind: 'connectServer' }); return;
 
     // ── Tools ──
     case 'tool_space': s.openToolModal({ kind: 'spaceUsage', dir }); return;

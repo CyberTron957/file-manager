@@ -383,6 +383,8 @@ function SidebarPane() {
   const places: [string, string][] = [
     ...(quickLocations.length ? quickLocations.map(l => [l.icon, l.name] as [string, string]) : BUILT_IN),
     ['volumes', 'Other disks'],
+    ['cloud', 'Cloud storage'],
+    ['servers', 'Servers'],
   ];
   const show = (key: string, on: boolean) => {
     const rest = usePrefs.getState().sidebarHidden.filter(h => h !== key);

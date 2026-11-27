@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { IN_TAURI } from '../glass';
 import { toggleSplit, useAppStore, usePanes } from '../store';
+import { displayName } from '../remote';
 import { AgentMenu } from './AgentMenu';
 import { FileIcon } from './FileIcon';
 import { fileTypeForName } from '../utils';
@@ -14,8 +15,7 @@ import { looksLikeDescription } from '../smartFind';
 /** Folder name used as the Finder-style window title. */
 function dirTitle(path: string): string {
   if (!path || path === '/') return 'Macintosh HD';
-  const parts = path.split('/').filter(Boolean);
-  return parts[parts.length - 1] ?? '/';
+  return displayName(path, useAppStore.getState().remotes);
 }
 
 /** Subfolder and file names per folder, for the life of one edit. */

@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { AiAgent, AiAnswer, ChatGptStatus, CompressResult, DuplicateGroup, RenameResult, ToolModal } from '../../types';
 import type { SliceCreator } from '../types';
 import { archiveSplit, formatSize } from '../../utils';
+import { isRemote } from '../../remote';
 import { wfOrder, wfPassThrough } from '../workflow';
 import { convertToPdf } from '../../markdown';
 
@@ -282,8 +283,8 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
         }
         return;
       }
-      // Archives are virtual — no real subtree to measure.
-      if (!path || archiveSplit(path)) {
+      // Archives are virtual, and walking a server would be far too slow.
+      if (!path || archiveSplit(path) || isRemote(path)) {
         ++sizesSeq;
         set({ folderSizes: {}, folderSizesFor: path });
         return;

@@ -322,6 +322,7 @@ pub fn run() {
             // Sidebar locations
             locations::get_quick_locations,
             locations::get_volumes,
+            locations::get_cloud_locations,
             locations::get_home_dir,
             locations::eject_volume,
             // External applications

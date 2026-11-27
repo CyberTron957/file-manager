@@ -1,7 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from '../store';
+import { KIND_LABELS, MOUNTED_KINDS, REMOTE_ROOT, type RemoteConnection } from '../remote';
+import '../styles/remote.css';
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import { copyPaths } from './tools/FileTools';
 import { setPrefs, usePrefs } from '../prefs';
@@ -56,6 +59,21 @@ const locationIcons: Record<string, React.ReactElement> = {
       <path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
     </svg>
   ),
+  cloud: (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M19.35 10.04A7.49 7.49 0 0012 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 000 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z"/>
+    </svg>
+  ),
+  icloud: (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M19.35 10.04A7.49 7.49 0 0012 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 000 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z"/>
+    </svg>
+  ),
+  server: (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd">
+      <path d="M5 3h14a2 2 0 012 2v4a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2zm0 10h14a2 2 0 012 2v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4a2 2 0 012-2zm2-6.5a1 1 0 100 2 1 1 0 000-2zm0 10a1 1 0 100 2 1 1 0 000-2z"/>
+    </svg>
+  ),
 };
 
 /**
@@ -73,6 +91,9 @@ const iconColors: Record<string, string> = {
   movies:    '#FF9F0A',
   folder:    'var(--accent)',
   drive:     'var(--text-muted)',
+  icloud:    '#3D9DF3',
+  cloud:     '#5AC8FA',
+  server:    'var(--text-muted)',
 };
 
 type Place = { name: string; path: string; icon: string };
@@ -170,10 +191,66 @@ function SidebarMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   );
 }
 
+interface ServerMenuAt { x: number; y: number; server: RemoteConnection; keyboard?: boolean }
+
+/** Right-click on a saved server: connect, edit its details, or forget it. */
+function ServerMenu({ at, onClose }: { at: ServerMenuAt; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useMenuKeyboard(ref, true, { focusFirst: at.keyboard, label: `${at.server.name} actions` });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && (el.offsetWidth !== size.w || el.offsetHeight !== size.h)) setSize({ w: el.offsetWidth, h: el.offsetHeight });
+  });
+  useEffect(() => {
+    const down = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+    window.addEventListener('mousedown', down, true);
+    window.addEventListener('keydown', key, true);
+    window.addEventListener('blur', onClose);
+    return () => {
+      window.removeEventListener('mousedown', down, true);
+      window.removeEventListener('keydown', key, true);
+      window.removeEventListener('blur', onClose);
+    };
+  }, [onClose]);
+  const st = useAppStore.getState();
+  const { id, name, kind } = at.server;
+  const run = (fn: () => unknown) => () => { onClose(); void fn(); };
+  const item = (label: string, icon: string, fn: () => unknown, danger?: boolean) => (
+    <div className={`ctx-item${danger ? ' danger' : ''}`} onClick={run(fn)}>
+      <span className="ctx-item-icon"><MenuIcon d={icon} /></span>
+      {label}
+    </div>
+  );
+  const style: React.CSSProperties = {
+    left: Math.max(8, Math.min(at.x, window.innerWidth - (size.w || 220) - 8)),
+    top: Math.max(8, Math.min(at.y, window.innerHeight - (size.h || 200) - 8)),
+  };
+  return createPortal(
+    <div ref={ref} className="context-menu" style={style} tabIndex={-1} onContextMenu={e => e.preventDefault()}>
+      {item('Connect', 'M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z', () => st.openRemote(id))}
+      {item('Open in New Tab', 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z', () => st.openRemote(id, { newTab: true }))}
+      <div className="ctx-separator" />
+      {item('Edit…', 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
+        () => st.openToolModal({ kind: 'connectServer', edit: id }))}
+      {!MOUNTED_KINDS.has(kind) && item('Disconnect', 'M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z',
+        () => invoke('remote_disconnect', { id }))}
+      <div className="ctx-separator" />
+      {item(`Remove “${name}”`, 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+        () => st.forgetRemote(id), true)}
+    </div>,
+    document.body,
+  );
+}
+
 export function Sidebar({ sidebarWidth }: SidebarProps) {
   const quickLocations = useAppStore(s => s.quickLocations);
   const volumes = useAppStore(s => s.volumes);
   const customLocations = useAppStore(s => s.customLocations);
+  const cloudLocations = useAppStore(s => s.cloudLocations);
+  const remotes = useAppStore(s => s.remotes);
+  const connectingRemote = useAppStore(s => s.connectingRemote);
   const currentPath = useAppStore(s => s.currentPath);
   const navigate = useAppStore(s => s.navigate);
   const unpinFromSidebar = useAppStore(s => s.unpinFromSidebar);
@@ -190,13 +267,31 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
     ...(hidden.includes('volumes') ? [] : volumes),
   ];
 
+  const cloud = hidden.includes('cloud') ? [] : cloudLocations;
+  const showServers = !hidden.includes('servers');
+  // Saved servers changed (here, or in another window or a dialog window).
+  useEffect(() => {
+    const un = listen('remotes-changed', () => {
+      const st = useAppStore.getState();
+      void st.loadRemotes();
+      void invoke<typeof volumes>('get_volumes').then(v => useAppStore.setState({ volumes: v } as never)).catch(() => {});
+    });
+    return () => { void un.then(f => f()).catch(() => {}); };
+  }, []);
+
   // One Tab stop for the whole sidebar (the current location, else the first
   // item); arrows move between items, like Finder's sidebar.
-  const all = [...favorites, ...customLocations, ...locations];
+  const all = [...favorites, ...customLocations, ...cloud, ...locations];
   const tabStop = all.some(l => l.path === currentPath) ? currentPath : all[0]?.path;
 
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const closeMenu = React.useCallback(() => setMenu(null), []);
+  const [serverMenu, setServerMenu] = useState<ServerMenuAt | null>(null);
+  const closeServerMenu = React.useCallback(() => setServerMenu(null), []);
+  const openRemote = useAppStore(s => s.openRemote);
+  const openToolModal = useAppStore(s => s.openToolModal);
+  const serverOf = (path: string) => (path.startsWith(REMOTE_ROOT + '/') ? path.slice(REMOTE_ROOT.length + 1).split('/')[0] : null);
+  const browsingServer = serverOf(currentPath);
   const kindOf = (path: string): PlaceKind =>
     customLocations.some(l => l.path === path) ? 'pinned' : locations.some(l => l.path === path) ? 'volume' : 'favorite';
 
@@ -205,6 +300,13 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
     if (!target.classList.contains('sidebar-link')) return;
     // The keyboard's own menu key (or ⇧F10) opens the place's menu.
     if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      const server = remotes.find(r => r.id === target.dataset.server);
+      if (server) {
+        e.preventDefault();
+        const r = target.getBoundingClientRect();
+        setServerMenu({ x: r.left + 12, y: r.bottom, server, keyboard: true });
+        return;
+      }
       const place = all.find(l => l.path === (target.closest('[data-drop-path]') as HTMLElement | null)?.dataset.dropPath);
       if (!place) return;
       e.preventDefault();
@@ -285,10 +387,55 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
     </div>
   );
 
-  const section = (id: string, label: string, items: React.ReactNode) => (
+  const section = (id: string, label: string, items: React.ReactNode, add?: React.ReactNode) => (
     <div className="sidebar-section" role="group" aria-labelledby={id}>
-      <div className="sidebar-label" id={id}>{label}</div>
+      {add
+        ? <div className="sidebar-label-row"><div className="sidebar-label" id={id}>{label}</div>{add}</div>
+        : <div className="sidebar-label" id={id}>{label}</div>}
       {items}
+    </div>
+  );
+
+  // A saved server: click to connect (a share mounts and opens under
+  // Locations); right-click to edit or remove it.
+  const renderServer = (r: RemoteConnection) => {
+    const here = browsingServer === r.id;
+    return (
+      <div
+        key={r.id}
+        className={['sidebar-item', here && 'active', connectingRemote === r.id && 'connecting', serverMenu?.server.id === r.id && 'ctx-target'].filter(Boolean).join(' ')}
+        onClick={() => void openRemote(r.id)}
+        onContextMenu={e => {
+          e.preventDefault();
+          e.stopPropagation();
+          setServerMenu({ x: e.clientX, y: e.clientY, server: r });
+        }}
+        title={`${r.name} (${KIND_LABELS[r.kind]}${r.host ? `, ${r.host}` : ''})`}
+      >
+        <button
+          type="button"
+          className="sidebar-link"
+          tabIndex={-1}
+          data-server={r.id}
+          aria-current={here ? 'page' : undefined}
+          aria-busy={connectingRemote === r.id || undefined}
+        >
+          <span className="sidebar-icon" aria-hidden="true" style={{ color: iconColors[r.kind === 's3' ? 'cloud' : 'server'] }}>
+            {locationIcons[r.kind === 's3' ? 'cloud' : 'server']}
+          </span>
+          <span className="sidebar-name">{r.name}</span>
+        </button>
+      </div>
+    );
+  };
+  const connectItem = (
+    <div key="connect" className="sidebar-item muted" onClick={() => openToolModal({ kind: 'connectServer' })} title="Connect to Server (⇧⌘K)">
+      <button type="button" className="sidebar-link" tabIndex={-1}>
+        <span className="sidebar-icon" aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" /></svg>
+        </span>
+        <span className="sidebar-name">Connect to Server…</span>
+      </button>
     </div>
   );
 
@@ -303,9 +450,20 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
         section('sb-favorites', 'Favorites', favorites.map(loc => renderItem(loc)))}
       {customLocations.length > 0 &&
         section('sb-pinned', 'Pinned', customLocations.map(loc => renderItem(loc, true)))}
+      {cloud.length > 0 &&
+        section('sb-cloud', 'Cloud', cloud.map(loc => renderItem(loc)))}
       {locations.length > 0 &&
         section('sb-locations', 'Locations', locations.map(loc => renderItem(loc)))}
+      {showServers &&
+        section('sb-servers', 'Servers', remotes.length ? remotes.map(renderServer) : connectItem,
+          remotes.length > 0 && (
+            <button type="button" className="sidebar-add" title="Connect to Server (⇧⌘K)" aria-label="Connect to Server"
+              onClick={() => openToolModal({ kind: 'connectServer' })}>
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" /></svg>
+            </button>
+          ))}
       {menu && <SidebarMenu at={menu} onClose={closeMenu} />}
+      {serverMenu && <ServerMenu at={serverMenu} onClose={closeServerMenu} />}
     </nav>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useAppStore } from '../store';
+import { displayName } from '../remote';
 
 /**
  * Explorer-style tab strip. Each tab owns its path + history; the fs slice's
@@ -7,6 +8,7 @@ import { useAppStore } from '../store';
  */
 export function TabBar() {
   const tabs = useAppStore(s => s.tabs);
+  const remotes = useAppStore(s => s.remotes);
   const activeTabId = useAppStore(s => s.activeTabId);
   const activateTab = useAppStore(s => s.activateTab);
   const closeTab = useAppStore(s => s.closeTab);
@@ -31,8 +33,7 @@ export function TabBar() {
 
   const labelFor = (path: string) => {
     if (path === '/' || !path) return '/';
-    const parts = path.split('/').filter(Boolean);
-    return parts[parts.length - 1] ?? path;
+    return displayName(path, remotes);
   };
 
   // Tabs are one Tab stop; ←/→ (and Home/End) switch between them, Delete

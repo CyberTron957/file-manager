@@ -189,6 +189,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         Item("go_applications", "Applications", Some("Shift+Cmd+A")),
         Sep,
         Item("go_to_folder", "Go to Folder…", Some("Cmd+L")),
+        Item("connect_server", "Connect to Server…", Some("Shift+Cmd+K")),
     ])?;
 
     let tools = submenu(app, h, "Tools", vec![

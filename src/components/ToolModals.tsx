@@ -1,3 +1,4 @@
+import { ConnectServerModal, ConfirmDeleteModal } from './tools/ConnectServer';
 import { useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
@@ -138,6 +139,8 @@ export function ToolModalView({ modal: toolModal, onClose: closeToolModal }: { m
     case 'checksums': return <ChecksumsModal path={toolModal.path} onClose={closeToolModal} />;
     case 'secureDelete': return <SecureDeleteModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'confirmTrash': return <ConfirmTrashModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'confirmDelete': return <ConfirmDeleteModal paths={toolModal.paths} onClose={closeToolModal} />;
+    case 'connectServer': return <ConnectServerModal edit={toolModal.edit} error={toolModal.error} onClose={closeToolModal} />;
     case 'print': return <PrintModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'compress': return <CompressModal paths={toolModal.paths} submit={toolModal.submit} onClose={closeToolModal} />;
     case 'archiveInfo': return <ArchiveInfoModal path={toolModal.path} onClose={closeToolModal} />;

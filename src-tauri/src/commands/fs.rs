@@ -95,6 +95,9 @@ pub fn parent_path(path: String) -> String {
 #[tauri::command]
 pub async fn get_item_info(path: String) -> Result<ItemInfo, String> {
     blocking(move || {
+        if crate::remote::is_remote(&path) {
+            return crate::remote::item_info(&path);
+        }
         let p = Path::new(&path);
         let meta = fs::metadata(p).map_err(|e| e.to_string())?;
         let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -128,6 +131,11 @@ pub async fn get_total_size(paths: Vec<String>) -> Result<u64, String> {
     blocking(move || {
         let mut total = 0u64;
         for p in paths {
+            if crate::remote::is_remote(&p) {
+                // Files only: walking server folders for a total is too slow.
+                total += crate::remote::item_info(&p).map(|i| if i.is_dir { 0 } else { i.size }).unwrap_or(0);
+                continue;
+            }
             let path = Path::new(&p);
             if path.is_dir() {
                 total += compute_dir_size(path);

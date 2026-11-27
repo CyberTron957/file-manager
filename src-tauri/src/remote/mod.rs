@@ -476,6 +476,28 @@ pub fn remove_tree(b: &dyn Backend, path: &str) -> Result<(), String> {
     }
 }
 
+/// Get Info for a server item. Folder sizes aren't totted up (it would
+/// mean listing everything under them).
+pub fn item_info(path: &str) -> Result<crate::models::ItemInfo, String> {
+    with(path, |b, inner| {
+        let it = if inner == "/" {
+            Item { name: base_name(path), is_dir: true, ..Default::default() }
+        } else {
+            b.stat(inner)?.ok_or_else(|| format!("\"{}\" isn't there any more", base_name(inner)))?
+        };
+        Ok(crate::models::ItemInfo {
+            name: if inner == "/" { connection(&split(path).unwrap().0).map(|c| c.name).unwrap_or(it.name.clone()) } else { it.name.clone() },
+            path: path.to_string(),
+            is_dir: it.is_dir,
+            size: it.size,
+            modified: it.modified,
+            created: 0,
+            permissions: String::new(),
+            ext: if it.is_dir { String::new() } else { ext_of(&it.name) },
+        })
+    })
+}
+
 /// Fetches a server file into the cache, unless the copy there is current,
 /// and returns where it is. `max` refuses anything bigger (previews).
 pub fn fetch(path: &str, max: Option<u64>) -> Result<String, String> {
@@ -537,8 +559,20 @@ pub struct Opened {
 /// Connects with the details from the Connect to Server dialog and, once
 /// that works, saves them. `secret: None` keeps a saved secret; `Some("")`
 /// clears it. `trust` accepts an SFTP server's fingerprint on first use.
+/// Every window's sidebar reloads its servers on this.
+fn tell_windows(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let _ = app.emit("remotes-changed", ());
+}
+
 #[tauri::command]
-pub async fn remote_open(conn: Connection, secret: Option<String>, trust: Option<String>) -> Result<Opened, String> {
+pub async fn remote_open(app: tauri::AppHandle, conn: Connection, secret: Option<String>, trust: Option<String>) -> Result<Opened, String> {
+    let opened = remote_open_sync(conn, secret, trust).await?;
+    tell_windows(&app);
+    Ok(opened)
+}
+
+async fn remote_open_sync(conn: Connection, secret: Option<String>, trust: Option<String>) -> Result<Opened, String> {
     blocking(move || {
         if !KINDS.contains(&conn.kind.as_str()) {
             return Err(format!("Unknown kind of server: {}", conn.kind));
@@ -599,13 +633,16 @@ pub fn remote_disconnect(id: String) {
 
 /// Forgets a saved server and its secret.
 #[tauri::command]
-pub fn remote_remove(id: String) -> Result<(), String> {
-    let _g = lock(&CONFIG_LOCK);
-    let list: Vec<Connection> = load_connections().into_iter().filter(|c| c.id != id).collect();
-    save_connections(&list)?;
+pub fn remote_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    {
+        let _g = lock(&CONFIG_LOCK);
+        let list: Vec<Connection> = load_connections().into_iter().filter(|c| c.id != id).collect();
+        save_connections(&list)?;
+    }
     secrets::delete(&id);
     forget_live(&id);
     let _ = std::fs::remove_dir_all(dirs().cache.join(&id));
+    tell_windows(&app);
     Ok(())
 }
 

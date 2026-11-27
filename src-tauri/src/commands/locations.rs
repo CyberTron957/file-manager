@@ -123,6 +123,53 @@ fn get_volumes_sync() -> Vec<QuickLocation> {
     locs
 }
 
+/// iCloud Drive and the folders cloud apps keep in ~/Library/CloudStorage
+/// (Google Drive, Dropbox, OneDrive, Box…), for the sidebar's Cloud section.
+#[tauri::command]
+pub fn get_cloud_locations() -> Vec<QuickLocation> {
+    let home = dirs_home();
+    let mut out = Vec::new();
+    let icloud = format!("{home}/Library/Mobile Documents/com~apple~CloudDocs");
+    if Path::new(&icloud).is_dir() {
+        out.push(QuickLocation { name: "iCloud Drive".into(), path: icloud, icon: "icloud".into() });
+    }
+    let mut dirs: Vec<(String, String)> = fs::read_dir(format!("{home}/Library/CloudStorage"))
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| (e.file_name().to_string_lossy().to_string(), e.path().to_string_lossy().to_string()))
+                .filter(|(n, _)| !n.starts_with('.'))
+                .collect()
+        })
+        .unwrap_or_default();
+    dirs.sort();
+    let names: Vec<String> = dirs.iter().map(|(n, _)| n.clone()).collect();
+    for (n, path) in dirs {
+        out.push(QuickLocation { name: cloud_name(&n, &names), path, icon: "cloud".into() });
+    }
+    out
+}
+
+/// "GoogleDrive-me@example.com" → "Google Drive"; the account is added only
+/// when the same service is there twice.
+fn cloud_name(dir: &str, all: &[String]) -> String {
+    let (provider, account) = dir.split_once('-').unwrap_or((dir, ""));
+    let label = match provider {
+        "GoogleDrive" => "Google Drive",
+        "OneDrive" => "OneDrive",
+        "Dropbox" => "Dropbox",
+        "Box" => "Box",
+        p => p,
+    };
+    let twice = all.iter().filter(|n| n.split_once('-').map_or(n.as_str(), |x| x.0) == provider).count() > 1;
+    let business = !account.is_empty() && !matches!(account, "Personal" | "Box") && !account.contains('@');
+    if twice || (business && provider == "OneDrive") {
+        if account.is_empty() { label.to_string() } else { format!("{label} ({account})") }
+    } else {
+        label.to_string()
+    }
+}
+
 #[tauri::command]
 pub fn get_home_dir() -> String {
     dirs_home()
@@ -163,6 +210,17 @@ mod tests {
         std::os::unix::fs::symlink("/tmp", dir.path().join("Elsewhere")).unwrap();
         std::os::unix::fs::symlink("/", dir.path().join("Work SSD")).unwrap();
         assert_eq!(boot_volume_entry(dir.path()).as_deref(), Some("Work SSD"));
+    }
+
+    #[test]
+    fn cloud_folders_get_plain_names() {
+        let all = vec!["Dropbox".to_string(), "GoogleDrive-me@example.com".to_string(), "OneDrive-Personal".to_string()];
+        assert_eq!(cloud_name("GoogleDrive-me@example.com", &all), "Google Drive");
+        assert_eq!(cloud_name("Dropbox", &all), "Dropbox");
+        assert_eq!(cloud_name("OneDrive-Personal", &all), "OneDrive");
+        assert_eq!(cloud_name("OneDrive-Contoso", &all), "OneDrive (Contoso)");
+        let two = vec!["GoogleDrive-a@x.com".to_string(), "GoogleDrive-b@x.com".to_string()];
+        assert_eq!(cloud_name("GoogleDrive-b@x.com", &two), "Google Drive (b@x.com)");
     }
 
     #[test]

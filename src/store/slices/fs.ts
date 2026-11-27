@@ -3,6 +3,7 @@ import type { FileEntry, DirListing } from '../../types';
 import type { SliceCreator } from '../types';
 import { usePrefs } from '../../prefs';
 import { uniqueName, joinPath, isArchiveName, archiveSplit, friendlyOpenError, formatSize } from '../../utils';
+import { isRemote, remoteSplit } from '../../remote';
 
 /**
  * Bumped on every navigation — and only navigation. A listing that resolves
@@ -57,6 +58,15 @@ export function __resetFsSequencing() {
   }
 }
 
+/** Files this big say they're downloading before they open. */
+const SLOW_FETCH_BYTES = 8 * 1024 * 1024;
+
+/** A local copy of a server file (the cache keeps it until it changes there). */
+async function fetchRemote(path: string, size: number, toast: (m: string, k: 'info') => void): Promise<string> {
+  if (size > SLOW_FETCH_BYTES) toast(`Downloading “${path.split('/').pop()}”…`, 'info');
+  return invoke<string>('remote_fetch', { path, maxBytes: null });
+}
+
 export interface FsSlice {
   currentPath: string;
   history: string[];
@@ -83,6 +93,8 @@ export interface FsSlice {
   trashSelected: () => Promise<void>;
   /** Trash specific paths (undoable); resolves to how many went. */
   trashPaths: (paths: string[]) => Promise<number>;
+  /** Delete server items for good (servers have no Trash); resolves to how many went. */
+  deleteRemote: (paths: string[]) => Promise<number>;
   /** Go to the item's folder and select it. */
   revealPath: (path: string) => Promise<void>;
   /** Compresses the selection (or `paths`) into an archive in `destDir` — zip by default, or "7z" / "tar.gz". */
@@ -154,7 +166,8 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
       get().syncActiveTab();
       // Live refresh watches the browsed directory. Archive paths aren't real
       // directories, so the command rejects them and the catch swallows it.
-      fire('watch_dir', { path: listing.path });
+      // Servers aren't watched: they're refreshed after each change made here.
+      if (!isRemote(listing.path)) fire('watch_dir', { path: listing.path });
       // Git badges/branch: resolves the repo (or clears git state) in one call.
       void get().syncGitFor(listing.path);
       // Recursive sizes for the size column run behind the listing.
@@ -205,6 +218,8 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
   goUp: () => {
     const { currentPath, navigate } = get();
     if (!currentPath || currentPath === '/') return;
+    // A server's top folder has nothing above it.
+    if (remoteSplit(currentPath)?.inner === '/') return;
     const parts = currentPath.split('/').filter(Boolean);
     if (!parts.length) return;
     parts.pop();
@@ -250,18 +265,20 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
   openPath: async (path) => {
     const { entries, navigate, addToast } = get();
     const item = entries.find(e => e.path === path);
-    // Folders and browsable archives both navigate in.
-    if (item?.is_dir || (item && isArchiveName(item.name))) { navigate(path); return; }
+    // Folders and browsable archives both navigate in (not archives on a server).
+    if (item?.is_dir || (item && isArchiveName(item.name) && !isRemote(path))) { navigate(path); return; }
     try {
       // A path inside an archive isn't real: extract the member to a temp
-      // file and open that.
+      // file and open that. A server file is fetched to the cache first.
       const inside = archiveSplit(path);
       const target = inside
         ? await invoke<string>('extract_archive_member', {
             archivePath: inside.archive,
             innerPath: inside.inner,
           })
-        : path;
+        : isRemote(path)
+          ? await fetchRemote(path, item?.size ?? 0, addToast)
+          : path;
       await invoke('open_file', { path: target });
     } catch (e) {
       addToast(friendlyOpenError(path, e, item?.is_symlink ?? false), 'error');
@@ -276,14 +293,15 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
     const paths = [...selected];
     const primary = cursorPath && selected.has(cursorPath) ? cursorPath : paths[0];
     const primaryEntry = entries.find(e => e.path === primary);
-    if (primaryEntry?.is_dir || (primaryEntry && isArchiveName(primaryEntry.name))) {
+    const browsable = (e: FileEntry) => e.is_dir || (isArchiveName(e.name) && !isRemote(e.path));
+    if (primaryEntry && browsable(primaryEntry)) {
       navigate(primary);
       return;
     }
 
     const files = paths.filter(p => {
       const e = entries.find(x => x.path === p);
-      return e && !e.is_dir && !isArchiveName(e.name);
+      return e && !browsable(e);
     });
     if (files.length > MAX_BULK_OPEN) {
       addToast(`Refusing to open ${files.length} files at once`, 'error');
@@ -291,7 +309,8 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
     }
     for (const p of files) {
       try {
-        await invoke('open_file', { path: p });
+        const target = isRemote(p) ? await fetchRemote(p, entries.find(e => e.path === p)?.size ?? 0, addToast) : p;
+        await invoke('open_file', { path: target });
       } catch (e) {
         addToast(`Cannot open: ${String(e)}`, 'error');
       }
@@ -310,7 +329,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
     const newPath = joinPath(currentPath, finalName);
     try {
       await invoke('create_folder', { path: newPath });
-      fire('journal_record', { op: { kind: 'create', items: [[newPath, true]] } });
+      if (!isRemote(newPath)) fire('journal_record', { op: { kind: 'create', items: [[newPath, true]] } });
       void get().refreshJournal();
       await refresh();
       // Drop straight into rename so the placeholder name can be replaced.
@@ -332,7 +351,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
     const newPath = joinPath(currentPath, finalName);
     try {
       await invoke('create_file', { path: newPath });
-      fire('journal_record', { op: { kind: 'create', items: [[newPath, false]] } });
+      if (!isRemote(newPath)) fire('journal_record', { op: { kind: 'create', items: [[newPath, false]] } });
       void get().refreshJournal();
       await refresh();
       set({
@@ -355,7 +374,7 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
     if (from === to) return;
     try {
       await invoke('rename_item', { from, to });
-      fire('journal_record', { op: { kind: 'rename', from, to } });
+      if (!isRemote(from)) fire('journal_record', { op: { kind: 'rename', from, to } });
       void get().refreshJournal();
       await refresh();
       set({ selected: new Set([to]), cursorPath: to, anchorPath: to });
@@ -369,6 +388,11 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
     const { selected, refresh, addToast, clearSelection } = get();
     if (!selected.size) return;
     const paths = [...selected];
+    // Servers have no Trash: always ask, then delete for good.
+    if (paths.some(isRemote)) {
+      get().openToolModal({ kind: 'confirmDelete', paths: paths.filter(isRemote) });
+      return;
+    }
     // Settings → General can ask first; the dialog then calls trashPaths.
     if (usePrefs.getState().confirmTrash) {
       get().openToolModal({ kind: 'confirmTrash', paths });
@@ -408,6 +432,23 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
       return trashed.length;
     } catch (e) {
       addToast(`Delete failed: ${String(e)}`, 'error');
+      return 0;
+    }
+  },
+
+  deleteRemote: async (paths) => {
+    const { refresh, addToast } = get();
+    if (!paths.length) return 0;
+    try {
+      const n = await invoke<number>('remote_delete', { paths });
+      const gone = new Set(paths);
+      set(s => ({ selected: new Set([...s.selected].filter(p => !gone.has(p))) }));
+      await refresh();
+      addToast(`Deleted ${n} item${n !== 1 ? 's' : ''}`, 'success');
+      return n;
+    } catch (e) {
+      addToast(`Delete failed: ${String(e)}`, 'error');
+      await refresh();
       return 0;
     }
   },

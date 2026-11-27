@@ -1,3 +1,4 @@
+import { crossesPlaces } from '../remote';
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
@@ -1198,7 +1199,10 @@ export function FileList() {
       // Foreign drops always copy: pulling files out of another app's folder
       // without asking would be destructive. Internal drops move by default;
       // Option copies — queried live because drop events carry no modifiers.
-      const copy = internal ? (await currentModifiers()).alt : true;
+      // Between this Mac and a server (or two servers) a drop copies, as
+      // Finder does between disks; ⌘ makes it a move.
+      const mods = internal ? await currentModifiers() : null;
+      const copy = !mods ? true : sources.some(p => crossesPlaces(p, dest)) ? !mods.meta : mods.alt;
       s.transfer(sources, dest, copy);
     };
 

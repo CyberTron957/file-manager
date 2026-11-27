@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../store';
 import { isArchiveName, archiveSplit } from '../utils';
+import { isRemote } from '../remote';
 import { annotateMenu, useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import type { GroupBy, SortCol } from '../types';
 import { AppIcon, appLabels, useAppsFor } from './OpenWith';
@@ -129,7 +130,7 @@ export function ContextMenu() {
   // Folders and archive members (no real file to hand over) get no submenu.
   const openWithPath = (() => {
     const t = contextMenu?.targetPath;
-    if (!t || archiveSplit(t)?.inner) return null;
+    if (!t || archiveSplit(t)?.inner || isRemote(t)) return null;
     const e = entries.find(x => x.path === t);
     return e && !e.is_dir ? e.path : null;
   })();
@@ -185,6 +186,10 @@ export function ContextMenu() {
   const singleSelected = selected.size === 1;
   // Virtual archive paths aren't writable directories — suppress file ops there.
   const insideArchive = archiveSplit(currentPath) !== null;
+  // Server files open, rename, copy, move and delete; the tools that work
+  // on files on this Mac's disk can't run on them.
+  const onServer = isRemote(currentPath);
+  const localOnly = !insideArchive && !onServer;
 
   // Tool actions operate on the effective selection — the right-clicked item
   // if it isn't part of the current selection.
@@ -304,7 +309,7 @@ export function ContextMenu() {
             </Submenu>
           )}
 
-          {targetIsDir && (
+          {targetIsDir && !onServer && (
             <div className="ctx-item" onClick={action(() => openInTerminal(targetPath))}>
               <span className="ctx-item-icon">
                 <Icon d={TERMINAL_ICON} />
@@ -315,7 +320,7 @@ export function ContextMenu() {
 
           {/* Agents on real directories only — virtual archive paths would
               fail the terminal's cd. */}
-          {targetIsDir && !insideArchive && archiveSplit(targetPath) === null &&
+          {targetIsDir && localOnly && archiveSplit(targetPath) === null &&
             agentProfiles.map(p => (
               <div
                 key={p.id}
@@ -340,7 +345,7 @@ export function ContextMenu() {
           )}
 
           {/* Real dirs only — archive internals can't anchor a window. */}
-          {targetIsDir && !insideArchive && archiveSplit(targetPath) === null && (
+          {targetIsDir && localOnly && archiveSplit(targetPath) === null && (
             <div className="ctx-item" onClick={action(() => void invoke('open_new_window', { path: targetPath }))}>
               <span className="ctx-item-icon">
                 <Icon d="M19 19H5V5h7V3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z" />
@@ -384,7 +389,7 @@ export function ContextMenu() {
             <span className="ctx-shortcut">⌘C</span>
           </div>
 
-          {!insideArchive && (
+          {localOnly && (
             <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'compress', paths: selPaths }))}>
               <span className="ctx-item-icon">
                 <Icon d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 6h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z" />
@@ -392,7 +397,7 @@ export function ContextMenu() {
               Compress {selected.size > 1 ? `${selected.size} Items` : `“${basename(selected)}”`}…
             </div>
           )}
-          {!insideArchive && selEntries.some(e => e.is_dir) && (
+          {localOnly && selEntries.some(e => e.is_dir) && (
             <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'compress', paths: selPaths, submit: true }))}>
               <span className="ctx-item-icon">
                 <Icon d={SUBMIT_ICON} />
@@ -400,7 +405,7 @@ export function ContextMenu() {
               Zip for Submission…
             </div>
           )}
-          {!insideArchive && files.length > 0 && files.length === selEntries.length && files.every(e => PRINTABLE_EXTS.has(e.ext)) && (
+          {localOnly && files.length > 0 && files.length === selEntries.length && files.every(e => PRINTABLE_EXTS.has(e.ext)) && (
             <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'print', paths: files.map(e => e.path) }))}>
               <span className="ctx-item-icon">
                 <Icon d={PRINT_ICON} />
@@ -411,7 +416,7 @@ export function ContextMenu() {
           )}
 
           {/* ── Local tools — the operations people leave the app for ── */}
-          {!insideArchive && selEntries.length > 0 && (
+          {localOnly && selEntries.length > 0 && (
             <>
               <div className="ctx-separator" />
               <Submenu label="Tools" icon={<Icon d={TOOLS_ICON} />}>
@@ -445,12 +450,12 @@ export function ContextMenu() {
               <span className="ctx-item-icon">
                 <Icon d="M6 19a2 2 0 002 2h8a2 2 0 002-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" />
               </span>
-              Move to Trash
+              {onServer ? 'Delete…' : 'Move to Trash'}
               <span className="ctx-shortcut">⌘⌫</span>
             </div>
           )}
 
-          {!insideArchive && files.length > 0 && files.length === selEntries.length && (
+          {localOnly && files.length > 0 && files.length === selEntries.length && (
             <div className="ctx-item danger" onClick={action(() => openToolModal({ kind: 'secureDelete', paths: files.map(e => e.path) }))}>
               <span className="ctx-item-icon">
                 <Icon d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zm2.46-7.12l1.41-1.41L12 12.59l2.12-2.12 1.41 1.41L13.41 14l2.12 2.12-1.41 1.41L12 15.41l-2.12 2.12-1.41-1.41L10.59 14l-2.13-2.12zM15.5 4l-1-1h-5l-1 1H5v2h14V4z" />
@@ -459,7 +464,7 @@ export function ContextMenu() {
             </div>
           )}
 
-          {!insideArchive && selPaths.length > 0 && (
+          {localOnly && selPaths.length > 0 && (
             <>
               <div className="ctx-separator" />
               <TagRow paths={selPaths} close={close} />
@@ -492,7 +497,7 @@ export function ContextMenu() {
 
           {/* Everything below needs a real path — none of it can operate on
               an archive member. */}
-          {!insideArchive && files.length > 0 && (
+          {localOnly && files.length > 0 && (
             <div className="ctx-item" onClick={action(() => void shareFiles(files.map(e => e.path), 'airdrop'))}>
               <span className="ctx-item-icon">
                 <Icon d="M16 5l-1.42 1.42-1.59-1.59V16h-1.98V4.83L9.42 6.42 8 5l4-4 4 4zm4 5v11c0 1.1-.9 2-2 2H6a2 2 0 01-2-2V10c0-1.11.89-2 2-2h3v2H6v11h12V10h-3V8h3a2 2 0 012 2z" />
@@ -501,7 +506,7 @@ export function ContextMenu() {
             </div>
           )}
 
-          {!insideArchive && files.length > 0 && (
+          {localOnly && files.length > 0 && (
             <>
               <div className="ctx-separator" />
               <div className="ctx-item" onClick={action(() => {
@@ -565,9 +570,9 @@ export function ContextMenu() {
           </div>
           )}
 
-          {!insideArchive && <div className="ctx-separator" />}
+          {localOnly && <div className="ctx-separator" />}
 
-          {!insideArchive && (
+          {localOnly && (
           <div className="ctx-item" onClick={action(() => openInTerminal(currentPath))}>
             <span className="ctx-item-icon">
               <Icon d={TERMINAL_ICON} />
@@ -576,7 +581,7 @@ export function ContextMenu() {
           </div>
           )}
 
-          {!insideArchive &&
+          {localOnly &&
             agentProfiles.map(p => (
               <div
                 key={p.id}
@@ -591,7 +596,7 @@ export function ContextMenu() {
               </div>
             ))}
 
-          {!insideArchive && (
+          {localOnly && (
             <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'dupes', dir: currentPath }))}>
               <span className="ctx-item-icon">
                 <Icon d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z" />
@@ -600,7 +605,7 @@ export function ContextMenu() {
             </div>
           )}
 
-          {!insideArchive && (
+          {localOnly && (
             <div className="ctx-item" onClick={action(() => openToolModal({ kind: 'find', dir: currentPath }))}>
               <span className="ctx-item-icon">
                 <Icon d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 10-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1114 9.5 4.5 4.5 0 019.5 14z" />
@@ -609,7 +614,7 @@ export function ContextMenu() {
             </div>
           )}
 
-          {!insideArchive && (
+          {localOnly && (
             <Submenu label="Folder Tools" icon={<Icon d={TOOLS_ICON} />}>
               <FolderToolsItems dir={currentPath} close={close} />
               <div className="ctx-separator" />

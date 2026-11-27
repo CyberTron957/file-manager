@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { GitBranch, GitCommit, GitCommitDetail, GitStatusFile, GitStatusInfo } from '../../types';
 import type { SliceCreator } from '../types';
 import { archiveSplit } from '../../utils';
+import { isRemote } from '../../remote';
 
 /** History pagination size — a page per "Load more" click. */
 const LOG_PAGE = 100;
@@ -96,8 +97,8 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get) => {
   gitBranchesLoading: false,
 
   syncGitFor: async (path) => {
-    // Archive virtual paths can't belong to a work tree.
-    if (!path || archiveSplit(path)) {
+    // Archive and server paths can't belong to a work tree.
+    if (!path || archiveSplit(path) || isRemote(path)) {
       set(cleared);
       return;
     }

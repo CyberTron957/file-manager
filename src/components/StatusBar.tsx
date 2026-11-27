@@ -99,7 +99,8 @@ export function StatusBar() {
   useEffect(() => {
     let cancelled = false;
     setSpace(null);
-    if (!currentPath) return;
+    // A server's free space isn't something its protocol reports.
+    if (!currentPath || currentPath.startsWith('/@remote/')) return;
     invoke<[number, number]>('volume_space', { path: currentPath })
       .then(([free, total]) => { if (!cancelled) setSpace({ free, total }); })
       .catch(() => { if (!cancelled) setSpace(null); });

@@ -25,7 +25,7 @@ const PANES_KEY = 'filemanager_panes';
 export const SHARED_KEYS = [
   'toasts', 'contextMenu', 'propertiesPath', 'propertiesInfo',
   'clipboard', 'dragPaths', 'internalDrag', 'dropTarget',
-  'quickLocations', 'volumes', 'customLocations',
+  'quickLocations', 'volumes', 'customLocations', 'cloudLocations', 'remotes', 'connectingRemote',
   'terminals', 'commandsOnPath', 'agentProfiles', 'preferredTerminal', 'agentMenuOpen',
   'toolModal', 'dupesOpen', 'dupesScanning', 'dupesTrashing', 'dupeGroups', 'dupeChecked',
   'mediaTools', 'aiAgents', 'chatgpt',

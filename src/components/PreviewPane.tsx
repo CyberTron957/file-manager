@@ -3,6 +3,8 @@ import type { EditorView } from '@codemirror/view';
 import { invoke } from '@tauri-apps/api/core';
 import type { DirListing, FileEntry } from '../types';
 import { useAppStore } from '../store';
+import { useRemoteCopy } from '../hooks/useRemoteCopy';
+import { isRemote } from '../remote';
 import { previewTarget, isDirty } from '../store/selectors';
 import { useTextPreview } from '../hooks/useTextPreview';
 import { previewKind, isMediaKind, needsTextRead } from '../preview/kind';
@@ -101,7 +103,11 @@ export interface PreviewPaneProps {
 export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: PreviewPaneProps = {}) {
   // `previewTarget` returns an entry already held in `entries`, so the
   // reference is stable between renders and this selector will not loop.
-  const target = useAppStore(previewTarget);
+  const selected = useAppStore(previewTarget);
+  // A server file is previewed from a local copy; the header still shows the real one.
+  const remoteCopy = useRemoteCopy(selected);
+  const head = selected;
+  const target = remoteCopy.pending || remoteCopy.error ? null : (remoteCopy.entry ?? selected);
   const togglePreview = useAppStore(s => s.togglePreview);
 
   const kind = target ? previewKind(target) : 'text';
@@ -134,7 +140,7 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
    * buffer is created for them at all — the guard is structural, not just a
    * disabled button.
    */
-  const editable = isText && !data!.truncated;
+  const editable = isText && !data!.truncated && !isRemote(selected?.path);
 
   useEffect(() => {
     if (!previewPath || !editable || !data) return;
@@ -268,20 +274,20 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
           onHeaderDrag?.(e);
         }}
       >
-        {target ? (
+        {head ? (
           <>
             <span className="preview-icon">
-              <FileIcon type={getFileType(target)} size={15} />
+              <FileIcon type={getFileType(head)} size={15} />
             </span>
             <div className="preview-titles">
-              <div className="preview-title" title={target.path}>
-                {target.name}
+              <div className="preview-title" title={head.path}>
+                {head.name}
                 {dirty && <span className="preview-dirty-dot" title="Unsaved changes">●</span>}
               </div>
               <div className="preview-subtitle">
-                {target.is_dir ? 'Folder' : formatSize(target.size, false)}
+                {head.is_dir ? 'Folder' : formatSize(head.size, false)}
                 <span className="preview-dot">·</span>
-                {formatDate(target.modified)}
+                {formatDate(head.modified)}
                 {isText && (
                   <>
                     <span className="preview-dot">·</span>
@@ -398,7 +404,18 @@ export function PreviewPane({ onClose, standalone = false, onHeaderDrag }: Previ
         className={`preview-body${zoomed ? ' is-zoomed' : ''}`}
         style={zoomed ? { ['--pz' as string]: zoom } : undefined}
       >
-        {!target && (
+        {remoteCopy.pending && (
+          <div className="preview-empty">
+            <div className="preview-empty-hint">Downloading from the server…</div>
+          </div>
+        )}
+        {remoteCopy.error && (
+          <div className="preview-empty">
+            <div className="preview-empty-title">Can't preview this file</div>
+            <div className="preview-empty-hint">{remoteCopy.error}</div>
+          </div>
+        )}
+        {!head && (
           <div className="preview-empty">
             <svg width="34" height="34" viewBox="0 0 24 24" fill="currentColor" opacity="0.35">
               <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm4 18H6V4h7v5h5v11z" />

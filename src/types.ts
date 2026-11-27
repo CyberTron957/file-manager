@@ -399,6 +399,10 @@ export type ToolModal =
   | { kind: 'checksums'; path: string }
   | { kind: 'secureDelete'; paths: string[] }
   | { kind: 'confirmTrash'; paths: string[] }
+  /** Servers have no Trash: deleting there is for good. */
+  | { kind: 'confirmDelete'; paths: string[] }
+  /** Connect to Server; `edit` is a saved server's id, `error` why it last failed. */
+  | { kind: 'connectServer'; edit?: string; error?: string }
   | { kind: 'compress'; paths: string[]; submit?: boolean }
   | { kind: 'print'; paths: string[] }
   | { kind: 'archiveInfo'; path: string }

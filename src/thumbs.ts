@@ -29,9 +29,10 @@ const PX_STEPS = [64, 128, 256, 512];
 
 export function thumbable(entry: FileEntry): boolean {
   if (entry.is_dir) return false;
-  // Archive members aren't real files — the backend can't stat them.
+  // Archive members aren't real files — the backend can't stat them; nor
+  // are server files (a thumbnail would mean downloading each one).
   const inside = archiveSplit(entry.path);
-  if (inside?.inner) return false;
+  if (inside?.inner || entry.path.startsWith('/@remote/')) return false;
   return THUMB_EXTS.has(entry.ext);
 }
 
