@@ -3,12 +3,30 @@ import { useAppStore } from '../store';
 import { formatSize } from '../utils';
 import type { TransferJob } from '../types';
 
-/** How long a cleanly finished job lingers before leaving the panel. */
-export const AUTO_DISMISS_MS = 4000;
+/** How long a finished job the panel showed lingers, so its bar is seen to complete. */
+export const AUTO_DISMISS_MS = 1200;
+/**
+ * A job joins the panel only once it has run this long. Quick copies are
+ * over before then; the status bar and the "Copied" toast report them.
+ */
+export const SHOW_AFTER_MS = 700;
+/** In a window this small the panel starts as one line. */
+const SMALL = '(max-width: 760px), (max-height: 540px)';
 
-/** Only clean successes go away on their own; problems wait for the user. */
+const isActive = (j: TransferJob) =>
+  j.phase === 'running' || j.phase === 'scanning' || j.phase === 'paused' || j.phase === 'conflict';
+
+/** Problems show at once and wait for the user. */
+const needsAttention = (j: TransferJob) =>
+  j.phase === 'conflict' || j.phase === 'failed' || j.phase === 'cancelled' || (j.phase === 'done' && j.failedCount > 0);
+
+/** Only clean successes go away on their own. */
 function autoDismissable(job: TransferJob): boolean {
   return job.phase === 'done' && job.failedCount === 0;
+}
+
+function smallWindow(): boolean {
+  try { return window.matchMedia?.(SMALL).matches ?? false; } catch { return false; }
 }
 
 /** "Copying" while it runs, "Copied" once done, plain "Copy" if it stopped. */
@@ -92,15 +110,54 @@ function JobRow({ job }: { job: TransferJob }) {
 }
 
 /**
- * The Explorer-style transfer queue: a floating panel at the bottom-right
- * listing every job with progress, pause/resume/cancel, and dismiss. Hidden
- * entirely when there is nothing to report.
+ * The transfer queue: a small floating panel at the bottom-right listing
+ * jobs that take a while, with progress, pause/resume/cancel, and dismiss.
+ * Hidden entirely when there is nothing worth reporting.
  */
 export function TransferPanel() {
   const jobs = useAppStore(s => s.jobs);
   const dismissJob = useAppStore(s => s.dismissJob);
-  const [collapsed, setCollapsed] = useState(false);
+  // null: follow the window's size; a click on the header decides from then on.
+  const [collapsedPick, setCollapsed] = useState<boolean | null>(null);
+  const [small, setSmall] = useState(smallWindow);
   const [hovered, setHovered] = useState(false);
+  const [, tick] = useState(0);
+
+  useEffect(() => {
+    let mq: MediaQueryList | undefined;
+    try { mq = window.matchMedia?.(SMALL); } catch { /* no media queries */ }
+    if (!mq) return;
+    const on = () => setSmall(mq.matches);
+    mq.addEventListener?.('change', on);
+    return () => mq.removeEventListener?.('change', on);
+  }, []);
+
+  // Jobs the panel has shown stay in it until they are dismissed.
+  const shown = useRef(new Set<string>());
+  const now = Date.now();
+  for (const j of jobs) {
+    if (!shown.current.has(j.id) && (needsAttention(j) || (isActive(j) && now - j.startedAt >= SHOW_AFTER_MS))) {
+      shown.current.add(j.id);
+    }
+  }
+  const visible = jobs.filter(j => shown.current.has(j.id));
+
+  // Look again when the next running job is due to appear.
+  const waiting = jobs.filter(j => isActive(j) && !shown.current.has(j.id));
+  const nextDue = waiting.length ? Math.min(...waiting.map(j => j.startedAt + SHOW_AFTER_MS)) : 0;
+  useEffect(() => {
+    if (!nextDue) return;
+    const t = window.setTimeout(() => tick(n => n + 1), Math.max(0, nextDue - Date.now()) + 10);
+    return () => clearTimeout(t);
+  }, [nextDue]);
+
+  // Quick jobs that finished cleanly before showing are done with: the toast
+  // reported them. Forget ids that have left the store.
+  useEffect(() => {
+    for (const j of jobs) if (autoDismissable(j) && !shown.current.has(j.id)) dismissJob(j.id);
+    const ids = new Set(jobs.map(j => j.id));
+    for (const id of shown.current) if (!ids.has(id)) shown.current.delete(id);
+  }, [jobs, dismissJob]);
 
   // One timer per finished job, started once (progress events from other
   // jobs must not keep pushing it back). Hovering the panel holds them all;
@@ -108,7 +165,7 @@ export function TransferPanel() {
   const timers = useRef(new Map<string, number>());
   useEffect(() => {
     const m = timers.current;
-    const due = new Set(jobs.filter(autoDismissable).map(j => j.id));
+    const due = new Set(jobs.filter(j => autoDismissable(j) && shown.current.has(j.id)).map(j => j.id));
     for (const [id, t] of m) {
       if (hovered || !due.has(id)) { clearTimeout(t); m.delete(id); }
     }
@@ -123,15 +180,17 @@ export function TransferPanel() {
     return () => { for (const t of m.values()) clearTimeout(t); m.clear(); };
   }, []);
 
-  if (!jobs.length) return null;
+  if (!visible.length) return null;
 
-  const active = jobs.filter(j =>
-    j.phase === 'running' || j.phase === 'scanning' || j.phase === 'paused' || j.phase === 'conflict'
-  );
+  const active = visible.filter(isActive);
+  const failed = visible.filter(j => j.failedCount > 0 || j.phase === 'failed').length;
+  const total = active.reduce((n, j) => n + j.totalBytes, 0);
+  const pct = total > 0 ? Math.min(100, Math.round((active.reduce((n, j) => n + j.doneBytes, 0) / total) * 100)) : null;
+  const collapsed = collapsedPick ?? small;
 
   return (
     <div
-      className="transfer-panel"
+      className={`transfer-panel${collapsed ? ' collapsed' : ''}`}
       role="region"
       aria-label="Transfers"
       onMouseEnter={() => setHovered(true)}
@@ -140,19 +199,29 @@ export function TransferPanel() {
       <button
         type="button"
         className="transfer-panel-head"
-        onClick={() => setCollapsed(c => !c)}
+        onClick={() => setCollapsed(!collapsed)}
         aria-expanded={!collapsed}
+        title={collapsed ? 'Show transfers' : 'Hide transfers'}
       >
         <span className="transfer-panel-title">
-          {active.length
-            ? `${active.length} transfer${active.length === 1 ? '' : 's'} in progress`
-            : 'Transfers'}
+          <span className="transfer-panel-what">
+            {active.length === 1 ? `${active[0].copy ? 'Copying' : 'Moving'} ${active[0].label}`
+              : active.length ? `${active.length} transfers` : 'Transfers'}
+          </span>
+          {active.length > 0 && <span className="transfer-panel-pct">{pct !== null ? ` · ${pct}%` : '…'}</span>}
+          {failed > 0 && <span className="transfer-panel-failed"> · {failed} failed</span>}
         </span>
         <span className="transfer-panel-chev" aria-hidden="true">{collapsed ? '▴' : '▾'}</span>
       </button>
-      {!collapsed && (
+      {collapsed ? (
+        active.length > 0 && (
+          <div className="transfer-bar transfer-head-bar">
+            <div className={`transfer-bar-fill${pct === null ? ' indeterminate' : ''}`} style={pct === null ? undefined : { width: `${pct}%` }} />
+          </div>
+        )
+      ) : (
         <div className="transfer-panel-body">
-          {jobs.map(j => <JobRow key={j.id} job={j} />)}
+          {visible.map(j => <JobRow key={j.id} job={j} />)}
         </div>
       )}
     </div>

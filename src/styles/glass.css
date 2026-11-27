@@ -316,7 +316,7 @@ body,
 .ctx-item:hover,
 .ctx-item:focus { background: var(--tint); }
 .toast { border-radius: var(--pill); padding: 9px 18px; }
-.transfer-panel { border-radius: 16px; }
+.transfer-panel { border-radius: 12px; }
 .modal { border-radius: 20px; padding: 22px; }
 .modal-title { font-family: var(--font-display); font-size: 15px; font-weight: 650; }
 .modal-backdrop {

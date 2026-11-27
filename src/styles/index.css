@@ -1718,8 +1718,8 @@ input {
 /* The Transfers panel holds the bottom-right corner (14px + 320px): centre
    toasts in the room beside it so a narrow window doesn't stack one on
    top of the other. */
-body:has(.transfer-panel) .toast-container { left: calc((100vw - 334px) / 2); }
-body:has(.transfer-panel) .toast { max-width: min(520px, calc(100vw - 334px - 24px)); }
+body:has(.transfer-panel) .toast-container { left: calc((100vw - var(--transfer-w) - 14px) / 2); }
+body:has(.transfer-panel) .toast { max-width: min(520px, calc(100vw - var(--transfer-w) - 14px - 24px)); }
 .toast.success { border-color: rgba(52, 199, 123, 0.4); }
 .toast.error   { border-color: var(--danger); color: var(--danger); }
 .toast.info    { border-color: rgba(0, 122, 255, 0.4); }
@@ -2281,14 +2281,19 @@ input[type='checkbox'] { accent-color: var(--accent); }
 }
 
 /* ── Transfer panel ──────────────────────────── */
+:root { --transfer-w: 272px; }
+@media (max-width: 760px), (max-height: 540px) {
+  :root { --transfer-w: 228px; }
+}
 .transfer-panel {
   position: fixed;
   right: 14px;
   /* Float above the status bar *and* the path bar under it, so the item
      count, free space and icon-size slider stay visible. */
   bottom: calc(var(--statusbar-h) + var(--pathbar-h) + 8px);
-  width: 320px;
-  max-height: 45vh;
+  width: var(--transfer-w);
+  max-width: calc(100vw - 28px);
+  max-height: min(36vh, 260px);
   display: flex;
   flex-direction: column;
   background: var(--bg-overlay);
@@ -2307,16 +2312,25 @@ input[type='checkbox'] { accent-color: var(--accent); }
   text-align: left;
   font: inherit;
   color: inherit;
-  padding: 8px 12px;
+  gap: 8px;
+  padding: 6px 10px;
   cursor: pointer;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
+.transfer-panel.collapsed .transfer-panel-head { border-bottom: none; }
 .transfer-panel-title {
-  font-size: 12px;
+  display: flex;
+  min-width: 0;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
 }
+.transfer-panel-what { overflow: hidden; text-overflow: ellipsis; }
+.transfer-panel-pct { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.transfer-panel-failed { flex-shrink: 0; color: var(--danger); font-weight: 500; }
+.transfer-head-bar { height: 2px; margin: 0 10px 6px; }
 .transfer-panel-chev { color: var(--text-muted); font-size: 11px; }
 .transfer-panel-body {
   overflow-y: auto;
@@ -2326,8 +2340,8 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .transfer-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: 6px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border);
 }
 .transfer-row:last-child { border-bottom: none; }
@@ -2336,8 +2350,8 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .transfer-info { flex: 1; min-width: 0; }
 .transfer-title {
   display: flex;
-  gap: 6px;
-  font-size: 12px;
+  gap: 5px;
+  font-size: 11.5px;
   color: var(--text-primary);
   min-width: 0;
 }
@@ -2348,12 +2362,16 @@ input[type='checkbox'] { accent-color: var(--accent); }
   white-space: nowrap;
 }
 .transfer-sub {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--text-muted);
-  margin: 2px 0 5px;
+  margin: 1px 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .transfer-bar {
-  height: 4px;
+  height: 3px;
   border-radius: 2px;
   background: var(--bg-base);
   overflow: hidden;
@@ -2380,8 +2398,8 @@ input[type='checkbox'] { accent-color: var(--accent); }
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: var(--r-sm);
   color: var(--text-muted);
   border: 1px solid var(--border);
