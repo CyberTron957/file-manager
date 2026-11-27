@@ -314,6 +314,18 @@ fn url_host(url: &str) -> String {
     url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or("").to_string()
 }
 
+/// The same server and account (whatever it's called).
+fn same_server(a: &Connection, b: &Connection) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches('/').to_lowercase();
+    a.kind == b.kind
+        && norm(&a.host) == norm(&b.host)
+        && a.port == b.port
+        && a.user.trim() == b.user.trim()
+        && norm(&a.path) == norm(&b.path)
+        && norm(&a.endpoint) == norm(&b.endpoint)
+        && a.key_file.trim() == b.key_file.trim()
+}
+
 /// Saves (or updates) a connection, and its secret when one is given.
 fn upsert(mut c: Connection, secret: Option<String>) -> Result<Connection, String> {
     let _g = lock(&CONFIG_LOCK);
@@ -322,6 +334,12 @@ fn upsert(mut c: Connection, secret: Option<String>) -> Result<Connection, Strin
         c.name = default_name(&c);
     }
     c.name = c.name.trim().to_string();
+    // Connecting again to a server already saved updates that one.
+    if c.id.is_empty() {
+        if let Some(same) = list.iter().find(|x| same_server(x, &c)) {
+            c.id = same.id.clone();
+        }
+    }
     if c.id.is_empty() || !list.iter().any(|x| x.id == c.id) {
         c.id = new_id(&c.name, &list);
         list.push(c.clone());
@@ -699,6 +717,15 @@ mod tests {
         assert_eq!(new_id("My Pi", &taken), "my-pi-2");
         assert_eq!(new_id("work@s3.example.com", &[]), "work-s3-example-com");
         assert_eq!(new_id("***", &[]), "server");
+    }
+
+    #[test]
+    fn the_same_server_is_recognised_whatever_its_name() {
+        let a = Connection { kind: "sftp".into(), host: "Pi.local".into(), user: "pi".into(), name: "Pi".into(), ..Default::default() };
+        let b = Connection { host: "pi.local".into(), name: "Other".into(), ..a.clone() };
+        assert!(same_server(&a, &b));
+        assert!(!same_server(&a, &Connection { user: "root".into(), ..a.clone() }));
+        assert!(!same_server(&a, &Connection { kind: "ftp".into(), ..a.clone() }));
     }
 
     #[test]
