@@ -12,9 +12,12 @@ export interface PersistedSettings {
   defaultSortDir: SortDir;
   /** Each folder's own sort, by path — most recently changed last. */
   folderSorts: Record<string, FolderSort>;
+  /** The grouping a folder gets until you group it yourself (see `folderDefaults`). */
+  defaultGroupBy: GroupBy;
+  /** Each folder's own grouping, by path — most recently changed last. */
+  folderGroups: Record<string, GroupBy>;
   showHidden: boolean;
   foldersFirst: boolean;
-  groupBy: GroupBy;
   columnWidths: ColumnWidths;
   previewOpen: boolean;
   previewWidth: number;
@@ -68,9 +71,10 @@ export const DEFAULT_SETTINGS: PersistedSettings = {
   defaultSortCol: 'name',
   defaultSortDir: 'asc',
   folderSorts: {},
+  defaultGroupBy: 'none',
+  folderGroups: {},
   showHidden: false,
   foldersFirst: true,
-  groupBy: 'none',
   columnWidths: DEFAULT_COLUMN_WIDTHS,
   previewOpen: false,
   previewWidth: DEFAULT_PREVIEW_WIDTH,
@@ -106,8 +110,49 @@ function validSortCol(v: unknown): SortCol | null {
   return SORT_COLS.includes(v as SortCol) ? (v as SortCol) : null;
 }
 
-/** Remembered folder sorts beyond this drop the least recently changed. */
+/** Remembered folder sorts (and groupings) beyond this drop the least recently changed. */
 export const MAX_FOLDER_SORTS = 500;
+
+const GROUPS: GroupBy[] = ['none', 'kind', 'date', 'size', 'name'];
+const validGroup = (v: unknown): GroupBy | null => (GROUPS.includes(v as GroupBy) ? (v as GroupBy) : null);
+
+function sanitizeFolderGroups(v: unknown): Record<string, GroupBy> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const out: Record<string, GroupBy> = {};
+  for (const [path, g] of Object.entries(v as Record<string, unknown>)) {
+    const ok = validGroup(g);
+    if (ok) out[path] = ok;
+  }
+  return out;
+}
+
+/**
+ * The sort and grouping a folder starts with before you choose its own.
+ * Your home folder and the two levels inside it (Documents, Documents/Work)
+ * are where you look for things by name: sorted by name, not grouped. Other
+ * folders use the defaults from Settings.
+ */
+export function folderDefaults(
+  path: string,
+  home: string,
+  d: { defaultSortCol: SortCol; defaultSortDir: SortDir; defaultGroupBy: GroupBy },
+): { col: SortCol; dir: SortDir; group: GroupBy } {
+  const h = home.replace(/\/+$/, '');
+  if (h && (path === h || path.startsWith(`${h}/`))) {
+    const depth = path.slice(h.length).split('/').filter(Boolean).length;
+    if (depth <= 2) return { col: 'name', dir: 'asc', group: 'none' };
+  }
+  return { col: d.defaultSortCol, dir: d.defaultSortDir, group: d.defaultGroupBy };
+}
+
+/** Adds `path → value` as the newest entry, dropping the oldest past the cap. */
+export function rememberFor<T>(map: Record<string, T>, path: string, value: T): Record<string, T> {
+  const { [path]: _, ...rest } = map;
+  const next: Record<string, T> = { ...rest, [path]: value };
+  const keys = Object.keys(next);
+  for (const k of keys.slice(0, Math.max(0, keys.length - MAX_FOLDER_SORTS))) delete next[k];
+  return next;
+}
 
 function sanitizeFolderSorts(v: unknown): Record<string, FolderSort> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
@@ -142,9 +187,10 @@ export function loadSettings(): PersistedSettings {
       defaultSortCol: validSortCol(parsed.defaultSortCol ?? parsed.sortCol) ?? 'name',
       defaultSortDir: (parsed.defaultSortDir ?? parsed.sortDir) === 'desc' ? 'desc' : 'asc',
       folderSorts: sanitizeFolderSorts(parsed.folderSorts),
-      groupBy: ['none', 'kind', 'date', 'size', 'name'].includes(parsed.groupBy)
-        ? parsed.groupBy
-        : 'none',
+      // Grouping was one setting for every folder; folders now keep their
+      // own, and start without groups.
+      defaultGroupBy: validGroup(parsed.defaultGroupBy) ?? 'none',
+      folderGroups: sanitizeFolderGroups(parsed.folderGroups),
       columnWidths: { ...DEFAULT_COLUMN_WIDTHS, ...(parsed.columnWidths ?? {}) },
       // Re-clamp on read: the window may be narrower than when this was saved,
       // and a hand-edited value should never escape the bounds.
@@ -169,9 +215,10 @@ export function persistSettings(s: PersistedSettings): void {
     defaultSortCol: s.defaultSortCol,
     defaultSortDir: s.defaultSortDir,
     folderSorts: s.folderSorts,
+    defaultGroupBy: s.defaultGroupBy,
+    folderGroups: s.folderGroups,
     showHidden: s.showHidden,
     foldersFirst: s.foldersFirst,
-    groupBy: s.groupBy,
     columnWidths: s.columnWidths,
     previewOpen: s.previewOpen,
     previewWidth: s.previewWidth,

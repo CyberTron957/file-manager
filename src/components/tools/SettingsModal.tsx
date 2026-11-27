@@ -3,7 +3,7 @@ import { profileBin, useAppStore } from '../../store';
 import { changeSettings, reloadSettingsIntoStore } from '../../settingsSync';
 import { EDITOR_FONT_MAX, EDITOR_FONT_MIN, reloadPrefs, setPrefs, UI_SCALES, usePrefs, type Accent, type Appearance, type Corners, type DateFormat, type NewWindowFolder, type SizeUnits, type Spacing } from '../../prefs';
 import { formatDate, formatSize } from '../../utils';
-import type { AgentProfile, QuickLocation, SettingsTab, SortCol, SortDir } from '../../types';
+import type { AgentProfile, GroupBy, QuickLocation, SettingsTab, SortCol, SortDir } from '../../types';
 import { Modal, shortDir } from './Modal';
 import { AiProviderBar, useAiProvider } from './AiShared';
 import { TAG_MEMORY } from './AiTools';
@@ -35,6 +35,10 @@ const TABS: [SettingsTab, string, string][] = [
 const SORT_COLS: [SortCol, string][] = [
   ['name', 'Name'], ['kind', 'Kind'], ['added', 'Date Added'], ['modified', 'Date Modified'],
   ['created', 'Date Created'], ['opened', 'Date Last Opened'], ['size', 'Size'],
+];
+
+const GROUPS: [GroupBy, string][] = [
+  ['none', 'Don’t group'], ['kind', 'Kind'], ['date', 'Date'], ['size', 'Size'], ['name', 'Name'],
 ];
 
 /** macOS's own accent colours, light and dark (the swatch shows the light one). */
@@ -168,9 +172,9 @@ const STANDARD_FOLDERS: [NewWindowFolder, string][] = [
 ];
 
 function GeneralPane() {
-  const { defaultSortCol, defaultSortDir, folderSorts, customLocations } = useAppStore();
+  const { defaultSortCol, defaultSortDir, defaultGroupBy, folderSorts, folderGroups, customLocations } = useAppStore();
   const { newWindowFolder, newWindowPath, confirmTrash } = usePrefs();
-  const remembered = Object.keys(folderSorts).length;
+  const remembered = new Set([...Object.keys(folderSorts), ...Object.keys(folderGroups)]).size;
   const setSort = (col: SortCol, dir: SortDir) => changeSettings({ defaultSort: { col, dir } });
 
   // A pinned folder can be where new windows open too; one picked before
@@ -205,8 +209,8 @@ function GeneralPane() {
         </Row>
       </Group>
       <Group
-        title="Sorting"
-        hint="A folder you sort yourself keeps its own sort. Every other folder uses the one above."
+        title="Sorting and grouping"
+        hint="A folder you sort or group yourself keeps its own. Your home folder and the two levels inside it start sorted by name, without groups; other folders start as set here."
       >
         <Row label="Sort folders by">
           {id => (
@@ -221,8 +225,11 @@ function GeneralPane() {
             </div>
           )}
         </Row>
+        <Row label="Group folders by">
+          {id => <Select id={id} value={defaultGroupBy} options={GROUPS} onChange={v => changeSettings({ defaultGroup: v })} />}
+        </Row>
         <Row
-          label="Folders with their own sort"
+          label="Folders with their own sort or grouping"
           hint={remembered ? `${remembered} folder${remembered === 1 ? '' : 's'}` : 'None yet'}
         >
           {id => (

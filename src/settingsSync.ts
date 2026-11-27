@@ -13,7 +13,7 @@ import { useEffect } from 'react';
 import { useAppStore } from './store';
 import { stampSync, type Stamped } from './prefs';
 import { LOCATIONS_KEY, loadSettings, persistSettings } from './store/settings';
-import type { AgentProfile, QuickLocation, SortCol, SortDir } from './types';
+import type { AgentProfile, GroupBy, QuickLocation, SortCol, SortDir } from './types';
 
 /**
  * What Settings can change in the store. Only what has no control of its
@@ -24,7 +24,8 @@ import type { AgentProfile, QuickLocation, SortCol, SortDir } from './types';
  */
 export interface SettingsPatch {
   defaultSort?: { col: SortCol; dir: SortDir };
-  /** Forget every folder's own sort, so all folders use the default. */
+  defaultGroup?: GroupBy;
+  /** Forget every folder's own sort and grouping, so all folders use the defaults. */
   clearFolderSorts?: true;
   preferredTerminal?: string;
   agentProfiles?: AgentProfile[];
@@ -38,14 +39,15 @@ export function applySettingsPatch(p: SettingsPatch): void {
   if (p.preferredTerminal !== undefined && p.preferredTerminal !== s.preferredTerminal) s.setPreferredTerminal(p.preferredTerminal);
 
   // No setters for these in the store: set, save, and re-sort the folder shown.
-  if (p.defaultSort || p.clearFolderSorts || p.agentProfiles) {
+  if (p.defaultSort || p.defaultGroup || p.clearFolderSorts || p.agentProfiles) {
     useAppStore.setState({
       ...(p.defaultSort ? { defaultSortCol: p.defaultSort.col, defaultSortDir: p.defaultSort.dir } : {}),
-      ...(p.clearFolderSorts ? { folderSorts: {} } : {}),
+      ...(p.defaultGroup ? { defaultGroupBy: p.defaultGroup } : {}),
+      ...(p.clearFolderSorts ? { folderSorts: {}, folderGroups: {} } : {}),
       ...(p.agentProfiles ? { agentProfiles: p.agentProfiles } : {}),
     });
     persistSettings(useAppStore.getState());
-    if (p.defaultSort || p.clearFolderSorts) useAppStore.getState().applyFolderSort();
+    if (p.defaultSort || p.defaultGroup || p.clearFolderSorts) useAppStore.getState().applyFolderSort();
   }
   if (p.customLocations) {
     useAppStore.setState({ customLocations: p.customLocations });
@@ -78,6 +80,8 @@ export function reloadSettingsIntoStore(): void {
     defaultSortCol: saved.defaultSortCol,
     defaultSortDir: saved.defaultSortDir,
     folderSorts: saved.folderSorts,
+    defaultGroupBy: saved.defaultGroupBy,
+    folderGroups: saved.folderGroups,
     preferredTerminal: saved.preferredTerminal,
     agentProfiles: saved.agentProfiles,
     ...(customLocations ? { customLocations } : {}),

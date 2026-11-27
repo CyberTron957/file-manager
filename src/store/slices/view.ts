@@ -3,7 +3,7 @@ import type { SliceCreator } from '../types';
 import {
   loadSettings, persistSettings,
   DEFAULT_COLUMN_WIDTHS, clampPreviewWidth, clampIconSize,
-  MAX_FOLDER_SORTS,
+  folderDefaults, rememberFor,
 } from '../settings';
 
 /** Keeps a resized column usable — narrow enough to shrink, wide enough to read. */
@@ -22,7 +22,10 @@ export interface ViewSlice {
   showHidden: boolean;
 
   foldersFirst: boolean;
+  /** The current folder's grouping (its own, or the default). */
   groupBy: GroupBy;
+  defaultGroupBy: GroupBy;
+  folderGroups: Record<string, GroupBy>;
   columnWidths: ColumnWidths;
   searchQuery: string;
   previewOpen: boolean;
@@ -36,7 +39,7 @@ export interface ViewSlice {
    * Without `dir`, the active column flips and a new column starts ascending.
    */
   setSortCol: (col: SortCol, dir?: SortDir) => void;
-  /** Re-reads the remembered sort for the folder now shown. */
+  /** Re-reads the remembered sort and grouping for the folder now shown. */
   applyFolderSort: () => void;
   /**
    * Show `field` in the date column. While a date sort is active the sort
@@ -48,6 +51,7 @@ export interface ViewSlice {
   setSearchQuery: (q: string) => void;
   toggleHidden: () => Promise<void>;
   toggleFoldersFirst: () => void;
+  /** Groups the current folder and remembers it for that folder. */
   setGroupBy: (groupBy: GroupBy) => void;
   setColumnWidth: (col: keyof ColumnWidths, width: number) => void;
   resetColumnWidths: () => void;
@@ -66,6 +70,11 @@ function applyDensity(density: Density) {
   if (typeof document !== 'undefined') document.documentElement.dataset.density = density;
 }
 
+/** The home folder, from the sidebar's places (or the path's own /Users/name). */
+function homeFor(path: string, places: { path: string; icon?: string }[]): string {
+  return places.find(l => l.icon === 'home')?.path ?? /^\/Users\/[^/]+/.exec(path)?.[0] ?? '';
+}
+
 export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
   const initial = loadSettings();
   applyDensity(initial.density);
@@ -80,7 +89,9 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
     folderSorts: initial.folderSorts,
     showHidden: initial.showHidden,
     foldersFirst: initial.foldersFirst,
-    groupBy: initial.groupBy,
+    groupBy: initial.defaultGroupBy,
+    defaultGroupBy: initial.defaultGroupBy,
+    folderGroups: initial.folderGroups,
     columnWidths: initial.columnWidths,
     searchQuery: '',
     previewOpen: initial.previewOpen,
@@ -95,21 +106,20 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
         set({ sortCol: col, sortDir: nextDir });
         return;
       }
-      // Re-insert so key order tracks recency; the oldest fall off the front.
-      const { [currentPath]: _, ...rest } = folderSorts;
-      const next: Record<string, FolderSort> = { ...rest, [currentPath]: { col, dir: nextDir } };
-      const keys = Object.keys(next);
-      for (const k of keys.slice(0, Math.max(0, keys.length - MAX_FOLDER_SORTS))) delete next[k];
+      // Re-inserted so key order tracks recency; the oldest fall off the front.
+      const next: Record<string, FolderSort> = rememberFor(folderSorts, currentPath, { col, dir: nextDir });
       set({ sortCol: col, sortDir: nextDir, folderSorts: next });
       persistSettings(get());
     },
 
     applyFolderSort: () => {
-      const { currentPath, folderSorts, defaultSortCol, defaultSortDir, sortCol, sortDir } = get();
-      const fs = folderSorts[currentPath];
-      const col = fs?.col ?? defaultSortCol;
-      const dir = fs?.dir ?? defaultSortDir;
-      if (col !== sortCol || dir !== sortDir) set({ sortCol: col, sortDir: dir });
+      const s = get();
+      const d = folderDefaults(s.currentPath, homeFor(s.currentPath, s.quickLocations ?? []), s);
+      const fs = s.folderSorts[s.currentPath];
+      const col = fs?.col ?? d.col;
+      const dir = fs?.dir ?? d.dir;
+      const group = s.folderGroups[s.currentPath] ?? d.group;
+      if (col !== s.sortCol || dir !== s.sortDir || group !== s.groupBy) set({ sortCol: col, sortDir: dir, groupBy: group });
     },
 
     setDateColumn: (field) => {
@@ -149,7 +159,9 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
     },
 
     setGroupBy: (groupBy) => {
-      set({ groupBy });
+      const { currentPath, folderGroups } = get();
+      if (!currentPath) { set({ groupBy }); return; }
+      set({ groupBy, folderGroups: rememberFor(folderGroups, currentPath, groupBy) });
       persistSettings(get());
     },
 
