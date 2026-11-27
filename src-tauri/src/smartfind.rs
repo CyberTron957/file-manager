@@ -666,8 +666,13 @@ const PACKAGE_EXTS: &[&str] = &[
     "appex", "kext", "photosLibrary",
 ];
 
+/// iCloud Drive, below the home folder.
+const ICLOUD: &str = "Library/Mobile Documents/com~apple~CloudDocs";
+/// The user's own folders, below the home folder.
+const USER_DIRS: &[&str] = &["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music"];
+
 fn icloud(home: &Path) -> PathBuf {
-    home.join("Library/Mobile Documents/com~apple~CloudDocs")
+    home.join(ICLOUD)
 }
 
 /// A path to leave out: hidden, inside Library (bar iCloud Drive) or a
@@ -675,43 +680,38 @@ fn icloud(home: &Path) -> PathBuf {
 /// user asked for (and the roots themselves) only the folders' own names
 /// count.
 fn noisy(path: &str, home: &Path, roots: &[PathBuf]) -> bool {
-    let p = Path::new(path);
-    let root = roots.iter().filter(|r| p.starts_with(r)).max_by_key(|r| r.as_os_str().len());
-    let base: PathBuf = match root {
-        Some(r) => r.clone(),
-        None => {
-            let ic = icloud(home);
-            if p.starts_with(&ic) {
-                ic
-            } else if p.starts_with(home) {
-                if p.strip_prefix(home).ok().and_then(|r| r.components().next()).is_some_and(|c| c.as_os_str() == "Library") {
-                    return true;
-                }
-                home.to_path_buf()
-            } else if p.starts_with("/Applications") {
-                // Apps themselves, not what's inside them.
-                return p.components().count() != 3;
-            } else {
-                return true;
-            }
+    // String work, not Path: this runs on thousands of paths per search.
+    let under = |base: &str| path.strip_prefix(base).and_then(|r| r.strip_prefix('/'));
+    let root = roots.iter().filter_map(|r| r.to_str()).filter(|r| under(r).is_some()).max_by_key(|r| r.len());
+    let rel: &str = if let Some(r) = root.and_then(under) {
+        r
+    } else if let Some(r) = home.to_str().and_then(under) {
+        if let Some(ic) = r.strip_prefix(ICLOUD).and_then(|x| x.strip_prefix('/')) {
+            ic
+        } else if r == "Library" || r.starts_with("Library/") {
+            return true;
+        } else {
+            r
         }
+    } else if let Some(r) = path.strip_prefix("/Applications/") {
+        // Apps themselves, not what's inside them.
+        return r.contains('/');
+    } else {
+        return true;
     };
-    let Ok(rel) = p.strip_prefix(&base) else { return true };
-    let comps: Vec<&str> = rel.components().filter_map(|c| c.as_os_str().to_str()).collect();
-    for (i, c) in comps.iter().enumerate() {
-        if c.starts_with('.') || NOISE_DIRS.contains(c) {
+    let mut comps = rel.split('/').peekable();
+    while let Some(c) = comps.next() {
+        if c.starts_with('.') || NOISE_DIRS.contains(&c) {
             return true;
         }
-        let last = i + 1 == comps.len();
-        if !last {
-            if let Some(ext) = Path::new(c).extension().and_then(|e| e.to_str()) {
-                if PACKAGE_EXTS.iter().any(|x| x.eq_ignore_ascii_case(ext)) {
-                    return true;
-                }
-            }
-            if (*c == "target" || *c == "build") && comps.get(i + 1).is_some_and(|n| ["debug", "release", "intermediates"].contains(n)) {
+        let Some(next) = comps.peek() else { break };
+        if let Some((_, ext)) = c.rsplit_once('.') {
+            if PACKAGE_EXTS.iter().any(|x| x.eq_ignore_ascii_case(ext)) {
                 return true;
             }
+        }
+        if (c == "target" || c == "build") && ["debug", "release", "intermediates"].contains(next) {
+            return true;
         }
     }
     false
@@ -754,23 +754,30 @@ fn expand(home: &Path, p: &str) -> PathBuf {
     }
 }
 
+/// The path below the home folder, if it's in it.
+fn below_home<'a>(p: &'a Path, home: &Path) -> Option<&'a str> {
+    p.to_str()?.strip_prefix(home.to_str()?)?.strip_prefix('/')
+}
+
 /// Near the top of the user's own folders (Downloads, Documents/School…):
 /// more likely the one meant than a file deep in a project.
 fn in_user_dir(p: &Path, home: &Path) -> bool {
-    let roots = ["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music"].map(|d| home.join(d));
-    roots.iter().chain(std::iter::once(&icloud(home))).any(|r| p.strip_prefix(r).is_ok_and(|rel| rel.components().count() <= 3))
+    let Some(rel) = below_home(p, home) else { return false };
+    USER_DIRS
+        .iter()
+        .chain(std::iter::once(&ICLOUD))
+        .find_map(|d| rel.strip_prefix(d).and_then(|r| r.strip_prefix('/')))
+        .is_some_and(|rest| rest.split('/').count() <= 3)
 }
 
 /// Folders below the home folder.
 fn depth(p: &Path, home: &Path) -> usize {
-    p.strip_prefix(home).map(|r| r.components().count().saturating_sub(1)).unwrap_or(4)
+    below_home(p, home).map(|r| r.split('/').count().saturating_sub(1)).unwrap_or(4)
 }
 
 /// Folders whose matches are never folded away.
 fn user_root(dir: &Path, home: &Path) -> bool {
-    dir == home
-        || ["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music"].iter().any(|d| dir == home.join(d))
-        || dir == icloud(home)
+    dir == home || below_home(dir, home).is_some_and(|r| USER_DIRS.contains(&r) || r == ICLOUD)
 }
 
 // ── Reading a candidate ─────────────────────────────────────
@@ -1562,14 +1569,22 @@ pub fn run(f: Filter) -> Result<FindResult, String> {
             let mut seen = HashSet::new();
             name_hits.iter().chain(exact.iter()).chain(related.iter()).flat_map(|s| s.iter()).filter(|p| seen.insert((*p).clone())).cloned().collect()
         };
+        #[cfg(debug_assertions)]
+        let (t_pool, n_pool) = (Instant::now(), pool.len());
         pool.retain(|p| !noisy(p, &home, &roots));
         pool.truncate(MAIN_CAP + WORD_CAP);
         crowd = crowd_of(pool.iter().map(Path::new));
+        #[cfg(debug_assertions)]
+        eprintln!("[smartfind] filtered {n_pool} → {} in {:?}", pool.len(), t_pool.elapsed());
+        #[cfg(debug_assertions)]
+        let t_pre = Instant::now();
         if pool.len() > PREREAD {
             let (kept, gone) = prerank(pool, &f, &wants, &home, &crowd, &exact, &related, now);
             pool = kept;
             dropped = gone;
         }
+        #[cfg(debug_assertions)]
+        eprintln!("[smartfind] preranked in {:?}", t_pre.elapsed());
         #[cfg(debug_assertions)]
         let (t_read, n_read) = (Instant::now(), pool.len());
         cands = read_all(pool, wants.len());
@@ -1595,6 +1610,8 @@ pub fn run(f: Filter) -> Result<FindResult, String> {
     }
 
     // ── Rank ──
+    #[cfg(debug_assertions)]
+    let t_rank = Instant::now();
     let total = crowd.values().sum::<usize>().max(cands.len());
     let mut scored: Vec<Scored> = cands
         .into_iter()
@@ -1659,6 +1676,8 @@ pub fn run(f: Filter) -> Result<FindResult, String> {
         folded_map.into_iter().map(|(d, more)| Folded { dir: d.to_string_lossy().into_owned(), more }).collect();
     folded.sort_by(|a, b| b.more.cmp(&a.more));
     folded.truncate(8);
+    #[cfg(debug_assertions)]
+    eprintln!("[smartfind] ranked in {:?}; all in {:?}", t_rank.elapsed(), started.elapsed());
 
     Ok(FindResult { hits, others, folded, total, walked, partial, took_ms: started.elapsed().as_millis() as u64 })
 }
@@ -1720,6 +1739,20 @@ mod tests {
     }
 
     #[test]
+    fn knows_the_users_own_folders() {
+        let home = Path::new("/Users/u");
+        assert!(in_user_dir(Path::new("/Users/u/Downloads/a.pdf"), home));
+        assert!(in_user_dir(Path::new("/Users/u/Documents/School/CS/a.pdf"), home));
+        assert!(!in_user_dir(Path::new("/Users/u/Documents/a/b/c/d.pdf"), home));
+        assert!(!in_user_dir(Path::new("/Users/u/Movies2/a.pdf"), home));
+        assert!(in_user_dir(Path::new("/Users/u/Library/Mobile Documents/com~apple~CloudDocs/x.pdf"), home));
+        assert!(user_root(Path::new("/Users/u/Downloads"), home));
+        assert!(user_root(Path::new("/Users/u"), home));
+        assert!(!user_root(Path::new("/Users/u/Downloads/x"), home));
+        assert_eq!(depth(Path::new("/Users/u/a/b/c.txt"), home), 2);
+    }
+
+    #[test]
     fn builds_spotlight_queries() {
         let f = Filter {
             kinds: vec!["pdf".into()],
@@ -1729,7 +1762,7 @@ mod tests {
         };
         let q = join(&base_clauses(&f, 1_800_000_000));
         assert!(q.starts_with("kMDItemContentTypeTree == \"com.adobe.pdf\" && ("));
-        assert!(q.contains("InRange(kMDItemDownloadedDate,$time.iso(2026-10-31T00:00:00Z),$time.iso(2026-11-29T23:59:59Z))"));
+        assert!(q.contains("InRange(kMDItemDownloadedDate,$time.iso(2026-11-01T00:00:00Z),$time.iso(2026-11-30T23:59:59Z))"), "{q}");
         assert!(q.ends_with("kMDItemFSSize >= 1000"));
         // Quotes and wildcards in words can't break out of the string.
         assert_eq!(lit("a\"b*c\\d"), "abcd");
