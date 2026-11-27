@@ -109,6 +109,16 @@ mod nl {
             }
             self.cache.get(w).and_then(|v| v.as_deref())
         }
+
+        /// The words the model puts nearest to `w`, nearest first.
+        pub fn neighbors(&self, w: &str, n: usize) -> Vec<String> {
+            use objc2_foundation::NSArray;
+            let s = NSString::from_str(w);
+            // NLDistanceType.cosine is 0.
+            let found: Option<Retained<NSArray<NSString>>> =
+                unsafe { msg_send![&*self.obj, neighborsForString: &*s, maximumCount: n, distanceType: 0isize] };
+            found.map(|a| a.iter().map(|x| x.to_string()).collect()).unwrap_or_default()
+        }
     }
 }
 
@@ -123,6 +133,9 @@ mod nl {
         }
         pub fn word(&mut self, _: &str) -> Option<&[f32]> {
             None
+        }
+        pub fn neighbors(&self, _: &str, _: usize) -> Vec<String> {
+            Vec::new()
         }
     }
 }
@@ -154,6 +167,13 @@ fn with_embedder<T>(f: impl FnOnce(&mut nl::Embedder) -> T) -> Result<T, String>
         *slot = Some(nl::Embedder::new()?);
     }
     Ok(f(slot.as_mut().expect("loaded above")))
+}
+
+/// Words macOS's word model puts nearest to `word` (lowercase), nearest
+/// first; empty when it doesn't know the word. Finding a file from a
+/// description uses them as loose synonyms.
+pub fn similar_words(word: &str, n: usize) -> Vec<String> {
+    with_embedder(|e| e.neighbors(word, n)).unwrap_or_default()
 }
 
 /// A vector scaled into i8 (so an index stays small on disk and in

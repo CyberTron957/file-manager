@@ -15,6 +15,7 @@ import { MediaToolsModal } from './tools/MediaTools';
 import { PdfCompressModal, PdfCropModal, PdfExtractModal, PdfFormModal, PdfImagesModal, PdfPasswordModal, PdfSignModal, PdfSplitModal, PdfStampModal } from './tools/PdfTools';
 import { PrintModal } from './tools/PrintModal';
 import { SettingsModal } from './tools/SettingsModal';
+import { FindFileModal } from './tools/FindFile';
 import { AiModal, AutoTagModal, FolderRulesModal, activityText } from './tools/AiTools';
 import {
   ArchiveInfoModal, BatchRenameModal, ChecksumsModal, CompareModal, CompressModal, DuplicatesModal, FindModal, MetaModal,
@@ -155,6 +156,7 @@ export function ToolModalView({ modal: toolModal, onClose: closeToolModal }: { m
     case 'folderRules': return <FolderRulesModal dir={toolModal.dir} onClose={closeToolModal} />;
     case 'workflow': return <WorkflowModal paths={toolModal.paths} onClose={closeToolModal} />;
     case 'find': return <FindModal dir={toolModal.dir} initial={toolModal.mode} onClose={closeToolModal} />;
+    case 'findFile': return <FindFileModal dir={toolModal.dir} query={toolModal.query} onClose={closeToolModal} />;
     case 'transcribe': return <TranscribeModal path={toolModal.path} onClose={closeToolModal} />;
     case 'imageEdit': return <ImageEditor path={toolModal.path} onClose={closeToolModal} />;
     case 'stitch': return <StitchModal paths={toolModal.paths} onClose={closeToolModal} />;

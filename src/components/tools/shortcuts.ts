@@ -26,6 +26,7 @@ export const SHORTCUTS: [string, [string, string[]][]][] = [
     ['Copy Path', ['⌥⌘C']],
     ['Select All', ['⌘A']],
     ['Search this folder', ['⌘F', '/']],
+    ['Find a file anywhere, by describing it', ['⌘K']],
   ]],
   ['Go', [
     ['Back', ['⌘[', '⌥←']],

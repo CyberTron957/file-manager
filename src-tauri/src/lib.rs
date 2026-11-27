@@ -29,6 +29,7 @@ mod rename;
 mod rules;
 mod security;
 mod semantic;
+mod smartfind;
 mod speech;
 mod terminal;
 mod thumbs;
@@ -280,6 +281,8 @@ pub fn run() {
             rules::rules_dismiss,
             rules::rules_undo,
             semantic::semantic_search,
+            smartfind::smart_find,
+            smartfind::smart_find_warm,
             chatgpt::chatgpt_status,
             chatgpt::chatgpt_sign_in,
             chatgpt::chatgpt_cancel_sign_in,

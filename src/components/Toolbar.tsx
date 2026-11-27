@@ -7,6 +7,7 @@ import { AgentMenu } from './AgentMenu';
 import { folderMenu } from './PathBar';
 import type { DirListing, GroupBy } from '../types';
 import { expandHome, splitTyped, suggestChildren, suggestPlaces, type PathSuggestion } from '../pathSuggest';
+import { looksLikeDescription } from '../smartFind';
 
 /** Folder name used as the Finder-style window title. */
 function dirTitle(path: string): string {
@@ -176,6 +177,16 @@ export function Toolbar() {
   const inputRef  = useRef<HTMLInputElement>(null);
   const titleRef  = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
+  // Typing a description ("pdf from last week") offers Find a File, which
+  // looks everywhere; the box itself only filters this folder by name.
+  const describes = useMemo(() => searchQuery.trim().length >= 3 && looksLikeDescription(searchQuery), [searchQuery]);
+  const findOnMac = () => {
+    const query = searchQuery.trim();
+    setSearchQuery('');
+    searchRef.current?.blur();
+    useAppStore.getState().openToolModal({ kind: 'findFile', dir: currentPath, query });
+  };
 
   const canBack    = historyIndex > 0;
   const canForward = historyIndex < history.length - 1;
@@ -434,9 +445,24 @@ export function Toolbar() {
           title="Filter this folder by name (/ or ⌘F)"
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Escape') { setSearchQuery(''); searchRef.current?.blur(); } }}
+          onKeyDown={e => {
+            if (e.key === 'Escape') { setSearchQuery(''); searchRef.current?.blur(); }
+            if (e.key === 'Enter' && searchQuery.trim() && (e.metaKey || describes)) { e.preventDefault(); findOnMac(); }
+          }}
+          onFocus={() => setSearchFocused(true)}
+          onBlur={() => setSearchFocused(false)}
           spellCheck={false}
         />
+        {searchFocused && describes && (
+          <div className="path-suggest search-suggest" role="listbox" aria-label="Search this Mac">
+            <div className="path-suggest-row active" role="option" aria-selected="true"
+              onMouseDown={e => { e.preventDefault(); findOnMac(); }}>
+              <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M11 11l3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+              <span className="path-suggest-name">Find “<b>{searchQuery.trim()}</b>” on this Mac</span>
+              <span className="path-suggest-hint">↵</span>
+            </div>
+          </div>
+        )}
         {searchQuery && (
           <button
             onClick={() => setSearchQuery('')}

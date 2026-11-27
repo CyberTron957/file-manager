@@ -210,6 +210,10 @@ body,
   background: var(--seg-fill);
   padding: 0 12px;
 }
+/* Find a File, offered under the box when the search reads like a
+   description. The box sits at the toolbar's right end: open leftwards. */
+.search-wrap { position: relative; }
+.search-suggest { left: auto; right: 0; }
 .search-wrap:focus-within {
   background: var(--sheet);
   border-color: var(--tint);

@@ -1399,6 +1399,13 @@ export function FileList() {
               <path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z" />
             </svg>
             <p>{searchQuery ? `No results for “${searchQuery}”` : 'This folder is empty'}</p>
+            {searchQuery && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+                const s = useAppStore.getState();
+                s.setSearchQuery('');
+                s.openToolModal({ kind: 'findFile', dir: currentPath, query: searchQuery });
+              }}>Search This Mac</button>
+            )}
           </div>
         )}
 

@@ -126,6 +126,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         Item("copy_path", "Copy Path", Some("Alt+Cmd+C")),
         Sep,
         Item("find", "Find", Some("Cmd+F")),
+        Item("find_file", "Find a File…", Some("Cmd+K")),
     ])?;
 
     let sort = submenu(app, h, "Sort By", vec![
