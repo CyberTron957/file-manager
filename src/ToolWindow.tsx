@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emitTo } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { useAppStore } from './store';
+import { uiZoom, usePrefs } from './prefs';
 import { ToolModalView } from './components/ToolModals';
 import { ToastContainer } from './components/Toast';
 import { closeTopDialog } from './components/tools/Modal';
@@ -174,7 +175,10 @@ export function ToolWindow() {
       const m = measure(false);
       if (!m) return;
       fit.current = { large: m.large, userSized: false, movedAt: performance.now(), h: m.h };
-      void invoke('tool_window_reveal', { title: m.title, w: m.w, h: m.h, large: m.large }).catch(() => {});
+      // Measured in CSS pixels; the window is sized in points (the page is
+      // zoomed by the interface size).
+      const z = uiZoom();
+      void invoke('tool_window_reveal', { title: m.title, w: Math.ceil(m.w * z), h: Math.ceil(m.h * z), large: m.large }).catch(() => {});
     }, 30);
     return () => clearTimeout(t);
   }, [opening]);
@@ -192,12 +196,19 @@ export function ToolWindow() {
       if (!m || Math.abs(m.h - window.innerHeight) < 4) return;
       f.movedAt = performance.now();
       f.h = m.h;
-      void invoke('tool_window_fit', { h: m.h }).catch(() => {});
+      void invoke('tool_window_fit', { h: Math.ceil(m.h * uiZoom()) }).catch(() => {});
     };
     const later = () => { clearTimeout(t); t = window.setTimeout(refit, 80); };
     const mo = new MutationObserver(later);
     mo.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'open', 'hidden'] });
     root.addEventListener('load', later, true);
+    // A new interface size changes the dialog's size in points. The page's
+    // resize that follows is the zoom's, not the user's.
+    const unzoom = usePrefs.subscribe((p, prev) => {
+      if (p.uiScale === prev.uiScale) return;
+      fit.current.movedAt = performance.now();
+      later();
+    });
     // A resize this page didn't ask for is the user's: leave the size to them.
     const onResize = () => {
       if (showing && performance.now() - fit.current.movedAt > 400) fit.current.userSized = true;
@@ -206,6 +217,7 @@ export function ToolWindow() {
     return () => {
       clearTimeout(t);
       mo.disconnect();
+      unzoom();
       root.removeEventListener('load', later, true);
       window.removeEventListener('resize', onResize);
     };

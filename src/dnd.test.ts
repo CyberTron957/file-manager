@@ -17,6 +17,12 @@ describe('dropPointToClient', () => {
       .toEqual({ x: 400, y: 280 });
   });
 
+  it('undoes the interface size, which zooms the page (Settings → Appearance)', () => {
+    // At 125%, a point 250pt across and 128pt down (28pt title bar) is CSS (200, 80).
+    expect(dropPointToClient({ x: 250, y: 128 }, { userAgent: MAC, ratio: 2.5, insetTop: 28, zoom: 1.25 }))
+      .toEqual({ x: 200, y: 80 });
+  });
+
   it('leaves Linux positions unscaled', () => {
     expect(dropPointToClient({ x: 300, y: 120 }, { userAgent: LINUX, ratio: 2, insetTop: 0 }))
       .toEqual({ x: 300, y: 120 });

@@ -8,6 +8,9 @@
     "core:window:allow-destroy",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-set-min-size",
+    "core:window:allow-set-size",
+    "core:webview:allow-set-webview-zoom",
     "opener:default"
   ]
 }

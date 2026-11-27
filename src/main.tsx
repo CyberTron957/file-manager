@@ -13,6 +13,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import './styles/glass.css';
 // After glass: the compact layout tightens its sizes.
 import './styles/density.css';
+// Last: Settings' interface size, spacing and corners adjust either layout.
+import './styles/layout.css';
 
 /*
  * Right-clicks the app doesn't answer with its own menu get nothing — not

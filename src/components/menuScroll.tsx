@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { uiZoom } from '../prefs';
 
 /**
  * Shared pieces of the hand-built context menus (ContextMenu.tsx): the
@@ -73,10 +74,14 @@ export const MENU_MARGIN = 8;
  */
 const LIGHTS = { right: 80, bottom: 30 };
 
-/** Lowest top a menu spanning [left, left + width) may use. */
+/**
+ * Lowest top a menu spanning [left, left + width) may use. The lights are
+ * the window's, in points; the page is zoomed by the interface size.
+ */
 export function minMenuTop(left: number): number {
   const native = document.documentElement.classList.contains('native-glass');
-  return native && left < LIGHTS.right ? LIGHTS.bottom + 2 : MENU_MARGIN;
+  const z = uiZoom();
+  return native && left < LIGHTS.right / z ? LIGHTS.bottom / z + 2 : MENU_MARGIN;
 }
 
 /**

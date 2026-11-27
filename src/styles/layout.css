@@ -1,0 +1,85 @@
+/*
+ * Settings → Appearance → Size and spacing (prefs.ts puts the choices on
+ * <html>). Loaded last, after density.css: spacing and corners adjust
+ * whichever layout the window has, compact or not.
+ */
+
+/* ── Interface size ──────────────────────────── */
+/* The page is drawn larger or smaller as a whole (WebKit page zoom), but
+   the title bar band and the traffic lights belong to the window and stay
+   the same size. Dividing by the zoom keeps the toolbar 52 points tall, its
+   contents clear of the lights, and dialog headers beside them. */
+:root { --ui-zoom: 1; --toolbar-h: calc(52px / var(--ui-zoom)); }
+.toolbar { padding-left: calc(88px / var(--ui-zoom)); }
+.tool-window .modal.tool-modal-framed > .tool-head { padding-left: calc(84px / var(--ui-zoom)); }
+.tool-window .modal.tool-modal:not(.tool-modal-framed) { padding-top: calc(18px / var(--ui-zoom)); }
+.tool-window .modal.tool-modal:not(.tool-modal-framed) > .tool-head { padding-left: calc(62px / var(--ui-zoom)); }
+.tool-window .img-editor-bar { padding-left: calc(84px / var(--ui-zoom)); min-height: calc(52px / var(--ui-zoom)); }
+
+/* ── Spacing ─────────────────────────────────── */
+/* List rows: the layout's height plus SPACING_ROW (prefs.ts), which the
+   file list's virtualizer adds too. Comfortable rows are 30px, compact 24. */
+:root[data-spacing='tight']   { --row-h: 26px; }
+:root[data-spacing='relaxed'] { --row-h: 34px; }
+:root[data-spacing='roomy']   { --row-h: 38px; }
+:root[data-spacing='tight'][data-density='compact']   { --row-h: 20px; }
+:root[data-spacing='relaxed'][data-density='compact'] { --row-h: 28px; }
+:root[data-spacing='roomy'][data-density='compact']   { --row-h: 32px; }
+
+/* List view's rows (24px). */
+:root[data-spacing='tight'] .list-item   { height: 20px; }
+:root[data-spacing='relaxed'] .list-item { height: 28px; }
+:root[data-spacing='roomy'] .list-item   { height: 32px; }
+
+/* Sidebar rows: 6px above and below, 3px when compact. */
+:root[data-spacing='tight'] .sidebar-item   { padding-top: 4px; padding-bottom: 4px; }
+:root[data-spacing='relaxed'] .sidebar-item { padding-top: 8px; padding-bottom: 8px; }
+:root[data-spacing='roomy'] .sidebar-item   { padding-top: 10px; padding-bottom: 10px; margin-top: 2px; margin-bottom: 2px; }
+:root[data-spacing='tight'][data-density='compact'] .sidebar-item   { padding-top: 1px; padding-bottom: 1px; }
+:root[data-spacing='relaxed'][data-density='compact'] .sidebar-item { padding-top: 5px; padding-bottom: 5px; }
+:root[data-spacing='roomy'][data-density='compact'] .sidebar-item   { padding-top: 7px; padding-bottom: 7px; }
+:root[data-spacing='tight'] .sidebar-label { padding-top: 8px; padding-bottom: 2px; }
+:root[data-spacing='roomy'] .sidebar-label { padding-top: 18px; padding-bottom: 6px; }
+
+/* The glass around the file sheet and side panels. */
+:root[data-spacing='tight'] .main-layout { padding: 0 6px 0 2px; }
+:root[data-spacing='relaxed'] .main-layout { padding: 0 14px 0 6px; }
+:root[data-spacing='roomy'] .main-layout { padding: 0 18px 0 8px; }
+:root[data-spacing='tight'] :is(.git-panel, .properties-panel) { margin-left: 6px; }
+:root[data-spacing='relaxed'] :is(.git-panel, .properties-panel) { margin-left: 12px; }
+:root[data-spacing='roomy'] :is(.git-panel, .properties-panel) { margin-left: 14px; }
+:root[data-spacing='relaxed'] .file-row,
+:root[data-spacing='relaxed'] .new-item-row { margin: 0 8px; }
+:root[data-spacing='roomy'] .file-row,
+:root[data-spacing='roomy'] .new-item-row { margin: 0 10px; }
+
+/* ── Corners ─────────────────────────────────── */
+:root[data-corners='square'] {
+  --sheet-radius: 4px;
+  --r-sm: 3px;
+  --r-md: 4px;
+  --r-lg: 6px;
+  --pill: 6px;
+}
+:root[data-corners='round'] {
+  --sheet-radius: 18px;
+  --r-sm: 7px;
+  --r-md: 9px;
+  --r-lg: 14px;
+}
+:root[data-corners='square'] :is(.file-row, .list-item, .new-item-row, .path-suggest-row) { border-radius: 3px; }
+:root[data-corners='round'] :is(.file-row, .list-item, .new-item-row, .path-suggest-row) { border-radius: 12px; }
+:root[data-corners='square'] .sidebar-item { border-radius: 4px; }
+:root[data-corners='round'] .sidebar-item { border-radius: 999px; }
+:root[data-corners='square'] .icon-item { border-radius: 4px; }
+:root[data-corners='round'] .icon-item { border-radius: 18px; }
+:root[data-corners='square'] :is(.context-menu, .agent-menu, .path-suggest) { border-radius: 6px; }
+:root[data-corners='round'] :is(.context-menu, .agent-menu, .path-suggest) { border-radius: 18px; }
+:root[data-corners='square'] .ctx-item { border-radius: 3px; }
+:root[data-corners='round'] .ctx-item { border-radius: 10px; }
+:root[data-corners='square'] .modal { border-radius: 8px; }
+:root[data-corners='round'] .modal { border-radius: 26px; }
+:root[data-corners='square'] .modal-input { border-radius: 4px; }
+:root[data-corners='round'] .modal-input { border-radius: 14px; }
+:root[data-corners='square'] .transfer-panel { border-radius: 6px; }
+:root[data-corners='round'] .transfer-panel { border-radius: 22px; }

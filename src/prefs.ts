@@ -1,8 +1,8 @@
 /**
  * Preferences set in Settings that change how the app looks and behaves:
- * light or dark, the accent colour, where new windows open, how names,
- * sizes and dates read, which built-in places the sidebar lists, and the
- * text editor.
+ * light or dark, the accent colour, the interface's size, spacing and
+ * corners, where new windows open, how names, sizes and dates read, which
+ * built-in places the sidebar lists, and the text editor.
  *
  * A small store of its own rather than part of the view settings, so any
  * window can read it: file windows, tool windows and Quick Look. A change
@@ -12,6 +12,8 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
 
 export type Appearance = 'system' | 'light' | 'dark';
 export type Accent = 'system' | 'blue' | 'purple' | 'pink' | 'red' | 'orange' | 'yellow' | 'green' | 'graphite';
@@ -19,10 +21,17 @@ export type Accent = 'system' | 'blue' | 'purple' | 'pink' | 'red' | 'orange' | 
 export type NewWindowFolder = 'current' | 'home' | 'desktop' | 'documents' | 'downloads' | 'path';
 export type SizeUnits = 'binary' | 'decimal';
 export type DateFormat = 'short' | 'numeric' | 'iso';
+/** How much room rows and the sidebar get, on top of the window's layout (compact or not). */
+export type Spacing = 'tight' | 'standard' | 'relaxed' | 'roomy';
+export type Corners = 'square' | 'standard' | 'round';
 
 export interface Prefs {
   appearance: Appearance;
   accent: Accent;
+  /** Everything in file windows and dialogs, drawn this much larger: 1 is 100%. */
+  uiScale: number;
+  spacing: Spacing;
+  corners: Corners;
   newWindowFolder: NewWindowFolder;
   /** The folder for `newWindowFolder: 'path'`. */
   newWindowPath: string;
@@ -51,6 +60,9 @@ export const PREFS_EVENT = 'prefs:apply';
 export const DEFAULT_PREFS: Prefs = {
   appearance: 'system',
   accent: 'system',
+  uiScale: 1,
+  spacing: 'standard',
+  corners: 'standard',
   newWindowFolder: 'current',
   newWindowPath: '',
   confirmTrash: false,
@@ -69,6 +81,15 @@ export const DEFAULT_PREFS: Prefs = {
 export const EDITOR_FONT_MIN = 10;
 export const EDITOR_FONT_MAX = 22;
 
+/** The interface sizes Settings offers. */
+export const UI_SCALES = [0.9, 1, 1.1, 1.2, 1.3] as const;
+
+/** What each spacing adds to a list row's height (see styles/layout.css). */
+export const SPACING_ROW: Record<Spacing, number> = { tight: -4, standard: 0, relaxed: 4, roomy: 8 };
+
+/** A file window's smallest size at 100%; it grows with the interface so the layout always has this much room. */
+const FILE_WINDOW_MIN = { w: 700, h: 450 };
+
 const pick = <T extends string>(v: unknown, ok: readonly T[], fallback: T): T =>
   ok.includes(v as T) ? (v as T) : fallback;
 const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
@@ -78,9 +99,13 @@ export function sanitizePrefs(raw: unknown): Prefs {
   const p = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const d = DEFAULT_PREFS;
   const font = Number(p.editorFontSize);
+  const scale = Number(p.uiScale);
   return {
     appearance: pick(p.appearance, ['system', 'light', 'dark'], d.appearance),
     accent: pick(p.accent, ['system', 'blue', 'purple', 'pink', 'red', 'orange', 'yellow', 'green', 'graphite'], d.accent),
+    uiScale: (UI_SCALES as readonly number[]).includes(scale) ? scale : d.uiScale,
+    spacing: pick(p.spacing, ['tight', 'standard', 'relaxed', 'roomy'], d.spacing),
+    corners: pick(p.corners, ['square', 'standard', 'round'], d.corners),
     newWindowFolder: pick(p.newWindowFolder, ['current', 'home', 'desktop', 'documents', 'downloads', 'path'], d.newWindowFolder),
     newWindowPath: typeof p.newWindowPath === 'string' ? p.newWindowPath : d.newWindowPath,
     confirmTrash: bool(p.confirmTrash, d.confirmTrash),
@@ -109,16 +134,58 @@ export const usePrefs = create<Prefs>()(() => loadPrefs());
 
 const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-/** Put the look on this window: the accent on <html>, light or dark app-wide. */
+/**
+ * Put the look on this window: the accent, spacing and corners on <html>
+ * (styles/layout.css reads them), the interface size, and light or dark
+ * app-wide.
+ */
 function applyLook(p: Prefs, prev?: Prefs): void {
   if (typeof document !== 'undefined') {
     const root = document.documentElement;
     if (p.accent === 'system') delete root.dataset.accent;
     else root.dataset.accent = p.accent;
+    root.dataset.spacing = p.spacing;
+    root.dataset.corners = p.corners;
   }
+  if (!prev || prev.uiScale !== p.uiScale) applyScale(p.uiScale);
   if (inTauri && (!prev || prev.appearance !== p.appearance)) {
     void invoke('set_app_theme', { theme: p.appearance }).catch(() => {});
   }
+}
+
+/** This window's interface size: 1 in Quick Look, which has a zoom of its own. */
+export function uiZoom(): number {
+  return windowLabel().startsWith('ql-') ? 1 : usePrefs.getState().uiScale;
+}
+
+/**
+ * Draws the whole page larger or smaller (WebKit's page zoom, as Safari's
+ * ⌘+ does), so text, icons, rows and the virtualizer's arithmetic all stay
+ * in step. The title bar's band and the traffic lights are the window's own
+ * and don't scale: layout.css keeps the toolbar 52 points tall and clear of
+ * the lights by dividing by --ui-zoom. A file window's smallest size grows
+ * with the interface, so a large size never squeezes the toolbar.
+ */
+function applyScale(scale: number): void {
+  const label = windowLabel();
+  if (label.startsWith('ql-')) return;
+  if (typeof document !== 'undefined') document.documentElement.style.setProperty('--ui-zoom', String(scale));
+  if (!inTauri) return;
+  void getCurrentWebview().setZoom(scale).catch(() => {});
+  if (label === 'main' || label.startsWith('win-')) void fitMinSize(scale);
+}
+
+async function fitMinSize(scale: number): Promise<void> {
+  try {
+    const win = getCurrentWindow();
+    const min = { w: Math.round(FILE_WINDOW_MIN.w * scale), h: Math.round(FILE_WINDOW_MIN.h * scale) };
+    await win.setMinSize(new LogicalSize(min.w, min.h));
+    const [size, factor] = await Promise.all([win.innerSize(), win.scaleFactor()]);
+    const now = size.toLogical(factor);
+    if (now.width < min.w || now.height < min.h) {
+      await win.setSize(new LogicalSize(Math.max(now.width, min.w), Math.max(now.height, min.h)));
+    }
+  } catch { /* no window API (plain browser) */ }
 }
 
 /** Apply a change in this window only (another window made it, or startup). */
@@ -179,9 +246,11 @@ export function reloadPrefs(): void {
 
 // Every window that loads this follows changes made elsewhere. Only the
 // look is applied at load: the app-wide light/dark is set once, by the
-// first window (the hidden main one), and kept by macOS from then on.
+// first window (the hidden main one), and kept by macOS from then on. Each
+// window starts at 100%, so every one sets its own interface size.
 if (typeof window !== 'undefined') {
   applyLook(usePrefs.getState(), inTauri && windowLabel() !== 'main' ? usePrefs.getState() : undefined);
+  if (inTauri && windowLabel() !== 'main') applyScale(usePrefs.getState().uiScale);
   if (inTauri) {
     void listen<Stamped<Prefs>>(PREFS_EVENT, ({ payload }) => {
       const p = sync.fresh(payload);

@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { profileBin, useAppStore } from '../../store';
 import { changeSettings, reloadSettingsIntoStore } from '../../settingsSync';
-import { EDITOR_FONT_MAX, EDITOR_FONT_MIN, reloadPrefs, setPrefs, usePrefs, type Accent, type Appearance, type DateFormat, type NewWindowFolder, type SizeUnits } from '../../prefs';
+import { EDITOR_FONT_MAX, EDITOR_FONT_MIN, reloadPrefs, setPrefs, UI_SCALES, usePrefs, type Accent, type Appearance, type Corners, type DateFormat, type NewWindowFolder, type SizeUnits, type Spacing } from '../../prefs';
 import { formatDate, formatSize } from '../../utils';
 import type { AgentProfile, QuickLocation, SettingsTab, SortCol, SortDir } from '../../types';
 import { Modal, shortDir } from './Modal';
@@ -16,7 +16,7 @@ import '../../styles/settings.css';
  * Settings (⌘,): what has no control of its own in a file window. Hidden
  * files, the view, grouping and column widths are changed where they're
  * shown (toolbar, View menu, right-click); this is for the rest: how the
- * app looks, where new windows open, how names, sizes and dates read, the
+ * app looks (including its size, spacing and corners), where new windows open, how names, sizes and dates read, the
  * sidebar's places, the text editor, terminals and AI, and what the app
  * remembers. A change applies to every open window at once (settingsSync.ts
  * for the store, prefs.ts for the rest).
@@ -257,6 +257,13 @@ function AccentPicker({ id, value }: { id: string; value: Accent }) {
   );
 }
 
+const SPACING_HINT: Record<Spacing, string> = {
+  tight: 'Most files on screen: shorter rows, less room around the list.',
+  standard: 'Rows, the sidebar and the room around the list.',
+  relaxed: 'Taller rows and a little more room around the list.',
+  roomy: 'Tallest rows, and the most room around the list and sidebar.',
+};
+
 function AppearancePane() {
   const p = usePrefs();
   // One date, shown in each format: last year's, so the year shows too.
@@ -282,6 +289,44 @@ function AppearancePane() {
         </Row>
         <Row label="Accent color" hint={p.accent === 'system' ? 'Your Mac’s accent color.' : accentName}>
           {id => <AccentPicker id={id} value={p.accent} />}
+        </Row>
+      </Group>
+      <Group
+        title="Size and spacing"
+        hint="Open windows change as you choose. Compact layout (View menu) tightens any spacing further."
+      >
+        <Row label="Interface size" hint="Text, icons and controls in file windows and dialogs.">
+          {id => (
+            <Segmented
+              id={id}
+              label="Interface size"
+              value={String(p.uiScale)}
+              options={UI_SCALES.map(z => [String(z), `${Math.round(z * 100)}%`] as [string, string])}
+              onChange={v => setPrefs({ uiScale: Number(v) })}
+            />
+          )}
+        </Row>
+        <Row label="Spacing" hint={SPACING_HINT[p.spacing]}>
+          {id => (
+            <Segmented<Spacing>
+              id={id}
+              label="Spacing"
+              value={p.spacing}
+              options={[['tight', 'Tight'], ['standard', 'Standard'], ['relaxed', 'Relaxed'], ['roomy', 'Roomy']]}
+              onChange={v => setPrefs({ spacing: v })}
+            />
+          )}
+        </Row>
+        <Row label="Corners" hint="The file list, sidebar, menus and dialogs.">
+          {id => (
+            <Segmented<Corners>
+              id={id}
+              label="Corners"
+              value={p.corners}
+              options={[['square', 'Square'], ['standard', 'Standard'], ['round', 'Round']]}
+              onChange={v => setPrefs({ corners: v })}
+            />
+          )}
         </Row>
       </Group>
       <Group

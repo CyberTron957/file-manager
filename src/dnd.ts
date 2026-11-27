@@ -2,6 +2,7 @@ import type { MouseEvent as ReactMouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useAppStore } from './store';
+import { uiZoom } from './prefs';
 import type { ItemInfo } from './types';
 
 /**
@@ -96,7 +97,8 @@ export async function refreshDropInset(): Promise<void> {
   try {
     const win = getCurrentWindow();
     const [size, scale] = await Promise.all([win.innerSize(), win.scaleFactor()]);
-    webviewTopInset = Math.max(0, Math.round(size.height / scale - window.innerHeight));
+    // The page is zoomed by the interface size; the inset is in points.
+    webviewTopInset = Math.max(0, Math.round(size.height / scale - window.innerHeight * uiZoom()));
   } catch {
     webviewTopInset = 0; // plain browser / no window API
   }
@@ -119,10 +121,14 @@ export function dropPointToClient(
     userAgent = navigator.userAgent,
     ratio = window.devicePixelRatio || 1,
     insetTop = webviewTopInset,
-  }: { userAgent?: string; ratio?: number; insetTop?: number } = {},
+    zoom = uiZoom(),
+  }: { userAgent?: string; ratio?: number; insetTop?: number; zoom?: number } = {},
 ): { x: number; y: number } {
-  const scale = /Windows/i.test(userAgent) ? ratio : 1;
-  return { x: pos.x / scale, y: pos.y / scale - insetTop };
+  // Windows reports device pixels, and its pixel ratio already includes the
+  // page zoom. macOS and Linux report points: take the inset off, then
+  // undo the interface size (Settings → Appearance), which zooms the page.
+  if (/Windows/i.test(userAgent)) return { x: pos.x / ratio, y: pos.y / ratio - insetTop };
+  return { x: pos.x / zoom, y: (pos.y - insetTop) / zoom };
 }
 
 /** True when both lists hold the same set of paths. */

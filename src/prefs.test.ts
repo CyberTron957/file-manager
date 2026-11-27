@@ -12,6 +12,14 @@ describe('prefs', () => {
     expect(p.clock24).toBe(false);
   });
 
+  it('keeps only the interface sizes, spacings and corners Settings offers', () => {
+    expect(sanitizePrefs({ uiScale: 1.2, spacing: 'roomy', corners: 'square' }))
+      .toMatchObject({ uiScale: 1.2, spacing: 'roomy', corners: 'square' });
+    expect(sanitizePrefs({ uiScale: 3, spacing: 'huge', corners: 7 }))
+      .toMatchObject({ uiScale: 1, spacing: 'standard', corners: 'standard' });
+    expect(sanitizePrefs({ uiScale: '1.1' }).uiScale).toBe(1.1);
+  });
+
   it('leaves out extensions only for files with a name before the dot', () => {
     expect(displayName('Report.pdf', false, false)).toBe('Report');
     expect(displayName('archive.tar.gz', false, false)).toBe('archive.tar');
