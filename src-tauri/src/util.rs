@@ -162,6 +162,26 @@ pub fn last_opened(path: &Path) -> u64 {
     i64::from_le_bytes(buf[..8].try_into().unwrap()).max(0) as u64
 }
 
+/// A string's UTF-16 units, read as they are. objc2's `to_string()` asks
+/// for UTF-8, which text taken from PDFs can't always be (a lone surrogate);
+/// macOS then returns NULL and objc2 aborts the whole app.
+#[cfg(target_os = "macos")]
+pub fn ns_utf16(s: &objc2_foundation::NSString) -> Vec<u16> {
+    let n = s.length();
+    let mut units = vec![0u16; n];
+    if let Some(buf) = std::ptr::NonNull::new(units.as_mut_ptr()) {
+        // SAFETY: the buffer holds exactly `length` UTF-16 units.
+        unsafe { s.getCharacters(buf) };
+    }
+    units
+}
+
+/// The string as Rust text; anything that isn't valid becomes U+FFFD.
+#[cfg(target_os = "macos")]
+pub fn ns_text(s: &objc2_foundation::NSString) -> String {
+    String::from_utf16_lossy(&ns_utf16(s))
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn last_opened(_path: &Path) -> u64 {
     0
@@ -298,6 +318,22 @@ pub fn move_one(from: &Path, to: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// PDF text can hold a lone surrogate, which has no UTF-8 form. Reading
+    /// it must give a replacement character, not abort the app.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_strings_that_have_no_utf8_form() {
+        use objc2::{msg_send, rc::Retained, ClassType};
+        use objc2_foundation::NSString;
+        let units: [u16; 4] = [0x0041, 0xD83D, 0x0042, 0x00E9]; // A, lone high surrogate, B, é
+        let s: Retained<NSString> =
+            unsafe { msg_send![NSString::class(), stringWithCharacters: units.as_ptr(), length: units.len()] };
+        assert_eq!(ns_utf16(&s), units);
+        assert_eq!(ns_text(&s), "A\u{FFFD}B\u{e9}");
+        let empty = NSString::from_str("");
+        assert_eq!(ns_text(&empty), "");
+    }
+
     use super::*;
     use std::fs::File;
     use tempfile::tempdir;

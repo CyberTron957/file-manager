@@ -589,9 +589,7 @@ pub(crate) mod imp {
             let crop = Rect { x: cb.origin.x, y: cb.origin.y, w: cb.size.width, h: cb.size.height };
             let rot = (unsafe { page.rotation() } as i64).rem_euclid(360);
             let (w, h) = if rot == 90 || rot == 270 { (crop.h, crop.w) } else { (crop.w, crop.h) };
-            let units: Vec<u16> = unsafe { page.string() }
-                .map(|s| s.to_string().encode_utf16().collect())
-                .unwrap_or_default();
+            let units: Vec<u16> = unsafe { page.string() }.map(|s| crate::util::ns_utf16(&s)).unwrap_or_default();
             // Each character's box as PDFKit selects it (its advance by the
             // line's height). `characterBoundsAtIndex` isn't used: its index
             // drifts from the text's wherever PDFKit adds a line break that
@@ -743,7 +741,7 @@ pub(crate) mod imp {
                     if !out.is_empty() {
                         out.push_str("\n\n");
                     }
-                    out.push_str(&s.to_string());
+                    out.push_str(&crate::util::ns_text(&s));
                 }
             }
             if out.trim().is_empty() {

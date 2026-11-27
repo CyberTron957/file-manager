@@ -311,9 +311,7 @@ mod imp {
     pub fn text_of(path: &Path) -> Result<String, String> {
         autoreleasepool(|_| {
             let doc = open_doc(path)?;
-            Ok(unsafe { doc.string() }
-                .map(|s| s.to_string())
-                .unwrap_or_default())
+            Ok(unsafe { doc.string() }.map(|s| crate::util::ns_text(&s)).unwrap_or_default())
         })
     }
 
@@ -325,7 +323,7 @@ mod imp {
             let mut out = String::new();
             for i in 0..n {
                 if let Some(text) = unsafe { doc.pageAtIndex(i) }.and_then(|p| unsafe { p.string() }) {
-                    out.push_str(&text.to_string());
+                    out.push_str(&crate::util::ns_text(&text));
                     out.push('\n');
                 }
             }
