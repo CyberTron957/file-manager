@@ -40,6 +40,17 @@ describe('path suggestions', () => {
     expect(suggestChildren(folders, splitTyped('/Users/me/.c', HOME)!).map(x => x.name)).toEqual(['.cache', '.config']);
   });
 
+  it('offers files after folders, once a name is typed', () => {
+    const split = splitTyped('~/Downloads/re', HOME)!;
+    const s = suggestChildren(['Reports', 'old'], split, ['report.pdf', 'Resume.docx', 'notes.txt', '.recent']);
+    expect(s.map(x => [x.name, !!x.file])).toEqual([['Reports', false], ['report.pdf', true], ['Resume.docx', true]]);
+    expect(s[1]).toMatchObject({ path: '/Users/me/Downloads/report.pdf', display: '~/Downloads/report.pdf' });
+    // A folder alone lists where to go next, not every file in it.
+    expect(suggestChildren(['a'], splitTyped('~/Downloads/', HOME)!, ['x.pdf']).map(x => x.name)).toEqual(['a']);
+    // A file typed in full is still offered, to open.
+    expect(suggestChildren([], splitTyped('~/Downloads/notes.txt', HOME)!, ['notes.txt'])[0].file).toBe(true);
+  });
+
   it('lists children at the root without a double slash', () => {
     expect(suggestChildren(['Users', 'tmp'], splitTyped('/', HOME)!).map(x => x.path)).toEqual(['/tmp', '/Users']);
   });

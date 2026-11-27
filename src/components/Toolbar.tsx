@@ -4,6 +4,8 @@ import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { IN_TAURI } from '../glass';
 import { useAppStore } from '../store';
 import { AgentMenu } from './AgentMenu';
+import { FileIcon } from './FileIcon';
+import { fileTypeForName } from '../utils';
 import { folderMenu } from './PathBar';
 import type { DirListing, GroupBy } from '../types';
 import { expandHome, splitTyped, suggestChildren, suggestPlaces, type PathSuggestion } from '../pathSuggest';
@@ -16,19 +18,20 @@ function dirTitle(path: string): string {
   return parts[parts.length - 1] ?? '/';
 }
 
-/** Subfolder names per folder, for the life of one edit. */
-type FolderCache = Map<string, string[] | 'error'>;
+/** Subfolder and file names per folder, for the life of one edit. */
+type FolderCache = Map<string, { folders: string[]; files: string[] } | 'error'>;
 
 /**
- * The ⌘L field: type a path and the matching subfolders drop down beneath
- * it (or, for a bare word, matching sidebar places and recent folders).
- * ↑/↓ pick, Tab completes the picked one (or the first), Enter goes there,
- * a click goes there too.
+ * The ⌘L field: type a path and the matching subfolders and files drop down
+ * beneath it (or, for a bare word, matching sidebar places and recent
+ * folders). ↑/↓ pick, Tab completes the picked one (or the first), Enter
+ * goes there — or, for a file, shows it in its folder and opens it. A click
+ * does the same.
  */
 function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
   value: string;
   onChange: (v: string) => void;
-  onGo: (path: string) => void;
+  onGo: (path: string, file?: boolean) => void;
   onCancel: () => void;
   inputRef: React.RefObject<HTMLInputElement | null>;
 }) {
@@ -58,7 +61,10 @@ function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
     let dead = false;
     invoke<DirListing>('list_directory', { path: dir, showHidden: true })
       .then(l => {
-        cache.current.set(dir, l.entries.filter(e => e.is_dir).map(e => e.name));
+        cache.current.set(dir, {
+          folders: l.entries.filter(e => e.is_dir).map(e => e.name),
+          files: l.entries.filter(e => !e.is_dir).map(e => e.name),
+        });
       })
       .catch(() => { cache.current.set(dir, 'error'); })
       .finally(() => { if (!dead) bump(n => n + 1); });
@@ -67,7 +73,7 @@ function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
 
   const suggestions: PathSuggestion[] = useMemo(() => {
     if (!typed || !value.trim()) return [];
-    if (split) return Array.isArray(listing) ? suggestChildren(listing, split) : [];
+    if (split) return listing && listing !== 'error' ? suggestChildren(listing.folders, split, listing.files) : [];
     const places = [
       ...quickLocations.map(l => l.path),
       ...customLocations.map(l => l.path),
@@ -80,9 +86,23 @@ function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
   useEffect(() => { setActive(-1); }, [suggestions.length, value]);
 
   const complete = (s: PathSuggestion) => {
-    onChange(s.display + '/');
+    onChange(s.file ? s.display : s.display + '/');
     setTyped(true);
   };
+
+  /** What was typed, gone to — or opened, when it names a file. */
+  const goTyped = () => {
+    const path = expandHome(value.trim(), home).replace(/(.)\/+$/, '$1');
+    const s = splitTyped(path, home);
+    const known = s ? cache.current.get(s.dir) : undefined;
+    if (!s || !s.partial || known === 'error') { onGo(path); return; }
+    if (known) { onGo(path, known.files.includes(s.partial)); return; }
+    // Typed or pasted faster than the folder was listed.
+    invoke<DirListing>('list_directory', { path: s.dir, showHidden: true })
+      .then(l => onGo(path, l.entries.some(e => e.name === s.partial && !e.is_dir)))
+      .catch(() => onGo(path));
+  };
+  const pick = (s: PathSuggestion) => onGo(s.path, s.file);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     const n = suggestions.length;
@@ -97,7 +117,8 @@ function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
       complete(suggestions[Math.max(active, 0)]);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      onGo(active >= 0 && suggestions[active] ? suggestions[active].path : expandHome(value.trim(), home));
+      if (active >= 0 && suggestions[active]) pick(suggestions[active]);
+      else goTyped();
     } else if (e.key === 'Escape') {
       // Swallow it so the window doesn't also clear the selection.
       e.stopPropagation();
@@ -114,11 +135,11 @@ function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
         value={value}
         onChange={e => { onChange(e.target.value); setTyped(true); }}
         onKeyDown={onKeyDown}
-        onBlur={() => onGo(expandHome(value.trim(), home))}
+        onBlur={goTyped}
         spellCheck={false}
         autoCorrect="off"
         autoCapitalize="off"
-        aria-label="Go to folder path"
+        aria-label="Go to a folder or file"
         role="combobox"
         aria-expanded={open}
         aria-controls="path-suggest"
@@ -126,7 +147,7 @@ function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
         aria-activedescendant={active >= 0 ? `path-suggest-${active}` : undefined}
       />
       {open && (
-        <div className="path-suggest" id="path-suggest" role="listbox" aria-label="Folders">
+        <div className="path-suggest" id="path-suggest" role="listbox" aria-label="Folders and files">
           {suggestions.map((s, i) => (
             <div
               key={s.path}
@@ -136,13 +157,15 @@ function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
               className={`path-suggest-row${i === active ? ' active' : ''}`}
               // mousedown, not click: the field mustn't blur (and go to
               // what was typed) before the pick lands.
-              onMouseDown={e => { e.preventDefault(); onGo(s.path); }}
+              onMouseDown={e => { e.preventDefault(); pick(s); }}
               onMouseEnter={() => setActive(i)}
               title={s.path}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="var(--color-folder)" aria-hidden="true">
-                <path d="M10 4H4c-1.11 0-2 .89-2 2v12c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2h-8l-2-2z"/>
-              </svg>
+              {s.file ? <FileIcon type={fileTypeForName(s.name)} size={14} /> : (
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="var(--color-folder)" aria-hidden="true">
+                  <path d="M10 4H4c-1.11 0-2 .89-2 2v12c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2h-8l-2-2z"/>
+                </svg>
+              )}
               <span className="path-suggest-name">
                 {s.name.slice(0, s.match[0])}
                 <b>{s.name.slice(s.match[0], s.match[1])}</b>
@@ -151,7 +174,7 @@ function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
               {s.hint && <span className="path-suggest-hint">{s.hint}</span>}
             </div>
           ))}
-          <div className="path-suggest-foot">Tab completes · Enter opens</div>
+          <div className="path-suggest-foot">Tab completes · Enter goes there, or opens a file</div>
         </div>
       )}
     </div>
@@ -200,13 +223,17 @@ export function Toolbar() {
     setTimeout(() => inputRef.current?.select(), 20);
   };
 
-  const goTo = (path: string) => {
+  const goTo = (path: string, file?: boolean) => {
     // Enter and the blur that follows both land here; only the first counts.
     if (!editingRef.current) return;
     editingRef.current = false;
     setEditingPath(false);
     const val = path.replace(/(.)\/+$/, '$1');
-    if (val && val !== currentPath) void useAppStore.getState().navigate(val);
+    if (!val) return;
+    const s = useAppStore.getState();
+    // A file: show it in its folder, then open it, as a double-click would.
+    if (file) { void s.revealPath(val).then(() => s.openPath(val)); return; }
+    if (val !== currentPath) void s.navigate(val);
   };
 
   const cancelPath = () => {

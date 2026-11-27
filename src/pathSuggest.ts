@@ -1,9 +1,10 @@
 /**
- * Suggestions for the ⌘L "go to folder" field.
+ * Suggestions for the ⌘L "go to" field.
  *
  * Two kinds of input:
  * - a path (`/Users/me/Do`, `~/Mov`): the folder before the last `/` is
- *   listed and its subfolders that match the text after it are offered;
+ *   listed and its subfolders and files that match the text after it are
+ *   offered, folders first;
  * - a bare name (`down`): matched against the sidebar's places and the
  *   folders visited recently, by folder name.
  *
@@ -11,7 +12,7 @@
  */
 
 export interface PathSuggestion {
-  /** Absolute folder path to go to. */
+  /** Absolute path to go to (a folder) or open (a file). */
   path: string;
   /** What the field shows once the suggestion is completed (keeps `~`). */
   display: string;
@@ -21,6 +22,8 @@ export interface PathSuggestion {
   match: [number, number];
   /** Shown dimmed beside a name match, so two "src" folders can be told apart. */
   hint?: string;
+  /** A file, opened rather than gone into. */
+  file?: boolean;
 }
 
 export const MAX_SUGGESTIONS = 12;
@@ -62,27 +65,34 @@ export function matchRank(name: string, query: string): { rank: 0 | 1 | 2; at: n
   return at >= 0 ? { rank: 2, at } : null;
 }
 
-/** Subfolders of the listed folder that match the partial name. */
+/**
+ * Subfolders, then files, of the listed folder that match the partial name.
+ * Files are only offered once something is typed after the `/`: a bare
+ * folder lists where to go next, not everything in it.
+ */
 export function suggestChildren(
   folders: string[],
   split: { dir: string; partial: string; shownDir: string },
+  files: string[] = [],
 ): PathSuggestion[] {
   const { dir, partial, shownDir } = split;
-  // Dotfolders only when asked for, as in a shell.
+  // Dotfiles only when asked for, as in a shell.
   const wantHidden = partial.startsWith('.');
   const scored: { s: PathSuggestion; rank: number }[] = [];
-  for (const name of folders) {
-    if (name.startsWith('.') && !wantHidden) continue;
+  const add = (name: string, file: boolean) => {
+    if (name.startsWith('.') && !wantHidden) return;
     const m = matchRank(name, partial);
-    if (!m) continue;
-    // Typed exactly, nothing to suggest — Tab would only add a slash.
-    if (partial && name === partial) continue;
+    if (!m) return;
+    // A folder typed exactly: nothing to suggest — Tab would only add a slash.
+    if (!file && partial && name === partial) return;
     const path = (dir === '/' ? '' : dir) + '/' + name;
     scored.push({
-      s: { path, display: `${shownDir}/${name}`, name, match: [m.at, m.at + partial.length] },
-      rank: m.rank,
+      s: { path, display: `${shownDir}/${name}`, name, match: [m.at, m.at + partial.length], ...(file ? { file } : {}) },
+      rank: m.rank * 2 + (file ? 1 : 0),
     });
-  }
+  };
+  for (const name of folders) add(name, false);
+  if (partial) for (const name of files) add(name, true);
   scored.sort((a, b) => a.rank - b.rank || a.s.name.localeCompare(b.s.name, undefined, { numeric: true, sensitivity: 'base' }));
   return scored.slice(0, MAX_SUGGESTIONS).map(x => x.s);
 }
