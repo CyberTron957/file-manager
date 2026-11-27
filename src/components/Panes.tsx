@@ -9,9 +9,11 @@ const PANE_MIN_W = 220;
 
 /** Put the keyboard in pane `id`'s file list. */
 export function focusPaneList(id: number): void {
-  requestAnimationFrame(() => {
+  // A timeout, not a frame: after React has drawn the pane, even in a window
+  // that isn't being painted.
+  setTimeout(() => {
     (document.querySelector(`[data-pane="${id}"] .file-list`) as HTMLElement | null)?.focus();
-  });
+  }, 0);
 }
 
 /**
