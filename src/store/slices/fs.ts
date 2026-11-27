@@ -13,13 +13,16 @@ import { uniqueName, joinPath, isArchiveName, archiveSplit, friendlyOpenError, f
  * would silently swallow the navigation), so it is skipped outright while a
  * navigate is in flight and re-validates `listSeq`/`currentPath` on landing.
  */
-let listSeq = 0;
-let refreshSeq = 0;
-/** The seq of the in-flight navigation, or 0 when none is running. */
-let navPending = 0;
-
-/** Delays the spinner so quick directories never flash an empty pane. */
-let spinnerTimer: ReturnType<typeof setTimeout> | null = null;
+interface Sequencing {
+  listSeq: number;
+  refreshSeq: number;
+  /** The seq of the in-flight navigation, or 0 when none is running. */
+  navPending: number;
+  /** Delays the spinner so quick directories never flash an empty pane. */
+  spinnerTimer: ReturnType<typeof setTimeout> | null;
+}
+/** Every store's sequencing (one per pane: their listings don't race), for the test seam. */
+const sequencings = new Set<Sequencing>();
 const SPINNER_DELAY_MS = 120;
 
 /** Guards against a stray Cmd+A + Enter launching hundreds of apps. */
@@ -37,19 +40,21 @@ function fire(cmd: string, args?: Record<string, unknown>) {
   }
 }
 
-function clearSpinner() {
-  if (spinnerTimer) {
-    clearTimeout(spinnerTimer);
-    spinnerTimer = null;
+function clearSpinner(q: Sequencing) {
+  if (q.spinnerTimer) {
+    clearTimeout(q.spinnerTimer);
+    q.spinnerTimer = null;
   }
 }
 
-/** Test seam: resets module-level sequencing between cases. */
+/** Test seam: resets every store's sequencing between cases. */
 export function __resetFsSequencing() {
-  listSeq = 0;
-  refreshSeq = 0;
-  navPending = 0;
-  clearSpinner();
+  for (const q of sequencings) {
+    q.listSeq = 0;
+    q.refreshSeq = 0;
+    q.navPending = 0;
+    clearSpinner(q);
+  }
 }
 
 export interface FsSlice {
@@ -86,7 +91,10 @@ export interface FsSlice {
   extractArchive: (path: string) => Promise<void>;
 }
 
-export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
+export const createFsSlice: SliceCreator<FsSlice> = (set, get) => {
+  const q: Sequencing = { listSeq: 0, refreshSeq: 0, navPending: 0, spinnerTimer: null };
+  sequencings.add(q);
+  return {
   currentPath: '',
   history: [],
   historyIndex: -1,
@@ -97,16 +105,16 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
 
   navigate: async (path, push = true) => {
     const { history, historyIndex, showHidden } = get();
-    const seq = ++listSeq;
-    navPending = seq;
+    const seq = ++q.listSeq;
+    q.navPending = seq;
     // What the user had, so a failed navigation can leave them exactly here.
     const before = (({ selected, anchorPath, cursorPath, searchQuery, entries }) =>
       ({ selected, anchorPath, cursorPath, searchQuery, entries }))(get());
     const cameFrom = get().currentPath;
 
-    clearSpinner();
-    spinnerTimer = setTimeout(() => {
-      if (seq === listSeq) set({ loading: true });
+    clearSpinner(q);
+    q.spinnerTimer = setTimeout(() => {
+      if (seq === q.listSeq) set({ loading: true });
     }, SPINNER_DELAY_MS);
 
     set({
@@ -121,9 +129,9 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
 
     try {
       const listing: DirListing = await invoke('list_directory', { path, showHidden });
-      if (seq !== listSeq) return true; // superseded by a newer navigation
-      navPending = 0;
-      clearSpinner();
+      if (seq !== q.listSeq) return true; // superseded by a newer navigation
+      q.navPending = 0;
+      clearSpinner(q);
 
       const newHistory = push
         ? [...history.slice(0, historyIndex + 1), listing.path]
@@ -153,9 +161,9 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
       void get().loadFolderSizes(listing.path);
       return true;
     } catch (e) {
-      if (seq !== listSeq) return false;
-      navPending = 0;
-      clearSpinner();
+      if (seq !== q.listSeq) return false;
+      q.navPending = 0;
+      clearSpinner(q);
       const target = before.entries.find(x => x.path === path);
       const msg = friendlyOpenError(path, e, target?.is_symlink ?? false);
       if (get().currentPath) {
@@ -208,12 +216,12 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
     if (!currentPath) return;
     // A navigation in flight will land a fresh listing — refreshing the
     // folder being left can only race and swallow it.
-    if (navPending) return;
-    const navAt = listSeq;
+    if (q.navPending) return;
+    const navAt = q.listSeq;
     const pathAt = currentPath;
-    const rs = ++refreshSeq;
+    const rs = ++q.refreshSeq;
     const fresh = () =>
-      listSeq === navAt && rs === refreshSeq && get().currentPath === pathAt;
+      q.listSeq === navAt && rs === q.refreshSeq && get().currentPath === pathAt;
     try {
       const listing: DirListing = await invoke('list_directory', { path: currentPath, showHidden });
       if (!fresh()) return;
@@ -444,4 +452,5 @@ export const createFsSlice: SliceCreator<FsSlice> = (set, get) => ({
       addToast(`Extract failed: ${String(e)}`, 'error');
     }
   },
-});
+  };
+};

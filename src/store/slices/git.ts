@@ -8,11 +8,6 @@ const LOG_PAGE = 100;
 /** Caps the ancestor set so a pathological status output can't hang a render. */
 const MAX_DIRTY_DIRS = 4000;
 
-/**
- * Bumped on every sync; a stale `git_status` response (the user already
- * navigated elsewhere) is discarded instead of mislabeling rows.
- */
-let gitSeq = 0;
 
 const cleared = {
   gitRoot: null as string | null,
@@ -83,7 +78,13 @@ export interface GitSlice {
   revealGitPath: (path: string) => void;
 }
 
-export const createGitSlice: SliceCreator<GitSlice> = (set, get) => ({
+export const createGitSlice: SliceCreator<GitSlice> = (set, get) => {
+  /**
+   * Bumped on every sync (per pane); a stale `git_status` response (the user
+   * already navigated elsewhere) is discarded instead of mislabeling rows.
+   */
+  let gitSeq = 0;
+  return {
   ...cleared,
   gitPanelOpen: false,
   gitPanelTab: 'changes',
@@ -236,4 +237,5 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get) => ({
       set({ selected: new Set([path]), cursorPath: path, anchorPath: path });
     })();
   },
-});
+  };
+};

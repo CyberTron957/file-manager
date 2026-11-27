@@ -52,6 +52,13 @@ describe('split view', () => {
     expect(pane(1).toasts.map(t => t.message)).toContain('hello');
   });
 
+  it('lets two panes load folders at the same time', async () => {
+    await openPane({ startDir: '/right' });
+    await Promise.all([pane(0).navigate('/one'), pane(1).navigate('/two')]);
+    expect(pane(0).entries.map(e => e.path)).toEqual(['/one/a.txt', '/one/b.txt']);
+    expect(pane(1).entries.map(e => e.path)).toEqual(['/two/a.txt', '/two/b.txt']);
+  });
+
   it('copies the active pane\'s selection into the other pane\'s folder', async () => {
     await openPane({ startDir: '/right' });
     setActivePane(0);
