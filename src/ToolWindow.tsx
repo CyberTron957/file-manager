@@ -137,17 +137,19 @@ interface Measured { w: number; h: number; large: boolean; title: string }
 /**
  * The dialog's natural size, laid out once without the window's size forced
  * on it: width and height, or (once shown) the height at the current width.
+ * `free` also lifts the window's width as a limit, for a window that is to
+ * be made wider (a larger interface size).
  */
-function measure(heightOnly: boolean): Measured | null {
+function measure(heightOnly: boolean, free = false): Measured | null {
   const el = document.querySelector<HTMLElement>('.tool-window-root .modal-backdrop > .modal');
   if (!el) return null;
-  const cls = heightOnly ? 'tool-measuring-h' : 'tool-measuring';
+  const cls = heightOnly ? ['tool-measuring-h'] : free ? ['tool-measuring', 'tool-measuring-free'] : ['tool-measuring'];
   // Letting the box grow resets scroll positions: put them back after.
   const scrollers = [el, ...el.querySelectorAll<HTMLElement>('.tool-body')];
   const tops = scrollers.map(s => s.scrollTop);
-  document.documentElement.classList.add(cls);
+  document.documentElement.classList.add(...cls);
   const r = el.getBoundingClientRect();
-  document.documentElement.classList.remove(cls);
+  document.documentElement.classList.remove(...cls);
   scrollers.forEach((s, i) => { s.scrollTop = tops[i]; });
   return {
     w: Math.ceil(r.width),
@@ -189,14 +191,21 @@ export function ToolWindow() {
     const root = rootRef.current;
     if (!root) return;
     let t = 0;
+    /** The interface size changed: the dialog's width in points did too. */
+    let rezoomed = false;
     const refit = () => {
       const f = fit.current;
+      const widen = rezoomed;
+      rezoomed = false;
       if (!showing || f.large || f.userSized) return;
-      const m = measure(true);
-      if (!m || Math.abs(m.h - window.innerHeight) < 4) return;
+      const m = measure(!widen, widen);
+      if (!m) return;
+      const newWidth = widen && Math.abs(m.w - window.innerWidth) >= 4;
+      if (!newWidth && Math.abs(m.h - window.innerHeight) < 4) return;
       f.movedAt = performance.now();
       f.h = m.h;
-      void invoke('tool_window_fit', { h: Math.ceil(m.h * uiZoom()) }).catch(() => {});
+      const z = uiZoom();
+      void invoke('tool_window_fit', { h: Math.ceil(m.h * z), w: newWidth ? Math.ceil(m.w * z) : null }).catch(() => {});
     };
     const later = () => { clearTimeout(t); t = window.setTimeout(refit, 80); };
     const mo = new MutationObserver(later);
@@ -206,6 +215,7 @@ export function ToolWindow() {
     // resize that follows is the zoom's, not the user's.
     const unzoom = usePrefs.subscribe((p, prev) => {
       if (p.uiScale === prev.uiScale) return;
+      rezoomed = true;
       fit.current.movedAt = performance.now();
       later();
     });

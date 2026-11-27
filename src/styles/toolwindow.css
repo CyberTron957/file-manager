@@ -38,6 +38,7 @@ html.tool-window body {
   height: auto !important;
   max-height: none !important;
 }
+.tool-window.tool-measuring-free .modal-backdrop > .modal { max-width: none !important; }
 .tool-window.tool-measuring-h .modal-backdrop > .modal {
   width: 100vw !important;
   max-width: none !important;

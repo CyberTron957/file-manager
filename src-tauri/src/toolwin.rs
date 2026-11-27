@@ -238,10 +238,11 @@ pub fn tool_window_reveal(app: AppHandle, window: WebviewWindow, title: String, 
 }
 
 /// Called when a dialog's content grows or shrinks: the window follows its
-/// height. The top stays put, so the dialog doesn't jump about; it moves up
-/// only when it would run off the bottom of the screen.
+/// height (and, after a new interface size, its width). The top left stays
+/// put, so the dialog doesn't jump about; it moves only when it would run off
+/// the screen.
 #[command]
-pub fn tool_window_fit(window: WebviewWindow, h: f64) {
+pub fn tool_window_fit(window: WebviewWindow, h: f64, w: Option<f64>) {
     let large = slots().get(window.label()).is_none_or(|s| s.large || !s.busy);
     if large || !window.is_visible().unwrap_or(false) {
         return;
@@ -253,15 +254,19 @@ pub fn tool_window_fit(window: WebviewWindow, h: f64) {
     let z = size.to_logical::<f64>(scale);
     let area = winstate::area_of(&window);
     let h = h.min(area.h - 24.0).max(120.0).round();
-    if (h - z.height).abs() < 2.0 {
+    // A width only comes with a new interface size; otherwise the user's stays.
+    let w = w.map_or(z.width, |w| w.min(area.w - 24.0).max(200.0).round());
+    if (h - z.height).abs() < 2.0 && (w - z.width).abs() < 2.0 {
         return;
     }
     let bottom = area.y + area.h - 12.0;
     let y = if p.y + h > bottom { (bottom - h).max(area.y + 12.0) } else { p.y };
+    let right = area.x + area.w - 12.0;
+    let x = if p.x + w > right { (right - w).max(area.x + 12.0) } else { p.x };
     if let Some(s) = slots().get_mut(window.label()) {
-        s.placed = Some((z.width, h));
+        s.placed = Some((w, h));
     }
-    place(&window, Frame { x: p.x, y, w: z.width, h });
+    place(&window, Frame { x, y, w, h });
 }
 
 /// Closes a tool window's dialog: fades the window out and hides it for the

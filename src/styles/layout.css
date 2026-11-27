@@ -15,6 +15,15 @@
 .tool-window .modal.tool-modal:not(.tool-modal-framed) { padding-top: calc(18px / var(--ui-zoom)); }
 .tool-window .modal.tool-modal:not(.tool-modal-framed) > .tool-head { padding-left: calc(62px / var(--ui-zoom)); }
 .tool-window .img-editor-bar { padding-left: calc(84px / var(--ui-zoom)); min-height: calc(52px / var(--ui-zoom)); }
+/* Settings has no card padding of its own (the 62px above assumes the
+   card's 22px), so its title would sit under the lights. Give it the file
+   window's 52-point band instead, the title centred beside the lights. */
+.tool-window .modal.tool-modal.settings-modal { padding-top: 0; gap: 0; }
+.tool-window .modal.tool-modal.settings-modal > .tool-head {
+  min-height: var(--toolbar-h);
+  align-items: center;
+  padding: 0 20px 0 calc(84px / var(--ui-zoom));
+}
 
 /* ── Spacing ─────────────────────────────────── */
 /* List rows: the layout's height plus SPACING_ROW (prefs.ts), which the

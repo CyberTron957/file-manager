@@ -4,7 +4,6 @@
 
 .modal.settings-modal { width: 680px; padding: 0; }
 .settings-modal > .tool-head { padding: 16px 20px 10px; }
-.tool-window .modal.settings-modal > .tool-head { padding-left: 84px; }
 
 .settings-layout {
   display: flex;
