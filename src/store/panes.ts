@@ -148,6 +148,11 @@ export async function openPane(opts: { startDir?: string; restore?: boolean; id?
   const from = activeStore().getState();
   const store = createAppStore(id);
   store.setState(pickShared(from));
+  // A new pane looks like the one it was opened from.
+  store.setState({
+    viewMode: from.viewMode, showHidden: from.showHidden, foldersFirst: from.foldersFirst,
+    iconSize: from.iconSize, dateColumn: from.dateColumn,
+  });
   link(id, store);
   const at = p.order.indexOf(p.active) + 1;
   usePanes.setState({
