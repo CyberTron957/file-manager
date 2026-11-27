@@ -52,6 +52,8 @@ objc2-core-video = "0.3.2"
 base64 = "0.22"
 objc2-speech = "0.3.2"
 block2 = "0.6"
+# The main queue, for WebKit work started from background threads (already in the tree via objc2).
+dispatch2 = "0.3"
 urlencoding = "2"
 dirs = "6"
 objc2-web-kit = { version = "0.3.2", features = ["WKWebView", "WKSnapshotConfiguration", "block2"] }

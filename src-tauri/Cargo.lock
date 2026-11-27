@@ -4819,6 +4819,7 @@ dependencies = [
  "chardetng",
  "csv",
  "dirs",
+ "dispatch2",
  "drag",
  "encoding_rs",
  "flate2",

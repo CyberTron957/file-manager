@@ -4,7 +4,9 @@
 //!   read for txt/md; PDFs go through PDFKit text extraction.
 //! - `doc_to_pdf`: images via PDFKit; txt/md/html via cupsfilter (CUPS,
 //!   still shipped on macOS); office formats via soffice when installed,
-//!   else a textutil→cupsfilter fallback with an honest quality warning.
+//!   else macOS's own text system (Word files) or Quick Look + WebKit
+//!   (slides, spreadsheets, iWork — see officepdf.rs), and only as a last
+//!   resort a textutil→cupsfilter text copy with an honest warning.
 //! - `doc_compare`: extract text from both docs and diff with `similar`.
 
 use crate::util::{blocking, unique_dest};
@@ -257,10 +259,11 @@ pub(crate) fn doc_to_pdf_at(path: &Path, dest: &Path) -> Result<(PathBuf, Option
         return Err("already a PDF".into());
     }
 
-    // Office formats: LibreOffice when available — real layout fidelity.
+    // Office and iWork formats: LibreOffice when someone has installed it,
+    // otherwise only what macOS ships.
     if matches!(
         ext.as_str(),
-        "doc" | "docx" | "ppt" | "pptx" | "xls" | "xlsx" | "odt" | "ods" | "odp"
+        "doc" | "docx" | "ppt" | "pptx" | "pps" | "ppsx" | "xls" | "xlsx" | "odt" | "ods" | "odp" | "key" | "pages" | "numbers"
     ) {
         if let Some(soffice) = tool_on_path("soffice").or_else(|| {
             let p = PathBuf::from("/Applications/LibreOffice.app/Contents/MacOS/soffice");
@@ -289,24 +292,25 @@ pub(crate) fn doc_to_pdf_at(path: &Path, dest: &Path) -> Result<(PathBuf, Option
             return Ok((dest, None));
         }
         // No LibreOffice: AppKit's text system keeps fonts, lists, tables
-        // and images for word-processor files (not slides or sheets).
+        // and images for word-processor files.
         if matches!(ext.as_str(), "doc" | "docx" | "odt") {
             if let Ok(p) = crate::datatools::rich_to_pdf(path, &dest) {
                 return Ok((p, None));
             }
         }
+        // Slides, sheets and iWork files: Quick Look's preview, drawn by WebKit.
+        let quick_look = crate::officepdf::to_pdf(path, &dest);
+        if let Ok(p) = quick_look {
+            return Ok((p, None));
+        }
+        let _ = std::fs::remove_file(&dest);
         // Fallback: flatten to text, then pdf via cupsfilter.
         let text = doc_to_text(path)?;
         let tmp = std::env::temp_dir().join(format!("fm-{}.txt", std::process::id()));
         std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
         let r = text_to_pdf_via_cups(&tmp, &dest);
         let _ = std::fs::remove_file(&tmp);
-        return r.map(|p| {
-            (
-                p,
-                Some("converted as plain text — install LibreOffice for full fidelity".into()),
-            )
-        });
+        return r.map(|p| (p, Some("only the text could be kept: macOS couldn't lay this file out".into())));
     }
 
     // Styled formats keep their formatting through AppKit's text system.

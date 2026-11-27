@@ -1007,7 +1007,7 @@ export function ToPdfModal({ paths, onClose }: { paths: string[]; onClose: () =>
         ))}
         {paths.length > 50 && <div className="br-item og-more">and {paths.length - 50} more</div>}
       </div>
-      {office && <div className="tool-hint">Word, Excel and PowerPoint files keep their layout when LibreOffice is installed. Without it, only the text is kept.</div>}
+      {office && <div className="tool-hint">Word, Excel, PowerPoint, Pages, Numbers and Keynote files are laid out by macOS itself, as Quick Look shows them. If LibreOffice is installed, it’s used instead.</div>}
     </Modal>
   );
 }

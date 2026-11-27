@@ -20,6 +20,8 @@ mod macwin;
 mod media;
 mod meta;
 mod models;
+#[doc(hidden)] // public only for examples/office_pdf.rs
+pub mod officepdf;
 mod packfilter;
 mod pdf;
 mod pdftools;
