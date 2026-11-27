@@ -94,6 +94,12 @@ export function remoteCrumbs(path: string, connections: RemoteConnection[]): { l
   return out;
 }
 
+/** A path as people read it: "Raspberry Pi › home › pi" for a server path, else the path. */
+export function readablePath(path: string, connections: RemoteConnection[]): string {
+  const crumbs = remoteCrumbs(path, connections);
+  return crumbs ? crumbs.map(c => c.label).join(' › ') : path;
+}
+
 /** What an SFTP connection's error asks for: a first-time host key, or a changed one. */
 export function hostKeyQuestion(error: string): { kind: 'unknown' | 'changed'; fingerprint: string } | null {
   const m = /^(unknown|changed)-host-key (\S+)/.exec(error);

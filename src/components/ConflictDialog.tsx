@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import { useAppStore } from '../store';
 import { formatSize, formatDate } from '../utils';
+import { readablePath } from '../remote';
 
 function basename(p: string) {
   return p.split('/').filter(Boolean).pop() ?? p;
 }
 function dirname(p: string) {
   const i = p.lastIndexOf('/');
-  return i <= 0 ? '/' : p.slice(0, i);
+  const dir = i <= 0 ? '/' : p.slice(0, i);
+  // A server folder reads as "Server › folder", not its internal path.
+  return readablePath(dir, useAppStore.getState().remotes);
 }
 
 /**

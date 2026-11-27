@@ -411,6 +411,8 @@ export function Toolbar() {
           <button
             className={`nav-btn${agentMenuOpen ? ' active' : ''}`}
             onClick={() => setAgentMenuOpen(!agentMenuOpen)}
+            // A terminal can't open in a folder on a server.
+            disabled={currentPath.startsWith('/@remote/')}
             title="Run agent or open terminal here"
             aria-label="Run agent or open terminal here"
             aria-haspopup="menu"
