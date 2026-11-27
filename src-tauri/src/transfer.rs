@@ -85,25 +85,25 @@ pub enum ConflictAction {
 
 /// Shared control surface for one job. The worker thread owns the walk; the
 /// UI reaches in through these flags/channels.
-struct Shared {
-    cancel: AtomicBool,
+pub(crate) struct Shared {
+    pub(crate) cancel: AtomicBool,
     /// true while the job is paused; workers block on `pause_cv`.
-    paused: Mutex<bool>,
-    pause_cv: Condvar,
+    pub(crate) paused: Mutex<bool>,
+    pub(crate) pause_cv: Condvar,
     /// Set while the worker is blocked waiting for a conflict answer.
-    conflict_tx: Mutex<Option<Sender<ConflictAction>>>,
+    pub(crate) conflict_tx: Mutex<Option<Sender<ConflictAction>>>,
     /// Sticky answer from "apply to all conflicts".
-    remembered: Mutex<Option<ConflictAction>>,
+    pub(crate) remembered: Mutex<Option<ConflictAction>>,
 }
 
 impl Shared {
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 
     /// Blocks while paused; returns false if the job was cancelled meanwhile.
     /// The timeout guards against a missed notify.
-    fn wait_if_paused(&self) -> bool {
+    pub(crate) fn wait_if_paused(&self) -> bool {
         let mut paused = self.paused.lock().unwrap_or_else(|e| e.into_inner());
         while *paused && !self.is_cancelled() {
             paused = self
@@ -130,31 +130,31 @@ impl TransferManager {
 
 // ── Progress reporting ─────────────────────────────────────
 
-struct Reporter<'a> {
-    app: &'a AppHandle,
-    job_id: String,
-    label: String,
-    copy: bool,
-    dest_dir: String,
-    total_items: u64,
-    total_bytes: u64,
-    done_items: u64,
-    done_bytes: u64,
-    moved: Vec<String>,
-    failed: Vec<TransferError>,
-    started: Instant,
-    last_emit: Instant,
+pub(crate) struct Reporter<'a> {
+    pub(crate) app: &'a AppHandle,
+    pub(crate) job_id: String,
+    pub(crate) label: String,
+    pub(crate) copy: bool,
+    pub(crate) dest_dir: String,
+    pub(crate) total_items: u64,
+    pub(crate) total_bytes: u64,
+    pub(crate) done_items: u64,
+    pub(crate) done_bytes: u64,
+    pub(crate) moved: Vec<String>,
+    pub(crate) failed: Vec<TransferError>,
+    pub(crate) started: Instant,
+    pub(crate) last_emit: Instant,
 }
 
 impl<'a> Reporter<'a> {
-    fn emit(&mut self, phase: &str, current: &str, force: bool) {
+    pub(crate) fn emit(&mut self, phase: &str, current: &str, force: bool) {
         if !force && self.last_emit.elapsed().as_millis() < PROGRESS_EMIT_MS {
             return;
         }
         self.emit_force(phase, current);
     }
 
-    fn emit_force(&self, phase: &str, current: &str) {
+    pub(crate) fn emit_force(&self, phase: &str, current: &str) {
         let secs = self.started.elapsed().as_secs_f64();
         let _ = self.app.emit(
             "transfer-progress",
@@ -259,12 +259,6 @@ fn resolve_conflict(
     src: &Path,
     dst: &Path,
 ) -> Option<ConflictAction> {
-    if let Ok(r) = shared.remembered.lock() {
-        if let Some(action) = *r {
-            return Some(action);
-        }
-    }
-
     let meta_of = |p: &Path| -> (u64, u64, bool) {
         let m = fs::metadata(p).ok();
         (
@@ -277,15 +271,41 @@ fn resolve_conflict(
             m.map(|m| m.is_dir()).unwrap_or(false),
         )
     };
-    let (src_size, src_modified, src_dir) = meta_of(src);
-    let (dst_size, dst_modified, dst_dir) = meta_of(dst);
+    ask_conflict(
+        app,
+        job_id,
+        shared,
+        &src.to_string_lossy(),
+        &dst.to_string_lossy(),
+        meta_of(src),
+        meta_of(dst),
+    )
+}
+
+/// Asks the user what to do about `dst` already existing, given each side's
+/// (size, modified, is folder), and waits for the answer. Servers use this
+/// directly with what they report.
+pub(crate) fn ask_conflict(
+    app: &AppHandle,
+    job_id: &str,
+    shared: &Shared,
+    src: &str,
+    dst: &str,
+    (src_size, src_modified, src_dir): (u64, u64, bool),
+    (dst_size, dst_modified, dst_dir): (u64, u64, bool),
+) -> Option<ConflictAction> {
+    if let Ok(r) = shared.remembered.lock() {
+        if let Some(action) = *r {
+            return Some(action);
+        }
+    }
 
     let _ = app.emit(
         "transfer-conflict",
         ConflictEvent {
             job_id: job_id.to_string(),
-            src: src.to_string_lossy().to_string(),
-            dst: dst.to_string_lossy().to_string(),
+            src: src.to_string(),
+            dst: dst.to_string(),
             src_size,
             dst_size,
             src_modified,
@@ -635,7 +655,7 @@ fn run_job(
     finish(&app, &rep, outcome);
 }
 
-fn finish(app: &AppHandle, rep: &Reporter, outcome: &str) {
+pub(crate) fn finish(app: &AppHandle, rep: &Reporter, outcome: &str) {
     rep.emit_force(outcome, "");
     let _ = app.emit(
         "transfer-finished",
@@ -663,12 +683,14 @@ pub fn start_transfer(
     dest_dir: String,
     copy: bool,
 ) -> Result<String, String> {
-    let dest = PathBuf::from(&dest_dir);
-    if !dest.is_dir() {
-        return Err(format!("Destination is not a directory: {dest_dir}"));
-    }
     if sources.is_empty() {
         return Err("Nothing to transfer".into());
+    }
+    // Anything on a server goes through the server-aware job.
+    let remote = crate::remote::is_remote(&dest_dir) || sources.iter().any(|s| crate::remote::is_remote(s));
+    let dest = PathBuf::from(&dest_dir);
+    if !remote && !dest.is_dir() {
+        return Err(format!("Destination is not a directory: {dest_dir}"));
     }
 
     let job_id = {
@@ -693,8 +715,12 @@ pub fn start_transfer(
     let app2 = app.clone();
     let jid = job_id.clone();
     std::thread::spawn(move || {
-        let srcs: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
-        run_job(app2.clone(), jid.clone(), shared, srcs, dest, copy);
+        if remote {
+            crate::remote::xfer::run_job(app2.clone(), jid.clone(), shared, sources, dest_dir, copy);
+        } else {
+            let srcs: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
+            run_job(app2.clone(), jid.clone(), shared, srcs, dest, copy);
+        }
         // Retire the job record once the worker exits.
         if let Ok(mut jobs) = app2.state::<TransferManager>().jobs.lock() {
             jobs.remove(&jid);

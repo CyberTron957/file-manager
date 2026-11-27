@@ -74,6 +74,15 @@ rust_xlsxwriter = "0.90"
 serde_yaml_ng = "0.10"
 encoding_rs = "0.8"
 chardetng = "0.1"
+# Remote servers (src/remote): SFTP on a pure-Rust SSH stack, FTP/FTPS on
+# macOS's own TLS, WebDAV's XML, S3's request signing, secrets in the Keychain.
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh-sftp = "4"
+suppaftp = { version = "13", features = ["native-tls"] }
+roxmltree = "0.21"
+hmac = "0.13"
+security-framework = "3"
+tokio = { version = "1", features = ["rt", "net", "io-util", "time"] }
 
 [dev-dependencies]
 tempfile = "3"

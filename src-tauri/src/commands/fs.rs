@@ -20,6 +20,10 @@ pub(crate) fn list_directory_sync(path: String, show_hidden: bool) -> Result<Dir
     if crate::archive::split_archive_path(&path).is_some() {
         return crate::archive::list_archive_listing(&path, show_hidden);
     }
+    // Server folders (`/@remote/…`) come from the server.
+    if crate::remote::is_remote(&path) {
+        return crate::remote::list_listing(&path, show_hidden);
+    }
 
     let dir_path = PathBuf::from(&path);
     if !dir_path.exists() {
@@ -139,17 +143,30 @@ pub async fn get_total_size(paths: Vec<String>) -> Result<u64, String> {
 // ── Write commands ─────────────────────────────────────────
 
 #[tauri::command]
-pub fn create_folder(path: String) -> Result<(), String> {
+pub async fn create_folder(path: String) -> Result<(), String> {
+    if crate::remote::is_remote(&path) {
+        return blocking(move || crate::remote::create_folder(&path)).await;
+    }
     fs::create_dir_all(&path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn create_file(path: String) -> Result<(), String> {
+pub async fn create_file(path: String) -> Result<(), String> {
+    if crate::remote::is_remote(&path) {
+        return blocking(move || crate::remote::create_file(&path)).await;
+    }
     fs::File::create(&path).map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn rename_item(from: String, to: String) -> Result<(), String> {
+pub async fn rename_item(from: String, to: String) -> Result<(), String> {
+    if crate::remote::is_remote(&from) || crate::remote::is_remote(&to) {
+        return blocking(move || crate::remote::rename(&from, &to)).await;
+    }
+    rename_local(from, to)
+}
+
+fn rename_local(from: String, to: String) -> Result<(), String> {
     let to_path = Path::new(&to);
     // fs::rename silently overwrites; refuse rather than destroy an existing file.
     if to_path.exists() && Path::new(&from) != to_path {
@@ -497,7 +514,7 @@ mod tests {
         fs::write(dir.path().join("a.txt"), b"a").unwrap();
         fs::write(dir.path().join("b.txt"), b"b").unwrap();
 
-        let err = rename_item(s(&dir.path().join("a.txt")), s(&dir.path().join("b.txt")))
+        let err = rename_local(s(&dir.path().join("a.txt")), s(&dir.path().join("b.txt")))
             .unwrap_err();
         assert!(err.contains("already exists"), "unexpected error: {err}");
         // The victim must be untouched.
@@ -510,7 +527,7 @@ mod tests {
         let p = dir.path().join("same.txt");
         fs::write(&p, b"x").unwrap();
         // Same source and destination is a no-op, not a collision.
-        assert!(rename_item(s(&p), s(&p)).is_ok());
+        assert!(rename_local(s(&p), s(&p)).is_ok());
     }
 
     // ── transfer_items_sync ────────────────────────────────

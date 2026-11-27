@@ -27,6 +27,7 @@ mod pdf;
 mod pdftools;
 mod prefs;
 mod printing;
+mod remote;
 mod rename;
 mod rules;
 mod security;
@@ -65,6 +66,13 @@ pub fn run() {
             debug::start_poller(app.handle().clone());
             // Folder Rules: sort new files in folders that have rules.
             rules::start(app.handle().clone());
+            // Servers keep their list in the config folder, fetched files in the cache.
+            {
+                use tauri::Manager;
+                if let (Ok(config), Ok(cache)) = (app.path().app_config_dir(), app.path().app_cache_dir()) {
+                    remote::init(config, cache);
+                }
+            }
             // The menu bar: File, Edit, View, Go, Tools… (appmenu.rs).
             if let Err(e) = appmenu::install(app.handle()) {
                 eprintln!("menu bar: {e}");
@@ -126,6 +134,14 @@ pub fn run() {
             fs_cmd::create_folder,
             fs_cmd::create_file,
             fs_cmd::rename_item,
+            // Servers and cloud storage (remote/)
+            remote::remote_connections,
+            remote::remote_open,
+            remote::remote_connect,
+            remote::remote_disconnect,
+            remote::remote_remove,
+            remote::remote_delete,
+            remote::remote_fetch,
             fs_cmd::trash_items,
             fs_cmd::copy_item,
             fs_cmd::move_item,
