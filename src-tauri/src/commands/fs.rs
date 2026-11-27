@@ -312,34 +312,38 @@ pub(crate) fn folder_sizes_sync(
 /// Recursive sizes for each direct-child directory of `path`, so the listing
 /// can show real folder sizes. `only` restricts the walk to those child
 /// paths — how refresh fills in just the directories it is missing. Each
-/// call replaces the window's token, cancelling any walk still running for
-/// that window; a cancelled walk returns Err("cancelled").
+/// call replaces the token of its window's pane (`slot`), cancelling any walk
+/// still running for that pane; a cancelled walk returns Err("cancelled").
 #[tauri::command]
 pub async fn folder_sizes(
     window: tauri::Window,
     state: tauri::State<'_, FolderSizesState>,
     path: String,
     only: Option<Vec<String>>,
+    slot: Option<u32>,
 ) -> Result<Vec<(String, u64)>, String> {
+    let key = format!("{}#{}", window.label(), slot.unwrap_or(0));
     let token = {
         let mut tokens = state.tokens.lock().unwrap();
-        if let Some(prev) = tokens.get(window.label()) {
+        if let Some(prev) = tokens.get(&key) {
             prev.store(true, Ordering::Relaxed);
         }
         let token = Arc::new(AtomicBool::new(false));
-        tokens.insert(window.label().to_string(), token.clone());
+        tokens.insert(key, token.clone());
         token
     };
     blocking(move || folder_sizes_sync(Path::new(&path), only, &token)).await
 }
 
-/// Stop the folder-size walk currently running for this window, if any.
+/// Stop the folder-size walk currently running for this window's pane, if any.
 #[tauri::command]
 pub fn cancel_folder_sizes(
     window: tauri::Window,
     state: tauri::State<'_, FolderSizesState>,
+    slot: Option<u32>,
 ) {
-    if let Some(token) = state.tokens.lock().unwrap().get(window.label()) {
+    let key = format!("{}#{}", window.label(), slot.unwrap_or(0));
+    if let Some(token) = state.tokens.lock().unwrap().get(&key) {
         token.store(true, Ordering::Relaxed);
     }
 }

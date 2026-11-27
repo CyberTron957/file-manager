@@ -1,15 +1,19 @@
 //! Directory watching for live refresh.
 //!
-//! One watcher tracks the directory currently being browsed. Events are
-//! emitted as `fs-changed` with the changed paths; the frontend debounces
-//! and refreshes. Keeping exactly one watcher (rather than one per tab or
-//! per visible row) bounds FSEvents/notify resource use.
+//! Each shown folder is watched (non-recursively); events are emitted as
+//! `fs-changed` with the folder and the changed paths, and the frontend
+//! debounces and refreshes whichever panes show it. Windows and split-view
+//! panes each show a folder, so a few are watched at once: the most recently
+//! asked for, up to `MAX_WATCHED`, which bounds FSEvents/notify use.
 
 use notify::{RecursiveMode, Watcher};
 use serde::Serialize;
 use std::path::Path;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, State};
+
+/// Folders watched at once: room for a few windows of four panes.
+const MAX_WATCHED: usize = 12;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,10 +24,10 @@ struct FsChangedEvent {
     paths: Vec<String>,
 }
 
-/// Holds the active watcher; dropping the watcher stops notifications.
+/// The live watchers, least recently asked for first; dropping one stops it.
 #[derive(Default)]
 pub struct WatchState {
-    current: Mutex<Option<(notify::RecommendedWatcher, String)>>,
+    current: Mutex<Vec<(notify::RecommendedWatcher, String)>>,
 }
 
 #[tauri::command]
@@ -37,12 +41,12 @@ pub fn watch_dir(
         return Err(format!("Not a directory: {path}"));
     }
 
-    // Already watching this directory — nothing to do.
-    if let Ok(guard) = state.current.lock() {
-        if let Some((_, watched)) = guard.as_ref() {
-            if *watched == path {
-                return Ok(());
-            }
+    // Already watching this directory: it just becomes the most recent.
+    if let Ok(mut guard) = state.current.lock() {
+        if let Some(i) = guard.iter().position(|(_, watched)| *watched == path) {
+            let w = guard.remove(i);
+            guard.push(w);
+            return Ok(());
         }
     }
 
@@ -74,7 +78,9 @@ pub fn watch_dir(
         .map_err(|e| e.to_string())?;
 
     if let Ok(mut guard) = state.current.lock() {
-        *guard = Some((watcher, path));
+        guard.push((watcher, path));
+        let extra = guard.len().saturating_sub(MAX_WATCHED);
+        guard.drain(..extra);
     }
     Ok(())
 }
@@ -84,6 +90,6 @@ pub fn watch_dir(
 #[tauri::command]
 pub fn unwatch_dir(state: State<'_, WatchState>) {
     if let Ok(mut guard) = state.current.lock() {
-        *guard = None;
+        guard.clear();
     }
 }

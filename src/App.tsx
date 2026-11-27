@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { useAppStore } from './store';
+import { allStores, restorePanes, useAppStore } from './store';
 import { previewTarget, dirtyPaths } from './store/selectors';
 import { useDragResize } from './hooks/useDragResize';
 import { useModalFocus } from './hooks/useModalFocus';
@@ -11,7 +11,7 @@ import { PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH, ICON_SIZE_STEP } f
 import { Sidebar }          from './components/Sidebar';
 import { Toolbar }          from './components/Toolbar';
 import { TabBar }           from './components/TabBar';
-import { FileList }         from './components/FileList';
+import { Panes }            from './components/Panes';
 import { StatusBar }        from './components/StatusBar';
 import { PathBar }          from './components/PathBar';
 import { ContextMenu }      from './components/ContextMenu';
@@ -188,6 +188,8 @@ export default function App() {
       const startDir = new URLSearchParams(window.location.search).get('dir') ?? undefined;
       // Restores persisted tabs (or opens one at home) and navigates.
       await initTabs(home, startDir);
+      // …and last session's other panes, unless this window was opened on a folder.
+      if (!startDir) await restorePanes();
     }
     boot();
     initTransfers();
@@ -199,14 +201,20 @@ export default function App() {
   // files) into one listing refresh. Events for other directories are
   // ignored — only what is visible gets refreshed.
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    // One debounce per folder: split view can show two that change at once.
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
     let unlisten: (() => void) | undefined;
     let cancelled = false;
 
     listen<{ dir: string; paths: string[] }>('fs-changed', ev => {
-      if (ev.payload.dir !== useAppStore.getState().currentPath) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => { void useAppStore.getState().refresh(); }, 250);
+      const dir = ev.payload.dir;
+      // Every pane showing that folder (split view can show it twice).
+      if (!allStores().some(st => st.getState().currentPath === dir)) return;
+      clearTimeout(timers.get(dir));
+      timers.set(dir, setTimeout(() => {
+        timers.delete(dir);
+        for (const st of allStores()) if (st.getState().currentPath === dir) void st.getState().refresh();
+      }, 250));
     }).then(fn => {
       if (cancelled) fn(); else unlisten = fn;
     }).catch(() => {});
@@ -214,7 +222,7 @@ export default function App() {
     return () => {
       cancelled = true;
       unlisten?.();
-      if (timer) clearTimeout(timer);
+      for (const t of timers.values()) clearTimeout(t);
     };
   }, []);
 
@@ -508,9 +516,7 @@ export default function App() {
       <div className="main-layout">
         <Sidebar sidebarWidth={sidebarWidth} />
         <div {...sidebarResize.handleProps} />
-        <div className="content-pane">
-          <FileList />
-        </div>
+        <Panes />
         {previewOpen && (
           <>
             <div {...previewResize.handleProps} />

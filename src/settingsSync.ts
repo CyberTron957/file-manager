@@ -10,7 +10,7 @@
  */
 import { emit, listen } from '@tauri-apps/api/event';
 import { useEffect } from 'react';
-import { useAppStore } from './store';
+import { allStores, useAppStore } from './store';
 import { stampSync, type Stamped } from './prefs';
 import { LOCATIONS_KEY, loadSettings, persistSettings } from './store/settings';
 import type { AgentProfile, GroupBy, QuickLocation, SortCol, SortDir } from './types';
@@ -47,7 +47,8 @@ export function applySettingsPatch(p: SettingsPatch): void {
       ...(p.agentProfiles ? { agentProfiles: p.agentProfiles } : {}),
     });
     persistSettings(useAppStore.getState());
-    if (p.defaultSort || p.defaultGroup || p.clearFolderSorts) useAppStore.getState().applyFolderSort();
+    // Every pane: the defaults are shared, each pane re-sorts what it shows.
+    if (p.defaultSort || p.defaultGroup || p.clearFolderSorts) for (const st of allStores()) st.getState().applyFolderSort();
   }
   if (p.customLocations) {
     useAppStore.setState({ customLocations: p.customLocations });

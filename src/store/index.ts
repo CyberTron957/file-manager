@@ -1,40 +1,57 @@
-import { create } from 'zustand';
+import { useContext } from 'react';
+import { useStore, type UseBoundStore } from 'zustand';
 import type { AppState } from './types';
-import { createFsSlice } from './slices/fs';
-import { createSelectionSlice } from './slices/selection';
-import { createViewSlice } from './slices/view';
-import { createClipboardSlice } from './slices/clipboard';
-import { createLocationsSlice } from './slices/locations';
-import { createUiSlice } from './slices/ui';
-import { createEditorSlice } from './slices/editor';
-import { createDndSlice } from './slices/dnd';
-import { createTransfersSlice } from './slices/transfers';
-import { createTabsSlice } from './slices/tabs';
-import { createGitSlice } from './slices/git';
-import { createAgentsSlice } from './slices/agents';
-import { createToolsSlice } from './slices/tools';
+import type { AppStoreApi } from './create';
+import { PaneStoreContext, activeStore, usePanes } from './panes';
 
-export const useAppStore = create<AppState>()((...a) => ({
-  ...createFsSlice(...a),
-  ...createSelectionSlice(...a),
-  ...createViewSlice(...a),
-  ...createClipboardSlice(...a),
-  ...createLocationsSlice(...a),
-  ...createUiSlice(...a),
-  ...createEditorSlice(...a),
-  ...createDndSlice(...a),
-  ...createTransfersSlice(...a),
-  ...createTabsSlice(...a),
-  ...createGitSlice(...a),
-  ...createAgentsSlice(...a),
-  ...createToolsSlice(...a),
-}));
+/**
+ * The store of the pane this component sits in, or of the active pane for
+ * window-level components (toolbar, sidebar, status bar).
+ */
+export function usePaneStore(): AppStoreApi {
+  const fromPane = useContext(PaneStoreContext);
+  const active = usePanes(p => p.stores[p.active]);
+  return fromPane ?? active;
+}
 
-// Sorts belong to folders: whenever the shown folder changes (navigation,
-// back/forward, switching tabs), its remembered sort comes back.
-useAppStore.subscribe((s, prev) => {
-  if (s.currentPath !== prev.currentPath) s.applyFolderSort();
-});
+function useAppStoreHook<T>(selector?: (s: AppState) => T): T {
+  return useStore(usePaneStore(), selector as (s: AppState) => T);
+}
+
+/** Like `store.subscribe`, but for whichever pane is active as that changes. */
+function subscribeActive(listener: (s: AppState, prev: AppState) => void): () => void {
+  let cur = activeStore();
+  let off = cur.subscribe(listener);
+  const offPanes = usePanes.subscribe(() => {
+    const next = activeStore();
+    if (next === cur) return;
+    off();
+    const prev = cur.getState();
+    cur = next;
+    off = cur.subscribe(listener);
+    listener(cur.getState(), prev);
+  });
+  return () => { off(); offPanes(); };
+}
+
+/**
+ * The app's store, as one hook. Inside a pane it is that pane's store; the
+ * `getState`/`setState`/`subscribe` calls (from handlers, menus, other
+ * modules) reach the active pane — the one last clicked or focused. With a
+ * single pane, that is simply the window's store.
+ */
+export const useAppStore = Object.assign(useAppStoreHook, {
+  getState: () => activeStore().getState(),
+  setState: ((partial, replace) => activeStore().setState(partial as AppState, replace as false)) as AppStoreApi['setState'],
+  subscribe: subscribeActive,
+  getInitialState: () => activeStore().getInitialState(),
+}) as unknown as UseBoundStore<AppStoreApi>;
+
+export {
+  PaneStoreContext, usePanes, activeStore, allStores, openPane, closePane, toggleSplit, setActivePane,
+  focusNextPane, transferToOtherPane, otherStore, restorePanes, setPaneSizes, commitPaneSizes, MAX_PANES,
+} from './panes';
+export type { AppStoreApi } from './create';
 
 export type { AppState } from './types';
 export type { ClipboardEntry } from './slices/clipboard';

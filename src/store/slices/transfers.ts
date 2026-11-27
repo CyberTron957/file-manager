@@ -37,6 +37,12 @@ interface FinishedPayload {
 
 let listenersStarted = false;
 
+/** Told when a transfer lands files in a folder, so other panes showing it can follow. */
+let transferLanded: ((destDir: string, moved: string[], ownerPane: number) => void | Promise<void>) | null = null;
+export function setTransferLandedHook(fn: typeof transferLanded): void {
+  transferLanded = fn;
+}
+
 /**
  * Fire-and-forget invoke: swallows rejections AND synchronous throws, which
  * happen when the Tauri bridge is absent (tests, plain-browser dev).
@@ -188,6 +194,7 @@ export const createTransfersSlice: SliceCreator<TransfersSlice> = (set, get) => 
               set({ selected: new Set(landed), cursorPath: landed[0], anchorPath: landed[0] });
             }
           }
+          void transferLanded?.(p.destDir, p.moved, get().paneId ?? 0);
         }
 
         const s = get();

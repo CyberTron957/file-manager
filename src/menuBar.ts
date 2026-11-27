@@ -16,7 +16,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { IN_TAURI } from './glass';
 import { newWindowDir } from './prefs';
-import { useAppStore, type AppState } from './store';
+import { closePane, focusNextPane, MAX_PANES, openPane, toggleSplit, transferToOtherPane, useAppStore, usePanes, type AppState } from './store';
+import { focusPaneList } from './components/Panes';
 import { previewTarget } from './store/selectors';
 import { ICON_SIZE_MAX, ICON_SIZE_MIN, ICON_SIZE_STEP } from './store/settings';
 import type { GroupBy, SortCol } from './types';
@@ -43,7 +44,9 @@ export function menuStateFor(s: AppState): MenuSync {
   const selFiles = s.entries.filter(e => s.selected.has(e.path) && !e.is_dir);
   const first = [...s.selected][0];
 
+  const panes = usePanes.getState().order.length;
   const checks: Record<string, boolean> = {
+    split_view: panes > 1,
     view_list: !icons,
     view_icons: icons,
     hidden: s.showHidden,
@@ -75,6 +78,11 @@ export function menuStateFor(s: AppState): MenuSync {
     icons_smaller: icons && s.iconSize > ICON_SIZE_MIN,
     next_tab: s.tabs.length > 1,
     prev_tab: s.tabs.length > 1,
+    add_pane: panes < MAX_PANES,
+    next_pane: panes > 1,
+    close_pane: panes > 1,
+    copy_to_pane: panes > 1 && sel > 0,
+    move_to_pane: panes > 1 && sel > 0 && !inArchive,
     tool_space: folderTools,
     tool_large_old: folderTools,
     tool_dupes: folderTools,
@@ -185,6 +193,11 @@ export function runMenu(id: string, host: MenuHost): void {
     }
     case 'trash': void s.trashSelected(); return;
     case 'close_tab': void s.closeTab(s.activeTabId); return;
+    case 'copy_to_pane': case 'move_to_pane':
+      if (!transferToOtherPane(id === 'copy_to_pane')) {
+        s.addToast(usePanes.getState().order.length < 2 ? 'Turn on Split View (⌘\\) to copy between panes' : 'Select what to copy first', 'info');
+      }
+      return;
 
     // ── Edit: text first, files otherwise ──
     case 'undo': if (editing()) nativeEdit('undo'); else void s.undo(); return;
@@ -206,6 +219,10 @@ export function runMenu(id: string, host: MenuHost): void {
     case 'hidden': void s.toggleHidden(); return;
     case 'compact': s.setDensity(s.density === 'compact' ? 'comfortable' : 'compact'); return;
     case 'git_panel': s.toggleGitPanel(); return;
+    case 'split_view': toggleSplit(); return;
+    case 'add_pane': void openPane(); return;
+    case 'next_pane': focusNextPane(); focusPaneList(usePanes.getState().active); return;
+    case 'close_pane': closePane(usePanes.getState().active); return;
     case 'icons_bigger': if (s.viewMode === 'icons') s.setIconSize(s.iconSize + ICON_SIZE_STEP); return;
     case 'icons_smaller': if (s.viewMode === 'icons') s.setIconSize(s.iconSize - ICON_SIZE_STEP); return;
     case 'refresh': void s.refresh({ force: true }); return;
@@ -271,10 +288,13 @@ export function useMenuBar(host: MenuHost): void {
       void invoke('menu_sync', { sync: state }).catch(() => {});
     };
     let timer = 0;
-    const unsubscribe = useAppStore.subscribe(() => {
+    const later = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => sync(false), 60);
-    });
+    };
+    const unsubscribe = useAppStore.subscribe(later);
+    // Panes opening and closing change the View menu too.
+    const unsubscribePanes = usePanes.subscribe(later);
     // Coming to the front: this window's state replaces the last one's.
     const onFocus = () => sync(true);
     window.addEventListener('focus', onFocus);
@@ -282,6 +302,7 @@ export function useMenuBar(host: MenuHost): void {
     const unlisten = win.listen<string>('menu', e => runMenu(e.payload, hostRef.current));
     return () => {
       unsubscribe();
+      unsubscribePanes();
       window.clearTimeout(timer);
       window.removeEventListener('focus', onFocus);
       void unlisten.then(f => f());

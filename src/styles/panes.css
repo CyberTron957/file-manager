@@ -1,0 +1,78 @@
+/* ── Split view: two to four panes side by side ─────────────── */
+.panes {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Each pane is a sheet of its own (content-pane), sharing the width. */
+.pane.content-pane {
+  flex: 1 1 0;
+  min-width: 220px;
+  position: relative;
+}
+
+/* The active pane: a quiet accent edge, so it's clear which one the
+   toolbar and keys act on. */
+.pane.active {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent), var(--sheet-shadow, none);
+}
+
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 4px 0 6px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+  flex-shrink: 0;
+}
+.pane-crumbs {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.pane-crumbs .breadcrumb-item { padding: 2px 6px; }
+.pane:not(.active) .pane-crumbs { opacity: 0.6; }
+
+.pane-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--t-fast, 0.1s), background var(--t-fast, 0.1s);
+}
+.pane:hover .pane-close,
+.pane-close:focus-visible { opacity: 1; }
+.pane-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+.pane-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* The gap between sheets is the handle. */
+.pane-gap {
+  flex: 0 0 8px;
+  cursor: col-resize;
+  position: relative;
+}
+.pane-gap::after {
+  content: '';
+  position: absolute;
+  top: 30%;
+  bottom: 30%;
+  left: 3px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background var(--t-fast, 0.1s);
+}
+.pane-gap:hover::after { background: var(--border-strong, var(--border)); }

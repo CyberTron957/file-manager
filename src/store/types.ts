@@ -13,12 +13,18 @@ import type { GitSlice } from './slices/git';
 import type { AgentsSlice } from './slices/agents';
 import type { ToolsSlice } from './slices/tools';
 
+/** Which pane of the window this store drives (0 = the first; see panes.ts). */
+export interface PaneInfo {
+  paneId: number;
+}
+
 /**
  * The full store shape. Slices are intersected rather than nested so the
  * public API stays flat — every existing `useAppStore(s => s.field)` selector
  * keeps working unchanged.
  */
 export type AppState =
+  & PaneInfo
   & FsSlice
   & SelectionSlice
   & ViewSlice

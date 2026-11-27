@@ -47,6 +47,11 @@ export const SHORTCUTS: [string, [string, string[]][]][] = [
     ['Bigger icons', ['⌘+']],
     ['Smaller icons', ['⌘−']],
     ['Git panel', ['⇧⌘G']],
+    ['Split view on or off', ['⌘\\']],
+    ['Add a pane', ['⇧⌘\\']],
+    ['Switch to the next pane', ['⇥', '⌥⌘\\']],
+    ['Copy the selection to the other pane', ['F5']],
+    ['Move the selection to the other pane', ['F6']],
     ['Full screen', ['⌃⌘F']],
   ]],
   ['Windows and tabs', [

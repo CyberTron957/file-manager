@@ -27,27 +27,29 @@ let tabCounter = 0;
 const nextId = () => `tab-${Date.now().toString(36)}-${++tabCounter}`;
 
 const TABS_KEY = 'filemanager_tabs';
+/** Each pane remembers its own tabs; the first pane keeps the original key. */
+export const tabsKey = (paneId: number) => (paneId ? `${TABS_KEY}_pane${paneId}` : TABS_KEY);
 
 interface PersistedTabs {
   paths: string[];
   active: number;
 }
 
-function persistTabs(tabs: TabInfo[], activeTabId: string): void {
+function persistTabs(paneId: number, tabs: TabInfo[], activeTabId: string): void {
   try {
     const payload: PersistedTabs = {
       paths: tabs.map(t => t.path),
       active: Math.max(0, tabs.findIndex(t => t.id === activeTabId)),
     };
-    localStorage.setItem(TABS_KEY, JSON.stringify(payload));
+    localStorage.setItem(tabsKey(paneId), JSON.stringify(payload));
   } catch {
     // Session restore is a nicety, not worth breaking navigation over.
   }
 }
 
-function loadTabs(): PersistedTabs | null {
+function loadTabs(paneId: number): PersistedTabs | null {
   try {
-    const raw = localStorage.getItem(TABS_KEY);
+    const raw = localStorage.getItem(tabsKey(paneId));
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed.paths) || !parsed.paths.length) return null;
@@ -62,7 +64,7 @@ export const createTabsSlice: SliceCreator<TabsSlice> = (set, get) => ({
   activeTabId: '',
 
   initTabs: async (home, startDir) => {
-    const saved = startDir ? null : loadTabs();
+    const saved = startDir ? null : loadTabs(get().paneId ?? 0);
     const tabs: TabInfo[] = (saved?.paths ?? [startDir ?? home]).map(path => ({
       id: nextId(),
       path,
@@ -83,7 +85,7 @@ export const createTabsSlice: SliceCreator<TabsSlice> = (set, get) => ({
     const target = path ?? s.currentPath ?? '/';
     const tab: TabInfo = { id: nextId(), path: target, history: [target], historyIndex: 0 };
     set({ tabs: [...s.tabs, tab] });
-    persistTabs(get().tabs, get().activeTabId);
+    persistTabs(get().paneId ?? 0, get().tabs, get().activeTabId);
     await s.activateTab(tab.id);
   },
 
@@ -115,7 +117,7 @@ export const createTabsSlice: SliceCreator<TabsSlice> = (set, get) => ({
       nextActive = tabs[Math.min(idx, tabs.length - 1)].id;
     }
     set({ tabs });
-    persistTabs(tabs, nextActive);
+    persistTabs(get().paneId ?? 0, tabs, nextActive);
     if (nextActive !== s.activeTabId) {
       await s.activateTab(nextActive);
     }
@@ -139,7 +141,7 @@ export const createTabsSlice: SliceCreator<TabsSlice> = (set, get) => ({
       history: target.history,
       historyIndex: target.historyIndex,
     });
-    persistTabs(get().tabs, id);
+    persistTabs(get().paneId ?? 0, get().tabs, id);
     // push=false: the restored history is already correct.
     await s.navigate(target.path, false);
   },
@@ -168,6 +170,6 @@ export const createTabsSlice: SliceCreator<TabsSlice> = (set, get) => ({
           : t
       ),
     });
-    persistTabs(get().tabs, s.activeTabId);
+    persistTabs(get().paneId ?? 0, get().tabs, s.activeTabId);
   },
 });

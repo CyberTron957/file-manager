@@ -35,21 +35,15 @@ export function pdfCompressMessage(r: CompressResult, targetKb?: number): string
 
 const dirname = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
 
-/** Guards against a stale folder-sizes result landing on a newer directory. */
-let sizesSeq = 0;
+/** Which of the window's walks a pane's is (the first pane's needs no name). */
+const paneSlot = (paneId: number | undefined) => (paneId ? { slot: paneId } : undefined);
 
-/**
- * The walk currently in flight for this window — `dirs: null` means a full
- * walk, otherwise the set of child dirs being computed. Refresh must not
- * restart a walk that is already running: on a busy folder a re-issued call
- * cancels the in-flight one in the backend, and sizes would never land.
- */
-let walking: { path: string; dirs: Set<string> | null } | null = null;
+/** Each store's folder-size bookkeeping, cleared by the test seam. */
+const sizeResets = new Set<() => void>();
 
 /** Test seam: clears in-flight walk bookkeeping between cases. */
 export function __resetFolderSizes() {
-  sizesSeq = 0;
-  walking = null;
+  for (const reset of sizeResets) reset();
 }
 
 function fire(cmd: string, args?: Record<string, unknown>) {
@@ -169,6 +163,17 @@ export interface ToolsSlice {
 }
 
 export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
+  // Per store, so two panes' Size columns don't cancel each other's walks.
+  /** Guards against a stale folder-sizes result landing on a newer directory. */
+  let sizesSeq = 0;
+  /**
+   * The walk currently in flight for this pane — `dirs: null` means a full
+   * walk, otherwise the set of child dirs being computed. Refresh must not
+   * restart a walk that is already running: on a busy folder a re-issued call
+   * cancels the in-flight one in the backend, and sizes would never land.
+   */
+  let walking: { path: string; dirs: Set<string> | null } | null = null;
+  sizeResets.add(() => { sizesSeq = 0; walking = null; });
   const mediaTools: boolean | null = null;
   /** The id of the AI request in flight, for cancelAi. */
   let aiRequest: string | null = null;
@@ -271,7 +276,7 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
         // The cancelled walk can't satisfy a later request — forget it now
         // rather than when its rejection eventually arrives.
         walking = null;
-        fire('cancel_folder_sizes');
+        fire('cancel_folder_sizes', paneSlot(get().paneId));
         if (get().folderSizesFor !== path) {
           set({ folderSizes: {}, folderSizesFor: null });
         }
@@ -312,7 +317,7 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
       const mine = { path, dirs: only ? new Set(only) : null };
       walking = mine;
       try {
-        const pairs: [string, number][] = await invoke('folder_sizes', { path, only });
+        const pairs: [string, number][] = await invoke('folder_sizes', { path, only, ...paneSlot(get().paneId) });
         if (walking === mine) walking = null;
         if (seq !== sizesSeq) return;
         if (only) {

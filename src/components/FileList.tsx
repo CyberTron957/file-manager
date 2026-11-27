@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { listen } from '@tauri-apps/api/event';
-import { useAppStore } from '../store';
+import { useAppStore, usePaneStore, usePanes } from '../store';
 import { formatSize, formatDate, sortEntries, getFileType, groupEntries, entryDate, dateFieldFor, DATE_FIELDS, gitBadge, iconCellGeometry, middleEllipsis, iconLabelBudget } from '../utils';
 import type { FileTypeClass } from '../utils';
 import { FileIcon } from './FileIcon';
@@ -557,6 +557,9 @@ function measureText(text: string, font: string): number {
 // ── Main FileList component ───────────────────────────────
 
 export function FileList() {
+  // This pane's store: handlers below act on the pane they belong to, even
+  // when another pane is the active one (see store/panes.ts).
+  const store = usePaneStore();
   // Only subscribe to what affects layout. Selection state is read
   // imperatively in handlers and subscribed per-cell, so selecting a file
   // never re-renders the whole list.
@@ -699,7 +702,7 @@ export function FileList() {
   useEffect(() => {
     if (!scrollRef.current) return;
     scrollRef.current.scrollTop = 0;
-    const cursor = useAppStore.getState().cursorPath;
+    const cursor = store.getState().cursorPath;
     if (cursor) scrollPathIntoView(cursor);
   }, [currentPath, scrollPathIntoView]);
 
@@ -709,7 +712,7 @@ export function FileList() {
   const syncActiveDescendant = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const cursor = useAppStore.getState().cursorPath;
+    const cursor = store.getState().cursorPath;
     const id = cursor ? rowId(cursor) : null;
     if (id && document.getElementById(id)) el.setAttribute('aria-activedescendant', id);
     else el.removeAttribute('aria-activedescendant');
@@ -718,20 +721,20 @@ export function FileList() {
 
   // Subscribing instead of using state keeps cursor moves from re-rendering.
   useEffect(() => {
-    return useAppStore.subscribe((s, prev) => {
+    return store.subscribe((s, prev) => {
       if (s.cursorPath === prev.cursorPath) return;
       if (s.cursorPath) scrollPathIntoView(s.cursorPath);
       // The scroll above re-renders the window on the next frame.
       requestAnimationFrame(syncActiveDescendant);
     });
-  }, [scrollPathIntoView, syncActiveDescendant]);
+  }, [store, scrollPathIntoView, syncActiveDescendant]);
 
   // ── Selection movement ─────────────────────────────────
   const moveTo = useCallback((targetIdx: number, extend: boolean) => {
     const list = displayRef.current;
     if (!list.length) return;
     const idx = Math.max(0, Math.min(list.length - 1, targetIdx));
-    const s = useAppStore.getState();
+    const s = store.getState();
     const nextPath = list[idx].path;
 
     if (extend) {
@@ -748,7 +751,7 @@ export function FileList() {
 
   const currentIndex = useCallback(() => {
     const list = displayRef.current;
-    const s = useAppStore.getState();
+    const s = store.getState();
     const ref = s.cursorPath ?? [...s.selected][0];
     return ref ? list.findIndex(x => x.path === ref) : -1;
   }, []);
@@ -931,7 +934,7 @@ export function FileList() {
     const hit = indicesInRect(rect);
     const next = state.additive ? new Set([...state.base, ...hit]) : new Set(hit);
     // No cursor while banding, so auto-scroll-into-view can't fight the drag.
-    useAppStore.getState().selectTo([...next], null);
+    store.getState().selectTo([...next], null);
   }, [indicesInRect]);
 
   const handleContainerMouseDown = useCallback((e: React.MouseEvent) => {
@@ -942,7 +945,7 @@ export function FileList() {
     const el = scrollRef.current;
     if (!el) return;
     const box = el.getBoundingClientRect();
-    const s = useAppStore.getState();
+    const s = store.getState();
     const additive = e.shiftKey || e.metaKey || e.ctrlKey;
 
     rb.current = {
@@ -1016,7 +1019,7 @@ export function FileList() {
       path,
       timer: setTimeout(() => {
         spring.current = null;
-        useAppStore.getState().navigate(path);
+        store.getState().navigate(path);
       }, SPRING_LOAD_MS),
     };
   }, [cancelSpring]);
@@ -1031,7 +1034,7 @@ export function FileList() {
   const handlers = useMemo<RowHandlers>(() => ({
     onClick: (e, entry) => {
       e.stopPropagation();
-      const s = useAppStore.getState();
+      const s = store.getState();
       const list = displayRef.current;
 
       if (e.shiftKey && s.anchorPath) {
@@ -1048,7 +1051,7 @@ export function FileList() {
 
     onDoubleClick: (e, entry) => {
       e.stopPropagation();
-      const s = useAppStore.getState();
+      const s = store.getState();
       if (entry.is_dir) s.navigate(entry.path);
       else s.openPath(entry.path);
     },
@@ -1056,7 +1059,7 @@ export function FileList() {
     onContextMenu: (e, entry) => {
       e.preventDefault();
       e.stopPropagation();
-      const s = useAppStore.getState();
+      const s = store.getState();
       if (!s.selected.has(entry.path)) s.select(entry.path);
       s.setContextMenu({ x: e.clientX, y: e.clientY, targetPath: entry.path });
     },
@@ -1069,10 +1072,10 @@ export function FileList() {
     // <body> — hand it back to the list so arrows keep working.
     onRenameCommit: (entry, name) => {
       scrollRef.current?.focus({ preventScroll: true });
-      return useAppStore.getState().renameItem(entry.path, name);
+      return store.getState().renameItem(entry.path, name);
     },
     onRenameCancel: () => {
-      useAppStore.getState().setRenaming(null);
+      store.getState().setRenaming(null);
       scrollRef.current?.focus({ preventScroll: true });
     },
   }), []);
@@ -1091,12 +1094,20 @@ export function FileList() {
     const onResize = () => void refreshDropInset();
     window.addEventListener('resize', onResize);
 
+    // With several panes, each pane's list handles drags over itself; one
+    // over the sidebar or the path bar is the active pane's.
+    const owns = (pos: { x: number; y: number }) => {
+      const pane = document.elementFromPoint(pos.x, pos.y)?.closest('[data-pane]') as HTMLElement | null;
+      const me = store.getState().paneId ?? 0;
+      return pane ? pane.dataset.pane === String(me) : usePanes.getState().active === me;
+    };
+
     // All positions below are CSS client pixels (see dropPointToClient).
     const hitTarget = (pos: { x: number; y: number }): DropTarget => {
       const el = document.elementFromPoint(pos.x, pos.y) as HTMLElement | null;
       if (!el) return null;
 
-      const st = useAppStore.getState();
+      const st = store.getState();
       // A folder can't be dropped on itself or one of its descendants —
       // copying a directory into its own subtree would recurse.
       const selfOrChild = (p: string) =>
@@ -1126,7 +1137,7 @@ export function FileList() {
 
     const hover = (pos: { x: number; y: number }) => {
       const target = hitTarget(pos);
-      useAppStore.getState().setDropTarget(target);
+      store.getState().setDropTarget(target);
       if (target?.kind === 'dir') scheduleSpring(target.path);
       else cancelSpring();
     };
@@ -1164,7 +1175,7 @@ export function FileList() {
     };
 
     const handleDrop = async (paths: string[], pos: { x: number; y: number } | null) => {
-      const s = useAppStore.getState();
+      const s = store.getState();
       // Resolve against where the drop actually happened; the last hover is
       // only a fallback for a drop event without a position.
       const target = pos ? hitTarget(pos) : s.dropTarget;
@@ -1194,7 +1205,7 @@ export function FileList() {
     getCurrentWebview()
       .onDragDropEvent(event => {
         const payload: any = event.payload;
-        const s = useAppStore.getState();
+        const s = store.getState();
 
         if (payload.type === 'enter' && !s.internalDrag) {
           // A foreign drag arriving: record its paths so hit-testing can
@@ -1205,6 +1216,7 @@ export function FileList() {
         if (payload.type === 'enter' || payload.type === 'over') {
           if (!payload.position) return;
           const pos = dropPointToClient(payload.position);
+          if (!owns(pos)) { stopDragScroll(); return; }
           hover(pos);
           trackDragScroll(pos);
           return;
@@ -1214,10 +1226,9 @@ export function FileList() {
         cancelSpring();
 
         if (payload.type === 'drop') {
-          void handleDrop(
-            payload.paths ?? [],
-            payload.position ? dropPointToClient(payload.position) : null,
-          );
+          const pos = payload.position ? dropPointToClient(payload.position) : null;
+          if (pos ? !owns(pos) : usePanes.getState().active !== (store.getState().paneId ?? 0)) return;
+          void handleDrop(payload.paths ?? [], pos);
           return;
         }
 
@@ -1241,11 +1252,11 @@ export function FileList() {
     // (a copy, not a move) or lose its target. Give the drop a moment to land;
     // the identity check keeps a newer drag from being cancelled.
     listen('native-drag-ended', () => {
-      const session = useAppStore.getState().dragPaths;
+      const session = store.getState().dragPaths;
       if (endTimer) clearTimeout(endTimer);
       endTimer = setTimeout(() => {
         endTimer = null;
-        const s = useAppStore.getState();
+        const s = store.getState();
         if (s.dragPaths === session) s.endDrag();
       }, 400);
     })
@@ -1264,20 +1275,20 @@ export function FileList() {
       stopDragScroll();
       cancelSpring();
     };
-  }, [scheduleSpring, cancelSpring, stopDragScroll]);
+  }, [store, scheduleSpring, cancelSpring, stopDragScroll]);
 
   // ── Column resizing ───────────────────────────────────
   const resizeCol = useCallback((col: 'size' | 'modified', e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = useAppStore.getState().columnWidths[col];
+    const startW = store.getState().columnWidths[col];
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
     // Dragging the divider right should widen the column, which means
     // growing it as the pointer moves left-to-right against the name column.
     const onMove = (ev: MouseEvent) => {
-      useAppStore.getState().setColumnWidth(col, startW - (ev.clientX - startX));
+      store.getState().setColumnWidth(col, startW - (ev.clientX - startX));
     };
     const onUp = () => {
       document.removeEventListener('mousemove', onMove);
@@ -1292,17 +1303,17 @@ export function FileList() {
   const autoFit = useCallback((col: 'size' | 'modified') => {
     const list = displayRef.current;
     const font = '11.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const sizes = useAppStore.getState().folderSizes;
+    const sizes = store.getState().folderSizes;
     let widest = 0;
     for (const e of list) {
-      const st = useAppStore.getState();
+      const st = store.getState();
       const field = dateFieldFor(st.sortCol, st.dateColumn);
       const text = col === 'size' ? sizeText(e, sizes[e.path]) : formatDate(entryDate(e, field));
       const w = measureText(text, font);
       if (w > widest) widest = w;
     }
     // 20px covers the cell's horizontal padding.
-    useAppStore.getState().setColumnWidth(col, Math.ceil(widest) + 20);
+    store.getState().setColumnWidth(col, Math.ceil(widest) + 20);
   }, []);
 
   // ── Render ─────────────────────────────────────────────
@@ -1377,7 +1388,7 @@ export function FileList() {
         onMouseDown={handleContainerMouseDown}
         onContextMenu={e => {
           e.preventDefault();
-          useAppStore.getState().setContextMenu({ x: e.clientX, y: e.clientY, targetPath: null });
+          store.getState().setContextMenu({ x: e.clientX, y: e.clientY, targetPath: null });
         }}
       >
         {loading && (
@@ -1401,7 +1412,7 @@ export function FileList() {
             <p>{searchQuery ? `No results for “${searchQuery}”` : 'This folder is empty'}</p>
             {searchQuery && (
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
-                const s = useAppStore.getState();
+                const s = store.getState();
                 s.setSearchQuery('');
                 s.openToolModal({ kind: 'find', dir: currentPath, mode: 'file', query: searchQuery });
               }}>Search This Mac</button>

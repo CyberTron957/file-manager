@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { IN_TAURI } from '../glass';
-import { useAppStore } from '../store';
+import { toggleSplit, useAppStore, usePanes } from '../store';
 import { AgentMenu } from './AgentMenu';
 import { FileIcon } from './FileIcon';
 import { fileTypeForName } from '../utils';
@@ -201,6 +201,7 @@ export function Toolbar() {
   const titleRef  = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [searchFocused, setSearchFocused] = useState(false);
+  const split = usePanes(s => s.order.length > 1);
   // Typing a description ("pdf from last week") offers Find a File, which
   // looks everywhere; the box itself only filters this folder by name.
   const describes = useMemo(() => searchQuery.trim().length >= 3 && looksLikeDescription(searchQuery), [searchQuery]);
@@ -436,6 +437,21 @@ export function Toolbar() {
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <rect x="3" y="4" width="18" height="16" rx="2" />
             <line x1="14" y1="4" x2="14" y2="20" />
+          </svg>
+        </button>
+
+        {/* Split view: two panes side by side */}
+        <button
+          className="nav-btn"
+          onClick={toggleSplit}
+          title={split ? 'Back to one pane (⌘\\)' : 'Split view: two folders side by side (⌘\\)'}
+          aria-label="Split view"
+          aria-pressed={split}
+          style={{ color: split ? 'var(--accent)' : undefined }}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <rect x="2.5" y="4" width="8" height="16" rx="2" />
+            <rect x="13.5" y="4" width="8" height="16" rx="2" />
           </svg>
         </button>
 
