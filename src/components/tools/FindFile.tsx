@@ -6,13 +6,14 @@ import { thumbable, useThumb } from '../../thumbs';
 import { parseQuery, type Part } from '../../smartFind';
 import type { FileEntry } from '../../types';
 import { FileIcon } from '../FileIcon';
-import { ErrorCard, Modal, basename, dirname, shortDir } from './Modal';
+import { ErrorCard, basename, dirname, shortDir } from './Modal';
 
 /**
- * Find a File: describe a file in your own words ("the course PDF I
- * downloaded last month") and find it anywhere on this Mac. The words are
- * read here (src/smartFind.ts) and shown back as chips, each of which can be
- * turned off; Spotlight's index answers in the backend (smartfind.rs).
+ * Find a File, the first tab of the Search dialog: describe a file in your
+ * own words ("the course PDF I downloaded last month") and find it anywhere
+ * on this Mac. The words are read here (src/smartFind.ts) and shown back as
+ * chips, each of which can be turned off; Spotlight's index answers in the
+ * backend (smartfind.rs).
  */
 
 interface Why { place: 'name' | 'folder' | 'source' | 'text'; term: string | null }
@@ -114,9 +115,15 @@ function Chip({ part, off, onToggle }: { part: Part; off: boolean; onToggle: () 
   );
 }
 
-export function FindFileModal({ dir, query, onClose }: { dir: string; query?: string; onClose: () => void }) {
+export function FindFilePane({ dir, q, setQ, onClose, onWalked }: {
+  dir: string;
+  q: string;
+  setQ: (q: string) => void;
+  onClose: () => void;
+  /** Told when Spotlight was off and folders were walked instead. */
+  onWalked: (walked: boolean) => void;
+}) {
   const navigate = useAppStore(s => s.navigate);
-  const [q, setQ] = useState(query ?? '');
   const [off, setOff] = useState<Set<string>>(() => new Set());
   const [res, setRes] = useState<FindResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -144,7 +151,7 @@ export function FindFileModal({ dir, query, onClose }: { dir: string; query?: st
     setBusy(true);
     const t = setTimeout(() => {
       invoke<FindResult>('smart_find', { filter: parsed.filter })
-        .then(r => { if (n === seq.current) { setRes(r); setErr(null); setCursor(0); } })
+        .then(r => { if (n === seq.current) { setRes(r); setErr(null); setCursor(0); onWalked(r.walked); } })
         .catch(e => { if (n === seq.current && String(e) !== 'superseded') setErr(String(e)); })
         .finally(() => { if (n === seq.current) setBusy(false); });
     }, 140);
@@ -180,11 +187,7 @@ export function FindFileModal({ dir, query, onClose }: { dir: string; query?: st
   const activeId = rows.length ? `ff-row-${Math.min(cursor, rows.length - 1)}` : undefined;
 
   return (
-    <Modal title="Find a File" subtitle="Describe it in your own words" onClose={onClose} size="lg" className="ft-modal ff-modal"
-      note={res?.walked
-        ? 'Spotlight is off for these folders, so only names and dates were checked.'
-        : 'Uses this Mac’s Spotlight index. Nothing leaves your Mac.'}
-      footer={<button className="btn btn-primary" onClick={onClose}>Done</button>}>
+    <>
       <div className="fs-search ff-search">
         <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M11 11l3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
         <input ref={inputRef} className="modal-input" value={q} autoFocus spellCheck={false}
@@ -255,6 +258,6 @@ export function FindFileModal({ dir, query, onClose }: { dir: string; query?: st
         </>
       )}
       </div>
-    </Modal>
+    </>
   );
 }

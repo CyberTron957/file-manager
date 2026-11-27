@@ -195,7 +195,7 @@ export function runMenu(id: string, host: MenuHost): void {
     case 'select_all': if (editing()) nativeEdit('select_all'); else s.selectAll(); return;
     case 'copy_path': void copyPaths(selected.length ? selected : [dir]); return;
     case 'find': global.__focusSearch?.(); return;
-    case 'find_file': s.openToolModal({ kind: 'findFile', dir }); return;
+    case 'find_file': s.openToolModal({ kind: 'find', dir, mode: 'file' }); return;
 
     // ── View ──
     case 'view_list': s.setViewMode('details'); return;

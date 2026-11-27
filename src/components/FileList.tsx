@@ -1403,7 +1403,7 @@ export function FileList() {
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
                 const s = useAppStore.getState();
                 s.setSearchQuery('');
-                s.openToolModal({ kind: 'findFile', dir: currentPath, query: searchQuery });
+                s.openToolModal({ kind: 'find', dir: currentPath, mode: 'file', query: searchQuery });
               }}>Search This Mac</button>
             )}
           </div>

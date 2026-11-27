@@ -185,7 +185,7 @@ export function Toolbar() {
     const query = searchQuery.trim();
     setSearchQuery('');
     searchRef.current?.blur();
-    useAppStore.getState().openToolModal({ kind: 'findFile', dir: currentPath, query });
+    useAppStore.getState().openToolModal({ kind: 'find', dir: currentPath, mode: 'file', query });
   };
 
   const canBack    = historyIndex > 0;

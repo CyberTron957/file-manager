@@ -415,9 +415,8 @@ export type ToolModal =
   | { kind: 'askFolder'; dir: string; project?: boolean }
   | { kind: 'folderRules'; dir: string }
   | { kind: 'workflow'; paths: string[] }
-  | { kind: 'find'; dir: string; mode?: 'meaning' }
-  /** Find a File: a description of a file, searched for anywhere on this Mac. */
-  | { kind: 'findFile'; dir: string; query?: string }
+  /** Search: 'file' describes a file to find anywhere on this Mac; the others look inside this folder's files. */
+  | { kind: 'find'; dir: string; mode?: 'file' | 'words' | 'meaning'; query?: string }
   | { kind: 'transcribe'; path: string }
   | { kind: 'imageEdit'; path: string }
   | { kind: 'stitch'; paths: string[] }

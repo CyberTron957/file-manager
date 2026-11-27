@@ -133,6 +133,28 @@ describe('Search by meaning', () => {
   });
 });
 
+describe('Search dialog: Find a file tab', () => {
+  it('describes a file to find anywhere, and keeps the words across tabs', async () => {
+    const entry = { name: 'Lecture 3.pdf', path: '/Users/u/Downloads/Lecture 3.pdf', is_dir: false, size: 2048, modified: 0, ext: 'pdf', is_hidden: false, is_symlink: false };
+    backend({
+      smart_find: () => ({ hits: [{ entry, when: ['downloaded', 1_790_000_000], from: 'lms.example.edu', why: null, score: 1 }], others: [], folded: [], total: 1, walked: false, partial: false, took_ms: 120 }),
+      content_search: () => ['/d/notes.txt'],
+    });
+    render(<FindModal dir="/d" initial="file" query="course pdf from last month" onClose={() => {}} />);
+    expect(screen.getByRole('tab', { name: 'Find a file' })).toHaveAttribute('aria-selected', 'true');
+    // What it understood, as chips.
+    expect(screen.getByRole('button', { name: /PDFs/ })).toBeInTheDocument();
+    expect(await screen.findByText('Lecture 3.pdf')).toBeInTheDocument();
+    expect(calls('smart_find')[0][1]).toMatchObject({ filter: { kinds: ['pdf'], words: ['course'] } });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Exact words' }));
+    expect(screen.getByLabelText('Search text')).toHaveValue('course pdf from last month');
+    expect(await screen.findByText('notes.txt')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Find a file' }));
+    expect(screen.getByLabelText('Describe the file')).toHaveValue('course pdf from last month');
+  });
+});
+
 describe('Ask a folder', () => {
   it('answers from the folder, and a citation shows the file', async () => {
     const navigate = vi.fn(() => Promise.resolve(true));

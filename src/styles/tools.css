@@ -1038,7 +1038,9 @@ select.modal-input {
 /* One height whatever is showing, so the window doesn't jump as you type. */
 .ff-results { display: flex; flex-direction: column; gap: 8px; height: 400px; min-height: 0; }
 .ff-results > .ft-empty { flex: 1; justify-content: center; }
-.ff-list { flex: 0 1 auto; min-height: 0; max-height: none; }
+.ff-list, .fs-results .ft-list { flex: 0 1 auto; min-height: 0; max-height: none; }
+/* The other Search tabs have no chips row: the same total height, so switching tabs doesn't resize the window. */
+.fs-results { height: calc(400px + 24px + 14px); }
 .ff-count { display: flex; gap: 4px; align-items: baseline; margin: 0; }
 .ff-keys { margin-left: auto; color: var(--text-muted); }
 .ff-row {

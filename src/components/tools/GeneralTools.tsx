@@ -6,6 +6,7 @@ import { wfOrder, wfPassThrough, wfStepName, wfZipName } from '../../store/workf
 import { tokens } from './textDiff';
 import type { ArchiveAnalysis, DocDiff, FileEntry, HashEntry, MetaGroup, RenamePreviewItem, RenameRule } from '../../types';
 import { FileIcon } from '../FileIcon';
+import { FindFilePane } from './FindFile';
 import { AiProblemCard, AiProgress, AiProviderBar, aiNote, useAiProvider } from './AiShared';
 import { ErrorCard, Field, Loading, Modal, ModeTabs, OutName, PasswordInput, Stepper, basename, dirname, extOf, outName, shortDir } from './Modal';
 
@@ -833,10 +834,18 @@ export function WorkflowModal({ paths, onClose }: { paths: string[]; onClose: ()
 interface MeaningHit { path: string; score: number; snippet: string; by_name: boolean }
 interface MeaningResult { hits: MeaningHit[]; files: number; partial: boolean }
 
-export function FindModal({ dir, initial, onClose }: { dir: string; initial?: 'meaning'; onClose: () => void }) {
+type FindMode = 'file' | 'words' | 'meaning';
+
+/**
+ * The Search dialog. "Find a file" describes a file and looks anywhere on
+ * this Mac (FindFile.tsx); "Exact words" and "By meaning" look inside the
+ * files of this folder. What's typed carries over between them.
+ */
+export function FindModal({ dir, initial, query, onClose }: { dir: string; initial?: FindMode; query?: string; onClose: () => void }) {
   const { navigate, aiRun, cancelAi } = useAppStore();
-  const [mode, setMode] = useState<'words' | 'meaning'>(initial ?? 'words');
-  const [q, setQ] = useState('');
+  const [mode, setMode] = useState<FindMode>(initial ?? 'words');
+  const [q, setQ] = useState(query ?? '');
+  const [walked, setWalked] = useState(false);
   const [results, setResults] = useState<string[] | null>(null);
   const [hits, setHits] = useState<MeaningHit[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -863,7 +872,7 @@ export function FindModal({ dir, initial, onClose }: { dir: string; initial?: 'm
   // Search as you type, a beat after the last key.
   useEffect(() => {
     const query = q.trim();
-    if (query.length < 2 || (mode === 'meaning' && !index)) { setResults(null); setHits(null); setSearching(false); return; }
+    if (mode === 'file' || query.length < 2 || (mode === 'meaning' && !index)) { setResults(null); setHits(null); setSearching(false); return; }
     const n = ++seq.current;
     setSearching(true);
     const t = setTimeout(() => {
@@ -883,10 +892,10 @@ export function FindModal({ dir, initial, onClose }: { dir: string; initial?: 'm
     return () => clearTimeout(t);
   }, [q, dir, mode, index]);
 
-  const switchTo = (m: 'words' | 'meaning') => {
+  // Each tab has its own box, which takes the focus as it appears.
+  const switchTo = (m: FindMode) => {
     setMode(m);
     setErr(null);
-    inputRef.current?.focus();
   };
   const open = (p: string) => {
     void navigate(dirname(p)).then(() => useAppStore.setState({ selected: new Set([p]), cursorPath: p, anchorPath: p }));
@@ -896,20 +905,37 @@ export function FindModal({ dir, initial, onClose }: { dir: string; initial?: 'm
   const meaning = mode === 'meaning';
   const found = meaning ? hits : results;
 
+  const tabs = <ModeTabs modes={[['file', 'Find a file'], ['words', 'Exact words'], ['meaning', 'By meaning']] as const} value={mode} onChange={switchTo} />;
+  const folder = `“${basename(dir) || dir}”`;
+
+  if (mode === 'file') {
+    return (
+      <Modal title="Search" subtitle="Describe a file and find it anywhere on this Mac" onClose={onClose} size="lg" className="ft-modal ff-modal"
+        note={walked
+          ? 'Spotlight is off for these folders, so only names and dates were checked.'
+          : 'Uses this Mac’s Spotlight index. Nothing leaves your Mac.'}
+        footer={<button className="btn btn-primary" onClick={onClose}>Done</button>}>
+        {tabs}
+        <FindFilePane dir={dir} q={q} setQ={setQ} onClose={onClose} onWalked={setWalked} />
+      </Modal>
+    );
+  }
+
   return (
-    <Modal title="Search Inside Files" subtitle={`In “${basename(dir) || dir}” and its subfolders`} onClose={onClose} size="lg" className="ft-modal"
+    <Modal title="Search" subtitle={`Inside the files in ${folder} and its subfolders`} onClose={onClose} size="lg" className="ft-modal ff-modal"
       note={meaning
         ? <>Finds files about what you describe, even when they use other words. Reads text, PDFs and Word files on this Mac; nothing is sent anywhere.{index?.partial ? ' Only the first 6,000 files were read.' : ''}</>
         : 'Uses Spotlight, so it finds words inside documents, PDFs and notes. Click a result to show it.'}
       footer={<button className="btn btn-primary" onClick={onClose}>Done</button>}>
-      <ModeTabs modes={[['words', 'Exact words'], ['meaning', 'By meaning']] as const} value={mode} onChange={switchTo} />
-      <div className="fs-search">
-        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M11 11l3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+      {tabs}
+      <div className="fs-search ff-search">
+        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M11 11l3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
         <input ref={inputRef} className="modal-input" value={q} autoFocus spellCheck={false}
-          placeholder={meaning ? 'Describe it, e.g. “the lease for the flat” or “notes on recursion”' : 'Words or a phrase inside the files'}
+          placeholder={meaning ? 'What the text is about, e.g. “notes on recursion”' : 'Words or a phrase inside the files'}
           onChange={e => setQ(e.target.value)} aria-label="Search text" />
         {searching && <span className="spinner" />}
       </div>
+      <div className="ff-results fs-results">
       {err ? <ErrorCard title="Search failed" text={err} /> : meaning && indexing ? (
         <div className="fs-indexing">
           <AiProgress label="Reading file" done={indexing.done} total={indexing.total} />
@@ -918,17 +944,17 @@ export function FindModal({ dir, initial, onClose }: { dir: string; initial?: 'm
         </div>
       ) : found === null ? (
         <div className="ft-empty">
-          {meaning ? <>Describe what you're looking for.<span>{index ? `${plural(index.files, 'file')} ready to search.` : ''}</span></> : <>Type at least two letters.<span>Results appear as you type.</span></>}
+          {meaning ? <>Describe what the text is about.<span>{index ? `${plural(index.files, 'file')} ready to search.` : ''}</span></> : <>Type at least two letters.<span>Results appear as you type.</span></>}
         </div>
       ) : found.length === 0 ? (
         <div className="ft-empty">
           {meaning
-            ? <>Nothing here seems to be about “{q.trim()}”.<span>Try describing it another way, or search for exact words.</span></>
-            : <>No files contain “{q.trim()}”.<span>Spotlight may still be indexing new files, or this folder may be excluded.</span></>}
+            ? <>Nothing here seems to be about “{q.trim()}”.<span>Try describing it another way, search for exact words, or find a file anywhere on this Mac.</span></>
+            : <>No files here contain “{q.trim()}”.<span>Spotlight may still be indexing new files, or try Find a file to look anywhere on this Mac.</span></>}
         </div>
       ) : (
         <>
-          <div className="tool-hint">{meaning ? `Best matches first · ${plural(found.length, 'file')}` : plural(found.length, 'file')}</div>
+          <div className="tool-hint ff-count">{meaning ? `Best matches first · ${plural(found.length, 'file')}` : plural(found.length, 'file')}</div>
           <div className="ft-list fs-list">
             {meaning ? hits!.map(h => (
               <button type="button" key={h.path} className="fs-row fs-row-meaning" onClick={() => open(h.path)} title={h.path}>
@@ -950,6 +976,7 @@ export function FindModal({ dir, initial, onClose }: { dir: string; initial?: 'm
           </div>
         </>
       )}
+      </div>
     </Modal>
   );
 }
