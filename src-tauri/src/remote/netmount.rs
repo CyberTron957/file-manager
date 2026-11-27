@@ -126,15 +126,29 @@ pub fn mount(c: &Connection, secret: Option<&str>) -> Result<String, String> {
     if let Some(at) = mounted(&host, &c.path) {
         return Ok(at);
     }
-    let url_s = cf_str(&url);
+    // SMB's guest login: user "guest", no password.
+    let as_guest = c.kind == "smb" && c.user.trim().eq_ignore_ascii_case("guest") && secret.is_none_or(str::is_empty);
+    let user = (!as_guest && !c.user.trim().is_empty()).then(|| c.user.trim());
+    let pass = secret.filter(|s| !s.is_empty() && !as_guest);
+    mount_url(&url, user, pass, as_guest, true).or_else(|e| {
+        // Already mounted (by Finder, say), but not where we looked.
+        if e == ALREADY { mounted(&host, &c.path).ok_or_else(|| "It's already connected, but macOS didn't say where".into()) } else { Err(e) }
+    })
+    .map_err(|e| if e.starts_with("code ") { explain(e[5..].parse().unwrap_or(0), &host) } else { e })
+}
+
+const ALREADY: &str = "already mounted";
+
+/// NetFS's mount of one URL. `ui` lets macOS ask for a password itself.
+/// Errors are "code N" for NetFS's own codes, explained by the caller.
+fn mount_url(url: &str, user: Option<&str>, pass: Option<&str>, as_guest: bool, ui: bool) -> Result<String, String> {
+    let url_s = cf_str(url);
     let cf_url = Cf(unsafe { CFURLCreateWithString(std::ptr::null(), url_s.0, std::ptr::null()) });
     if cf_url.0.is_null() {
         return Err("That isn't a server address macOS understands".into());
     }
-    // SMB's guest login: user "guest", no password.
-    let as_guest = c.kind == "smb" && c.user.trim().eq_ignore_ascii_case("guest") && secret.is_none_or(str::is_empty);
-    let user = (!as_guest && !c.user.trim().is_empty()).then(|| cf_str(c.user.trim()));
-    let pass = secret.filter(|s| !s.is_empty() && !as_guest).map(cf_str);
+    let user = user.map(cf_str);
+    let pass = pass.map(cf_str);
     let open = Cf(unsafe {
         CFDictionaryCreateMutable(
             std::ptr::null(),
@@ -144,7 +158,7 @@ pub fn mount(c: &Connection, secret: Option<&str>) -> Result<String, String> {
         )
     });
     let ui_key = cf_str("UIOption");
-    let ui = cf_str("AllowUI");
+    let ui = cf_str(if ui { "AllowUI" } else { "NoUI" });
     let loopback = cf_str("AllowLoopback");
     let guest = cf_str("Guest");
     unsafe {
@@ -168,14 +182,13 @@ pub fn mount(c: &Connection, secret: Option<&str>) -> Result<String, String> {
     };
     let points = Cf(points);
     if code == 17 {
-        // Already mounted (by Finder, say).
-        return mounted(&host, &c.path).ok_or_else(|| "It's already connected, but macOS didn't say where".into());
+        return Err(ALREADY.into());
     }
     if code != 0 {
-        return Err(explain(code, &host));
+        return Err(format!("code {code}"));
     }
     if points.0.is_null() || unsafe { CFArrayGetCount(points.0) } == 0 {
-        return mounted(&host, &c.path).ok_or_else(|| "macOS connected but didn't say where".into());
+        return Err(ALREADY.into());
     }
     let first = unsafe { CFArrayGetValueAtIndex(points.0, 0) };
     rust_str(first).ok_or_else(|| "macOS connected but didn't say where".into())
@@ -184,6 +197,25 @@ pub fn mount(c: &Connection, secret: Option<&str>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mounts the local WebDAV test server through NetFS (no UI) and unmounts
+    /// it: `REMOTE_LIVE=1 cargo test --lib netmount -- --ignored`.
+    #[test]
+    #[ignore]
+    fn mounts_through_netfs() {
+        if std::env::var_os("REMOTE_LIVE").is_none() {
+            return;
+        }
+        let bad = mount_url("http://127.0.0.1:8088/dav", Some("tester"), Some("wrong"), false, false);
+        assert!(bad.is_err(), "a wrong password mounted: {bad:?}");
+        println!("wrong password: {}", explain(bad.unwrap_err().trim_start_matches("code ").parse().unwrap_or(0), "127.0.0.1"));
+        let at = mount_url("http://127.0.0.1:8088/dav", Some("tester"), Some("pw-test"), false, false).unwrap();
+        assert!(at.starts_with("/Volumes/"), "{at}");
+        let names: Vec<String> = std::fs::read_dir(&at).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let out = std::process::Command::new("diskutil").args(["unmount", &at]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        println!("mounted at {at}, saw {names:?}");
+    }
 
     #[test]
     fn builds_share_urls() {
