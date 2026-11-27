@@ -138,6 +138,8 @@ pub(crate) fn http() -> &'static ureq::Agent {
         ureq::Agent::config_builder()
             .tls_config(tls)
             .http_status_as_error(false)
+            // WebDAV's PROPFIND, MKCOL, MOVE and COPY.
+            .allow_non_standard_methods(true)
             // S3 and WebDAV answer redirects themselves (regions, folders).
             .max_redirects(0)
             .timeout_connect(Some(std::time::Duration::from_secs(20)))
@@ -670,5 +672,113 @@ mod tests {
         assert_eq!(default_name(&w), "cloud.example.com");
         let s = Connection { kind: "s3".into(), path: "photos".into(), ..Default::default() };
         assert_eq!(default_name(&s), "photos");
+    }
+}
+
+/// Against real servers: `REMOTE_LIVE=1 cargo test --lib remote::live -- --ignored --test-threads=1`
+/// with the local test servers running (SFTP :2222, FTP :2121, WebDAV :8088/dav,
+/// S3 :5005), all with user "tester" / "pw-test".
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    fn scenario(b: &dyn Backend, root: &str) {
+        let dir = child(root, "fm test");
+        let _ = remove_tree(b, &dir);
+        b.mkdir(&dir).unwrap();
+        // Big enough for S3 to go up in parts.
+        let data: Vec<u8> = (0..20_000_000u32).map(|i| (i % 251) as u8).collect();
+        b.upload(&child(&dir, "big.bin"), data.len() as u64, &mut &data[..]).unwrap();
+        b.upload(&child(&dir, "a b.txt"), 5, &mut &b"hello"[..]).unwrap();
+        b.mkdir(&child(&dir, "sub")).unwrap();
+        let mut names: Vec<String> = b.list(&dir).unwrap().into_iter().map(|i| i.name).collect();
+        names.sort();
+        assert_eq!(names, ["a b.txt", "big.bin", "sub"]);
+        let big = b.stat(&child(&dir, "big.bin")).unwrap().unwrap();
+        assert_eq!((big.size, big.is_dir), (20_000_000, false));
+        assert!(b.stat(&child(&dir, "sub")).unwrap().unwrap().is_dir);
+        assert_eq!(b.stat(&child(&dir, "nope")).unwrap(), None);
+        let mut back = Vec::new();
+        b.open(&child(&dir, "big.bin")).unwrap().read_to_end(&mut back).unwrap();
+        assert!(back == data, "read back {} bytes", back.len());
+        b.rename(&child(&dir, "a b.txt"), &child(&dir, "sub/moved.txt")).unwrap();
+        let sub: Vec<String> = b.list(&child(&dir, "sub")).unwrap().into_iter().map(|i| i.name).collect();
+        assert_eq!(sub, ["moved.txt"]);
+        if let Some(r) = b.copy(&child(&dir, "sub/moved.txt"), &child(&dir, "copied.txt")) {
+            r.unwrap();
+            let mut s = String::new();
+            b.open(&child(&dir, "copied.txt")).unwrap().read_to_string(&mut s).unwrap();
+            assert_eq!(s, "hello");
+        }
+        // A whole folder renames too.
+        b.rename(&child(&dir, "sub"), &child(&dir, "sub2")).unwrap();
+        assert!(b.stat(&child(&dir, "sub2/moved.txt")).unwrap().is_some());
+        remove_tree(b, &dir).unwrap();
+        assert_eq!(b.stat(&dir).unwrap(), None);
+    }
+
+    fn conn(kind: &str, host: &str, port: u16) -> Connection {
+        Connection { kind: kind.into(), host: host.into(), port, user: "tester".into(), ..Default::default() }
+    }
+
+    fn on() -> bool {
+        std::env::var_os("REMOTE_LIVE").is_some()
+    }
+
+    #[test]
+    #[ignore]
+    fn sftp() {
+        if !on() { return }
+        let cfg = tempfile::tempdir().unwrap();
+        let c = conn("sftp", "127.0.0.1", 2222);
+        // A server never seen: refused, with its fingerprint to show.
+        let err = sftp::Sftp::connect(&c, Some("pw-test"), None, cfg.path()).err().unwrap();
+        let fp = err.strip_prefix(sftp::UNKNOWN_HOST).expect(&err).to_string();
+        assert!(fp.starts_with("SHA256:"));
+        assert!(sftp::Sftp::connect(&c, Some("wrong"), Some(&fp), cfg.path()).is_err());
+        // Trusted once, known after.
+        let b = sftp::Sftp::connect(&c, Some("pw-test"), None, cfg.path()).unwrap();
+        assert_eq!(b.home().unwrap(), "/");
+        scenario(&b, "/home/tester");
+    }
+
+    #[test]
+    #[ignore]
+    fn ftp() {
+        if !on() { return }
+        let b = ftp::Ftp::connect(&conn("ftp", "127.0.0.1", 2121), Some("pw-test")).unwrap();
+        assert!(ftp::Ftp::connect(&conn("ftp", "127.0.0.1", 2121), Some("wrong")).is_err());
+        scenario(&b, "/");
+    }
+
+    #[test]
+    #[ignore]
+    fn webdav() {
+        if !on() { return }
+        let b = webdav::WebDav::connect(&conn("webdav", "http://127.0.0.1:8088/dav", 0), Some("pw-test")).unwrap();
+        let err = webdav::WebDav::connect(&conn("webdav", "http://127.0.0.1:8088/dav", 0), Some("wrong")).err().unwrap();
+        assert!(err.contains("didn't accept"), "{err}");
+        scenario(&b, "/");
+    }
+
+    #[test]
+    #[ignore]
+    fn s3() {
+        if !on() { return }
+        let mut c = conn("s3", "", 0);
+        c.endpoint = "http://127.0.0.1:5005".into();
+        c.region = "us-east-1".into();
+        let b = s3::S3::connect(&c, Some("testing-secret")).unwrap();
+        if b.stat("/fm-bucket").unwrap().is_none() {
+            b.mkdir("/fm-bucket").unwrap();
+        }
+        assert!(b.list("/").unwrap().iter().any(|i| i.name == "fm-bucket" && i.is_dir));
+        scenario(&b, "/fm-bucket");
+        // A connection to one bucket browses inside it.
+        c.path = "fm-bucket".into();
+        let one = s3::S3::connect(&c, Some("testing-secret")).unwrap();
+        one.upload("/x.txt", 1, &mut &b"x"[..]).unwrap();
+        assert!(one.list("/").unwrap().iter().any(|i| i.name == "x.txt"));
+        one.remove_file("/x.txt").unwrap();
     }
 }
