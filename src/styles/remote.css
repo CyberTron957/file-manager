@@ -87,3 +87,8 @@
 .sidebar-item.connecting .sidebar-icon { animation: cs-pulse 1s ease-in-out infinite; }
 @keyframes cs-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .sidebar-item.connecting .sidebar-icon { animation: none; opacity: 0.5; } }
+
+/* Breadcrumbs: a server's top crumb has its icon and name on one line. */
+.breadcrumb-item.bc-root.bc-server { display: inline-flex; align-items: center; gap: 5px; width: auto; max-width: 180px; }
+.breadcrumb-item.bc-server .bc-server-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.breadcrumbs:has(.bc-server) > .breadcrumb:only-child .bc-server { color: var(--text-primary); font-weight: 600; }
