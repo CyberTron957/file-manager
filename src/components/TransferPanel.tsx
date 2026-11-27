@@ -208,8 +208,9 @@ export function TransferPanel() {
             {active.length === 1 ? `${active[0].copy ? 'Copying' : 'Moving'} ${active[0].label}`
               : active.length ? `${active.length} transfers` : 'Transfers'}
           </span>
-          {active.length > 0 && <span className="transfer-panel-pct">{pct !== null ? ` · ${pct}%` : '…'}</span>}
-          {failed > 0 && <span className="transfer-panel-failed"> · {failed} failed</span>}
+          {/* Non-breaking: a flex item drops a leading plain space. */}
+          {active.length > 0 && <span className="transfer-panel-pct">{pct !== null ? `\u00a0· ${pct}%` : '…'}</span>}
+          {failed > 0 && <span className="transfer-panel-failed">{`\u00a0· ${failed} failed`}</span>}
         </span>
         <span className="transfer-panel-chev" aria-hidden="true">{collapsed ? '▴' : '▾'}</span>
       </button>
