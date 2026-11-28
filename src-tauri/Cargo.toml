@@ -137,3 +137,11 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.aes]
 opt-level = 3
+# Spreadsheet reading (Excel/ODS preview, conversion): unoptimized, a
+# 21 MB .xlsx took 6 s to parse.
+[profile.dev.package.calamine]
+opt-level = 3
+[profile.dev.package.quick-xml]
+opt-level = 3
+[profile.dev.package.zip]
+opt-level = 3
