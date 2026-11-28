@@ -112,38 +112,9 @@ pub struct UsageItem {
     pub files: u64,
 }
 
-fn dir_usage(p: &Path) -> (u64, u64) {
-    let mut size = 0;
-    let mut files = 0;
-    let mut stack = vec![p.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let Ok(m) = e.metadata() else { continue };
-            if m.file_type().is_symlink() {
-                continue;
-            }
-            if m.is_dir() {
-                stack.push(e.path());
-            } else {
-                // Allocated blocks, so sparse/compressed files count honestly.
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    size += m.blocks() * 512;
-                }
-                #[cfg(not(unix))]
-                {
-                    size += m.len();
-                }
-                files += 1;
-            }
-        }
-    }
-    (size, files)
-}
-
-/// The folder's children with their total sizes, biggest first.
+/// The folder's children with their total sizes, biggest first. A folder's
+/// size is what its files take on disk (allocated blocks, so sparse and
+/// compressed files count honestly); links inside aren't counted or followed.
 #[command]
 pub async fn space_usage(path: String) -> Result<Vec<UsageItem>, String> {
     blocking(move || {
@@ -154,10 +125,37 @@ pub async fn space_usage(path: String) -> Result<Vec<UsageItem>, String> {
             .filter_map(|e| {
                 let p = e.path();
                 let m = fs::symlink_metadata(&p).ok()?;
-                let (size, files) = if m.is_dir() { dir_usage(&p) } else { (m.len(), 1) };
-                Some(UsageItem { name: e.file_name().to_string_lossy().to_string(), path: s(&p), is_dir: m.is_dir(), size, files })
+                let is_dir = m.is_dir();
+                let (size, files) = if is_dir { (0, 0) } else { (m.len(), 1) };
+                Some(UsageItem { name: e.file_name().to_string_lossy().to_string(), path: s(&p), is_dir, size, files })
             })
             .collect();
+        let dirs: Vec<usize> = (0..items.len()).filter(|&i| items[i].is_dir).collect();
+        let roots: Vec<PathBuf> = dirs.iter().map(|&i| PathBuf::from(&items[i].path)).collect();
+        let parts = crate::bulkdir::walk(
+            &roots,
+            &std::sync::atomic::AtomicBool::new(false),
+            || vec![(0u64, 0u64); roots.len()],
+            |acc, root, _, e| {
+                use crate::bulkdir::Kind;
+                match e.kind {
+                    Kind::Dir => return true,
+                    Kind::Symlink => {}
+                    Kind::File | Kind::Other => {
+                        acc[root].0 += e.alloc;
+                        acc[root].1 += 1;
+                    }
+                }
+                false
+            },
+        )
+        .unwrap_or_default();
+        for part in parts {
+            for (&i, (size, files)) in dirs.iter().zip(part) {
+                items[i].size += size;
+                items[i].files += files;
+            }
+        }
         items.sort_by(|a, b| b.size.cmp(&a.size));
         Ok(items)
     })
@@ -179,23 +177,36 @@ pub struct FoundFile {
 #[command]
 pub async fn find_large_old(path: String, min_mb: f64, older_than_days: u64, limit: Option<usize>) -> Result<Vec<FoundFile>, String> {
     blocking(move || {
-        let mut all = Vec::new();
-        walk_files(Path::new(&path), &mut all, 2_000_000);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let min = (min_mb.max(0.0) * 1024.0 * 1024.0) as u64;
         let cutoff = now.saturating_sub(older_than_days * 86_400);
-        let mut out: Vec<FoundFile> = all
-            .into_iter()
-            .filter(|(_, m)| m.len() >= min && (older_than_days == 0 || mtime(m) <= cutoff))
-            .map(|(p, m)| FoundFile {
-                path: s(&p),
-                size: m.len(),
-                modified: mtime(&m),
-                accessed: m.accessed().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0),
-            })
-            .collect();
-        out.sort_by(|a, b| b.size.cmp(&a.size));
-        out.truncate(limit.unwrap_or(500));
+        let limit = limit.unwrap_or(500);
+        let biggest = |found: &mut Vec<FoundFile>| {
+            found.sort_by(|a, b| b.size.cmp(&a.size));
+            found.truncate(limit);
+        };
+        // Hidden files and folders are skipped; links aren't followed.
+        let parts = crate::bulkdir::walk(
+            &[PathBuf::from(&path)],
+            &std::sync::atomic::AtomicBool::new(false),
+            Vec::new,
+            |found: &mut Vec<FoundFile>, _, dir, e| {
+                if e.name.as_encoded_bytes().first() == Some(&b'.') {
+                    return false;
+                }
+                if e.kind == crate::bulkdir::Kind::File && e.size >= min && (older_than_days == 0 || e.modified <= cutoff) {
+                    found.push(FoundFile { path: s(&dir.join(&e.name)), size: e.size, modified: e.modified, accessed: e.accessed });
+                    // Only the biggest `limit` can make the list, so don't hoard the rest.
+                    if found.len() >= limit.max(64) * 4 {
+                        biggest(found);
+                    }
+                }
+                true
+            },
+        )
+        .unwrap_or_default();
+        let mut out: Vec<FoundFile> = parts.into_iter().flatten().collect();
+        biggest(&mut out);
         Ok(out)
     })
     .await
@@ -876,6 +887,57 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn space_usage_totals_each_child_by_disk_use() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        fs::create_dir_all(p.join("big/inner")).unwrap();
+        fs::create_dir_all(p.join("small")).unwrap();
+        fs::write(p.join("big/a.bin"), vec![1u8; 200_000]).unwrap();
+        fs::write(p.join("big/inner/b.bin"), vec![2u8; 90_000]).unwrap();
+        fs::write(p.join("big/inner/.hidden"), b"counts too").unwrap();
+        fs::write(p.join("small/c.txt"), b"tiny").unwrap();
+        fs::write(p.join("loose.txt"), vec![3u8; 5000]).unwrap();
+        // A link inside is neither counted nor followed.
+        std::os::unix::fs::symlink(p.join("big"), p.join("small/to-big")).unwrap();
+        let disk = |rel: &str| fs::metadata(p.join(rel)).unwrap().blocks() * 512;
+
+        let items = tauri::async_runtime::block_on(space_usage(s(p))).unwrap();
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["big", "loose.txt", "small"], "biggest first");
+        assert_eq!((items[0].size, items[0].files), (disk("big/a.bin") + disk("big/inner/b.bin") + disk("big/inner/.hidden"), 3));
+        assert_eq!((items[1].size, items[1].files, items[1].is_dir), (5000, 1, false));
+        assert_eq!((items[2].size, items[2].files), (disk("small/c.txt"), 1));
+    }
+
+    #[test]
+    fn find_large_old_keeps_the_biggest_visible_files() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        fs::create_dir_all(p.join("a/b")).unwrap();
+        fs::create_dir_all(p.join(".secret")).unwrap();
+        // More matches than the walk keeps per thread before trimming.
+        for i in 0..700u64 {
+            fs::File::create(p.join(format!("a/f{i}"))).unwrap().set_len(1000 + i).unwrap();
+        }
+        fs::File::create(p.join("a/b/huge")).unwrap().set_len(5 << 20).unwrap();
+        fs::File::create(p.join(".secret/huger")).unwrap().set_len(9 << 20).unwrap();
+        fs::File::create(p.join(".hidden-huge")).unwrap().set_len(9 << 20).unwrap();
+
+        let found = tauri::async_runtime::block_on(find_large_old(s(p), 0.0, 0, Some(3))).unwrap();
+        let names: Vec<String> = found.iter().map(|f| Path::new(&f.path).file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(names, ["huge", "f699", "f698"]);
+        assert_eq!(found[0].size, 5 << 20);
+        assert!(found[0].modified > 0);
+
+        let big = tauri::async_runtime::block_on(find_large_old(s(p), 1.0, 0, None)).unwrap();
+        assert_eq!(big.len(), 1, "only files of at least 1 MB");
+        let old = tauri::async_runtime::block_on(find_large_old(s(p), 0.0, 30, None)).unwrap();
+        assert!(old.is_empty(), "everything here was just modified");
+    }
 
     #[test]
     fn organize_and_flatten_plans() {
