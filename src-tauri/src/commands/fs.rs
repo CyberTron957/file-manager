@@ -2,7 +2,7 @@
 
 use crate::models::{DirListing, FileEntry, ItemInfo, TransferError, TransferResult};
 use crate::util::{
-    blocking, compute_dir_size, copy_recursive, dir_size_cancellable, get_file_entry, is_within,
+    blocking, compute_dir_size, copy_recursive, file_entry_from_bulk, get_file_entry, is_within,
     mode_to_string, move_one, unique_dest,
 };
 use std::collections::HashMap;
@@ -33,27 +33,34 @@ pub(crate) fn list_directory_sync(path: String, show_hidden: bool) -> Result<Dir
         return Err(format!("Path is not a directory: {}", path));
     }
 
-    let read_dir = fs::read_dir(&dir_path).map_err(|e| e.to_string())?;
-    let mut entries: Vec<FileEntry> = read_dir
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let fe = get_file_entry(&e.path())?;
-            if !show_hidden && fe.is_hidden {
-                return None;
-            }
-            Some(fe)
-        })
-        .collect();
+    let mut entries = list_local(&dir_path, show_hidden)?;
 
     // A stable default order; the frontend re-sorts per the user's column choice.
-    entries.sort_by(|a, b| {
-        if a.is_dir != b.is_dir {
-            return b.is_dir.cmp(&a.is_dir);
-        }
-        a.name.to_lowercase().cmp(&b.name.to_lowercase())
-    });
+    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
 
     Ok(DirListing { path, entries })
+}
+
+/// A local folder's rows. One bulk read gets every entry's type, size and
+/// dates; the per-file extras (tags, last opened) are read on a few threads.
+fn list_local(dir: &Path, show_hidden: bool) -> Result<Vec<FileEntry>, String> {
+    let shown = |name: &std::ffi::OsStr| show_hidden || !name.as_encoded_bytes().starts_with(b".");
+    match crate::bulkdir::read_dir(dir) {
+        Ok(mut bulk) => {
+            bulk.retain(|e| shown(&e.name));
+            Ok(crate::bulkdir::par_filter_map(&bulk, |e| file_entry_from_bulk(dir, e)))
+        }
+        // Not every volume answers in bulk: entry by entry, the portable way.
+        Err(_) => {
+            let paths: Vec<PathBuf> = fs::read_dir(dir)
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .filter(|e| shown(&e.file_name()))
+                .map(|e| e.path())
+                .collect();
+            Ok(crate::bulkdir::par_filter_map(&paths, |p| get_file_entry(p)))
+        }
+    }
 }
 
 #[tauri::command]
@@ -288,50 +295,38 @@ pub(crate) fn folder_sizes_sync(
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, u64)>, String> {
     let dir = Path::new(path);
-    let mut sizes = Vec::new();
-    if let Some(only) = only {
-        for child in only {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("cancelled".into());
-            }
-            let p = Path::new(&child);
+    let children: Vec<PathBuf> = match only {
+        Some(only) => only
+            .into_iter()
+            .map(PathBuf::from)
             // Only direct children of `path` are computed — anything else is
             // skipped silently so a stale list can't trigger stray walks.
-            if p.parent() != Some(dir) {
-                continue;
-            }
             // symlink_metadata doesn't follow links, so a linked dir (whose
             // file_type is_symlink, not is_dir) is skipped like the full walk.
-            let Ok(ft) = fs::symlink_metadata(p).map(|m| m.file_type()) else { continue };
-            if !ft.is_dir() || fs::read_dir(p).is_err() {
-                continue;
-            }
-            match dir_size_cancellable(p, cancel) {
-                Some(sz) => sizes.push((child, sz)),
-                None => return Err("cancelled".into()),
-            }
-        }
-        return Ok(sizes);
-    }
-    let rd = fs::read_dir(dir).map_err(|e| e.to_string())?;
-    for entry in rd.flatten() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".into());
-        }
-        // Skip symlinks: file_type doesn't follow them, and a linked dir
-        // could point anywhere.
-        let Ok(ft) = entry.file_type() else { continue };
-        // A child we can't even open has an unknown size, not "0 B": leave
-        // it out so the listing shows "—" for it.
-        if ft.is_dir() && fs::read_dir(entry.path()).is_ok() {
-            let p = entry.path();
-            match dir_size_cancellable(&p, cancel) {
-                Some(sz) => sizes.push((p.to_string_lossy().to_string(), sz)),
-                None => return Err("cancelled".into()),
-            }
-        }
-    }
-    Ok(sizes)
+            .filter(|p| {
+                p.parent() == Some(dir)
+                    && fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir())
+            })
+            .collect(),
+        None => fs::read_dir(dir)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            // Skip symlinks: file_type doesn't follow them, and a linked dir
+            // could point anywhere.
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect(),
+    };
+    // A child we can't even open has an unknown size, not "0 B": leave it
+    // out so the listing shows "—" for it.
+    let children: Vec<PathBuf> = children.into_iter().filter(|p| fs::read_dir(p).is_ok()).collect();
+    // One walk for all of them, so the threads share out the big folders.
+    let sizes = crate::bulkdir::tree_sizes(&children, cancel).ok_or("cancelled")?;
+    Ok(children
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .zip(sizes)
+        .collect())
 }
 
 /// Recursive sizes for each direct-child directory of `path`, so the listing

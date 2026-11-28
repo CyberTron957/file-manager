@@ -4,6 +4,7 @@ mod appmenu;
 mod archive;
 #[cfg(debug_assertions)]
 mod browser_bridge;
+mod bulkdir;
 mod chatgpt;
 mod commands;
 mod datatools;

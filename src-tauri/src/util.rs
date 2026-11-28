@@ -6,7 +6,7 @@ use crate::models::FileEntry;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::UNIX_EPOCH;
 
 /// Run blocking filesystem work on the blocking pool instead of the main
@@ -91,6 +91,39 @@ pub fn get_file_entry(path: &Path) -> Option<FileEntry> {
             .unwrap_or(false),
         is_symlink,
         tags: crate::fstools::read_tags(path),
+    })
+}
+
+/// The listing row for one entry of a bulk folder read
+/// ([`crate::bulkdir::read_dir`]). The read already holds the type, size and
+/// dates, so only the Finder extras (last opened, tags) cost a call each. A
+/// link is looked up on its own, since its row describes what it points to.
+pub fn file_entry_from_bulk(dir: &Path, e: &crate::bulkdir::Entry) -> Option<FileEntry> {
+    use crate::bulkdir::Kind;
+    let path = dir.join(&e.name);
+    if e.kind == Kind::Symlink {
+        return get_file_entry(&path);
+    }
+    let name = e.name.to_string_lossy().to_string();
+    let is_dir = e.kind == Kind::Dir;
+    let ext = if is_dir {
+        String::new()
+    } else {
+        path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
+    };
+    Some(FileEntry {
+        is_hidden: name.starts_with('.'),
+        opened: last_opened(&path),
+        tags: crate::fstools::read_tags(&path),
+        path: path.to_string_lossy().to_string(),
+        name,
+        is_dir,
+        size: e.size,
+        modified: e.modified,
+        created: e.created,
+        added: e.added,
+        ext,
+        is_symlink: false,
     })
 }
 
@@ -208,41 +241,15 @@ pub fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
 /// counted at zero — following them would recurse into cycles and count
 /// remote volumes the link merely points at.
 pub fn compute_dir_size(path: &Path) -> u64 {
-    let mut total = 0u64;
-    if let Ok(rd) = fs::read_dir(path) {
-        for entry in rd.flatten() {
-            // file_type() doesn't follow symlinks, unlike Path::is_dir().
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_dir() {
-                total += compute_dir_size(&entry.path());
-            } else if let Ok(m) = entry.metadata() {
-                total += m.len();
-            }
-        }
-    }
-    total
+    dir_size_cancellable(path, &AtomicBool::new(false)).unwrap_or(0)
 }
 
-/// Same walk as [`compute_dir_size`] but checks `cancel` per directory entry
-/// and returns `None` the moment it is set — used when navigating away makes
-/// an in-progress folder-size computation worthless.
+/// Same walk as [`compute_dir_size`] but stops once `cancel` is set and
+/// returns `None` — used when navigating away makes an in-progress
+/// folder-size computation worthless. The walk itself is
+/// [`crate::bulkdir::tree_sizes`]: bulk reads, several threads.
 pub fn dir_size_cancellable(path: &Path, cancel: &AtomicBool) -> Option<u64> {
-    let mut total = 0u64;
-    // An unreadable directory contributes 0, same as compute_dir_size —
-    // only the cancel flag produces None.
-    let Ok(rd) = fs::read_dir(path) else { return Some(0) };
-    for entry in rd.flatten() {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let Ok(ft) = entry.file_type() else { continue };
-        if ft.is_dir() {
-            total += dir_size_cancellable(&entry.path(), cancel)?;
-        } else if let Ok(m) = entry.metadata() {
-            total += m.len();
-        }
-    }
-    Some(total)
+    crate::bulkdir::tree_sizes(&[path.to_path_buf()], cancel).map(|t| t[0])
 }
 
 #[cfg(unix)]
@@ -336,6 +343,7 @@ mod tests {
 
     use super::*;
     use std::fs::File;
+    use std::sync::atomic::Ordering;
     use tempfile::tempdir;
 
     fn touch(dir: &Path, name: &str) {
