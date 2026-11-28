@@ -197,9 +197,10 @@ export default function App() {
   }, []);
 
   // Live refresh: the backend watches the current directory and emits
-  // fs-changed; debounce coalesces bursts (e.g. a transfer writing many
-  // files) into one listing refresh. Events for other directories are
-  // ignored — only what is visible gets refreshed.
+  // fs-changed (bursts arrive batched, at most one every 100 ms); debounce
+  // coalesces them (e.g. a transfer writing many files) into one listing
+  // refresh. Events for other directories are ignored — only what is
+  // visible gets refreshed.
   useEffect(() => {
     // One debounce per folder: split view can show two that change at once.
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -214,7 +215,7 @@ export default function App() {
       timers.set(dir, setTimeout(() => {
         timers.delete(dir);
         for (const st of allStores()) if (st.getState().currentPath === dir) void st.getState().refresh();
-      }, 250));
+      }, 150));
     }).then(fn => {
       if (cancelled) fn(); else unlisten = fn;
     }).catch(() => {});
