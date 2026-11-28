@@ -209,23 +209,53 @@ fn scan_sources(sources: &[PathBuf], shared: &Shared, rep: &mut Reporter) -> boo
     sources.iter().all(|src| walk(src, shared, rep))
 }
 
-/// Copy one file in chunks, honouring pause/cancel and feeding progress.
+/// Copy one file, honouring pause/cancel and feeding progress.
 fn copy_file_progress(
     src: &Path,
     dst: &Path,
     shared: &Shared,
     rep: &mut Reporter,
 ) -> Result<(), String> {
+    copy_file(src, dst, shared, true, |n| {
+        rep.done_bytes += n;
+        rep.emit("running", &src.to_string_lossy(), false);
+    })?;
+    rep.done_items += 1;
+    Ok(())
+}
+
+/// Copy `src` to a new file at `dst` with its dates, tags and permissions,
+/// as Finder's copy does. On one APFS volume (and `allow_clone`) that's a
+/// clone: instant, and no extra space until either copy changes. Otherwise
+/// the data goes across in chunks, checking for pause/cancel between them;
+/// a cancelled copy leaves no partial file. `on_bytes` hears each chunk.
+fn copy_file(
+    src: &Path,
+    dst: &Path,
+    shared: &Shared,
+    allow_clone: bool,
+    mut on_bytes: impl FnMut(u64),
+) -> Result<(), String> {
     let mut r = fs::File::open(src).map_err(|e| e.to_string())?;
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    if shared.is_cancelled() || !shared.wait_if_paused() {
+        return Err("cancelled".into());
+    }
+    #[cfg(target_os = "macos")]
+    if allow_clone && clone_file(src, dst) {
+        on_bytes(r.metadata().map(|m| m.len()).unwrap_or(0));
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = allow_clone;
+
     let mut w = fs::File::create(dst).map_err(|e| e.to_string())?;
     // Carry permissions; a plain File::create would land on umask defaults.
-    if let Ok(meta) = src.metadata() {
+    if let Ok(meta) = r.metadata() {
         let _ = w.set_permissions(meta.permissions());
     }
-
     let mut buf = vec![0u8; COPY_BUF];
     loop {
         if shared.is_cancelled() || !shared.wait_if_paused() {
@@ -238,11 +268,31 @@ fn copy_file_progress(
             break;
         }
         w.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        rep.done_bytes += n as u64;
-        rep.emit("running", &src.to_string_lossy(), false);
+        on_bytes(n as u64);
     }
-    rep.done_items += 1;
+    // What a clone would have carried: dates, tags and the rest of the
+    // extended attributes, permissions and flags. Last, so writing the data
+    // doesn't move the modified date on again.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe { libc::fcopyfile(r.as_raw_fd(), w.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_METADATA) };
+    }
     Ok(())
+}
+
+/// A copy-on-write clone of `src` at `dst` (APFS). False when the volume
+/// can't (another volume, not APFS) or `dst` already exists.
+#[cfg(target_os = "macos")]
+fn clone_file(src: &Path, dst: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let (Ok(s), Ok(d)) = (
+        std::ffi::CString::new(src.as_os_str().as_bytes()),
+        std::ffi::CString::new(dst.as_os_str().as_bytes()),
+    ) else {
+        return false;
+    };
+    unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0) == 0 }
 }
 
 enum Outcome {
@@ -780,4 +830,91 @@ pub fn resolve_transfer_conflict(
         .clone()
         .ok_or("No pending conflict")?;
     tx.send(action).map_err(|_| "Job ended".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared() -> Shared {
+        Shared {
+            cancel: AtomicBool::new(false),
+            paused: Mutex::new(false),
+            pause_cv: Condvar::new(),
+            conflict_tx: Mutex::new(None),
+            remembered: Mutex::new(None),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_xattr(p: &Path, name: &str, value: &[u8]) {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+        let name = std::ffi::CString::new(name).unwrap();
+        let r = unsafe { libc::setxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
+        assert_eq!(r, 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn get_xattr(p: &Path, name: &str) -> Option<Vec<u8>> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+        let name = std::ffi::CString::new(name).unwrap();
+        let mut buf = vec![0u8; 256];
+        let n = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
+        (n >= 0).then(|| buf[..n as usize].to_vec())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn copies_keep_contents_dates_and_tags_cloned_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.bin");
+        let data: Vec<u8> = (0..(COPY_BUF * 2 + 123)).map(|i| (i % 251) as u8).collect();
+        fs::write(&src, &data).unwrap();
+        set_xattr(&src, "com.example.tag", b"red");
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        fs::File::options().write(true).open(&src).unwrap().set_modified(old).unwrap();
+
+        for clone in [true, false] {
+            let dst = dir.path().join(format!("out-{clone}/copy.bin"));
+            let mut heard = 0;
+            copy_file(&src, &dst, &shared(), clone, |n| heard += n).unwrap();
+            assert_eq!(fs::read(&dst).unwrap(), data, "clone: {clone}");
+            assert_eq!(heard, data.len() as u64, "clone: {clone}");
+            assert_eq!(fs::metadata(&dst).unwrap().modified().unwrap(), old, "clone: {clone}");
+            assert_eq!(get_xattr(&dst, "com.example.tag").as_deref(), Some(&b"red"[..]), "clone: {clone}");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_copy_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.bin");
+        fs::write(&src, vec![1u8; COPY_BUF * 3]).unwrap();
+        let sh = shared();
+        sh.cancel.store(true, Ordering::Relaxed);
+        for clone in [true, false] {
+            let dst = dir.path().join(format!("dst-{clone}.bin"));
+            assert_eq!(copy_file(&src, &dst, &sh, clone, |_| {}), Err("cancelled".to_string()));
+            assert!(!dst.exists());
+        }
+        // Cancelled midway through the chunks.
+        let sh = shared();
+        let dst = dir.path().join("half.bin");
+        let r = copy_file(&src, &dst, &sh, false, |_| sh.cancel.store(true, Ordering::Relaxed));
+        assert_eq!(r, Err("cancelled".to_string()));
+        assert!(!dst.exists());
+    }
+
+    #[test]
+    fn copying_onto_an_existing_file_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.txt");
+        let dst = dir.path().join("dst.txt");
+        fs::write(&src, b"new contents").unwrap();
+        fs::write(&dst, b"old contents that are longer").unwrap();
+        copy_file(&src, &dst, &shared(), true, |_| {}).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"new contents");
+    }
 }
