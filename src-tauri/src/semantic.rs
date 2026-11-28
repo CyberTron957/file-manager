@@ -39,6 +39,8 @@ const MAX_BYTES: u64 = 60 << 20;
 const PASSAGE_MIN: usize = 200;
 const PASSAGE_MAX: usize = 600;
 const MAX_DEPTH: usize = 12;
+/// Files read ahead at once, on several threads, while indexing.
+const READ_BATCH: usize = 24;
 /// A freshly checked index is trusted this long before the folder is
 /// walked again (searching as you type shouldn't re-walk every time).
 const FRESH_FOR: Duration = Duration::from_secs(30);
@@ -148,13 +150,32 @@ impl nl::Embedder {
         let mut n = 0;
         for w in text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() >= 2 && !STOP.contains(w)) {
             if let Some(v) = self.word(w) {
-                for (a, b) in acc.iter_mut().zip(v) {
-                    *a += b;
-                }
+                add_into(&mut acc, v);
                 n += 1;
             }
         }
         (n > 0).then(|| acc.into_iter().map(|a| a / n as f32).collect())
+    }
+}
+
+/// `acc += v`, element by element. Accelerate's vDSP does it in one
+/// vectorised call, which matters in debug builds, where the plain loop
+/// runs unoptimised for every word of every passage. Same sums either way.
+fn add_into(acc: &mut [f32], v: &[f32]) {
+    let n = acc.len().min(v.len());
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "Accelerate", kind = "framework")]
+        extern "C" {
+            fn vDSP_vadd(a: *const f32, ia: isize, b: *const f32, ib: isize, c: *mut f32, ic: isize, n: usize);
+        }
+        let out = acc.as_mut_ptr();
+        // In place: c may be a, per vDSP's docs.
+        unsafe { vDSP_vadd(out, 1, v.as_ptr(), 1, out, 1, n) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    for (a, b) in acc[..n].iter_mut().zip(v) {
+        *a += b;
     }
 }
 
@@ -517,10 +538,11 @@ fn file_text(path: &Path, size: u64) -> Option<String> {
 }
 
 /// Name passage plus text passages for one file, embedded.
-fn embed_file(emb: &mut nl::Embedder, f: &Found, room: usize) -> FileRec {
+/// `text` is the file's, read beforehand (None: name only).
+fn embed_file(emb: &mut nl::Embedder, f: &Found, text: Option<String>, room: usize) -> FileRec {
     let mut texts = vec![title_of(&f.rel)];
-    if f.read && room > 1 {
-        if let Some(t) = file_text(&f.abs, f.size) {
+    if room > 1 {
+        if let Some(t) = text {
             texts.extend(spread(passages(&t), PER_FILE.min(room - 1)));
         }
     }
@@ -576,18 +598,29 @@ pub fn fresh_index(app: &AppHandle, root: &Path, id: &str, cancel: &AtomicBool) 
         let mut last = Instant::now();
         progress(app, id, 0, total);
         with_embedder(|emb| -> Result<(), String> {
-            for (i, f) in todo.iter().enumerate() {
+            let mut i = 0;
+            for batch in todo.chunks(READ_BATCH) {
                 cancelled(cancel)?;
-                let room = MAX_PASSAGES.saturating_sub(used);
-                if room == 0 {
-                    partial = true;
-                }
-                let rec = embed_file(emb, f, room.max(1));
-                used += rec.passages.len();
-                fresh.insert(f.rel.clone(), rec);
-                if last.elapsed() > Duration::from_millis(200) || i + 1 == total {
-                    progress(app, id, i + 1, total);
-                    last = Instant::now();
+                // Reading documents (PDFKit, textutil, unzipping) is most of
+                // the time and each file stands alone, so a batch is read on
+                // several threads; the word model then embeds them in order.
+                let full = MAX_PASSAGES.saturating_sub(used) <= 1;
+                let texts = crate::bulkdir::par_filter_map_heavy(batch, |f| {
+                    Some((f.read && !full).then(|| file_text(&f.abs, f.size)).flatten())
+                });
+                for (f, text) in batch.iter().zip(texts) {
+                    let room = MAX_PASSAGES.saturating_sub(used);
+                    if room == 0 {
+                        partial = true;
+                    }
+                    let rec = embed_file(emb, f, text, room.max(1));
+                    used += rec.passages.len();
+                    fresh.insert(f.rel.clone(), rec);
+                    i += 1;
+                    if last.elapsed() > Duration::from_millis(200) || i == total {
+                        progress(app, id, i, total);
+                        last = Instant::now();
+                    }
                 }
             }
             Ok(())
@@ -781,6 +814,15 @@ mod tests {
         assert!(ps.last().unwrap().starts_with("Short tail"));
         let blob = "x".repeat(3000);
         assert!(passages(&blob).iter().all(|p| p.len() <= PASSAGE_MAX));
+    }
+
+    #[test]
+    fn add_into_sums_element_by_element() {
+        let v: Vec<f32> = (0..301).map(|i| i as f32 * 0.25).collect();
+        let mut acc = vec![1.0f32; 301];
+        add_into(&mut acc, &v);
+        add_into(&mut acc, &v);
+        assert!(acc.iter().enumerate().all(|(i, a)| *a == 1.0 + 2.0 * (i as f32 * 0.25)));
     }
 
     #[test]
