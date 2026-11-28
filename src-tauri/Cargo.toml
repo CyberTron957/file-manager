@@ -117,3 +117,23 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.simd-adler32]
 opt-level = 3
+# flate2's backend, under zip, gzip and PNG: unoptimized it deflates at
+# about 2.6 MB/s, so zipping a 265 MB video took 100 s in a debug build.
+[profile.dev.package.zlib-rs]
+opt-level = 3
+# Checksums (21 s for a 112 MB file unoptimized), 7z's LZMA (0.2 MB/s) and
+# the AES behind password-protected zips and 7z archives.
+[profile.dev.package.md-5]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.blake3]
+opt-level = 3
+[profile.dev.package.lzma-rust2]
+opt-level = 3
+[profile.dev.package.sevenz-rust2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3

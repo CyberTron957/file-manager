@@ -267,17 +267,37 @@ pub fn list_archive_listing(display_path: &str, show_hidden: bool) -> Result<Dir
 
 // ── Compression ────────────────────────────────────────────
 
-/// Builds per-entry zip options: deflate at `level` (None = default),
-/// unix mode bits, mtime, the >4 GB flag, and optional AES-256 encryption.
+/// Formats that are compressed already: deflating them again takes most of
+/// a zip's time (a 265 MB video: 9 s) and saves well under 1%, so they're
+/// stored as they are. Office files aren't here: they often hold
+/// uncompressed parts and shrink by a fifth.
+const STORED_EXTS: &[&str] = &[
+    "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "mp4", "mov", "m4v", "mkv", "webm", "mp3",
+    "m4a", "aac", "ogg", "oga", "opus", "flac", "zip", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "woff2",
+];
+
+fn already_compressed(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| STORED_EXTS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+/// Builds per-entry zip options for the entry called `name`: deflate at
+/// `level` (None = default) unless it's compressed already, unix mode
+/// bits, mtime, the >4 GB flag, and optional AES-256 encryption.
 fn zip_options<'k>(
+    name: &str,
     meta: &fs::Metadata,
     level: Option<i64>,
     password: Option<&'k str>,
 ) -> zip::write::FileOptions<'k, ()> {
-    let mut opts = zip::write::FileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .compression_level(level)
-        .large_file(meta.len() > u32::MAX as u64);
+    let mut opts = zip::write::FileOptions::default().large_file(meta.len() > u32::MAX as u64);
+    opts = if meta.is_file() && already_compressed(name) {
+        opts.compression_method(zip::CompressionMethod::Stored)
+    } else {
+        opts.compression_method(zip::CompressionMethod::Deflated).compression_level(level)
+    };
     if let Some(pw) = password.filter(|p| !p.is_empty()) {
         opts = opts.with_aes_encryption(zip::AesMode::Aes256, pw);
     }
@@ -371,7 +391,7 @@ fn zip_pack(paths: &[String], dest: &Path, level: Option<i64>, password: Option<
     let res = (|| -> Result<(), String> {
         for e in &walk.entries {
             let meta = fs::symlink_metadata(&e.abs).map_err(|err| read_err(e, err))?;
-            let opts = zip_options(&meta, level, pw);
+            let opts = zip_options(&e.rel, &meta, level, pw);
             match e.kind {
                 Kind::Link => {
                     let target = fs::read_link(&e.abs).map_err(|err| read_err(e, err))?;
@@ -435,20 +455,27 @@ fn sevenz_pack(paths: &[String], dest_dir: &Path, password: Option<String>, pack
     let walk = crate::packfilter::walk(paths, &pack.skip)?;
     let out = crate::util::unique_dest(dest_dir, &pack.file_name(paths, "7z"));
     let res = (|| -> Result<(), String> {
+        use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
         let mut w = sevenz_rust2::ArchiveWriter::create(&out).map_err(|e| e.to_string())?;
-        if let Some(pw) = password.filter(|p| !p.is_empty()) {
-            w.set_content_methods(vec![
-                sevenz_rust2::encoder_options::AesEncoderOptions::new(pw.as_str().into()).into(),
-                sevenz_rust2::EncoderMethod::LZMA2.into(),
-            ]);
-        }
+        let password = password.filter(|p| !p.is_empty());
         for e in &walk.entries {
             let entry = sevenz_rust2::ArchiveEntry::from_path(&e.abs, e.rel.clone());
             match e.kind {
                 Kind::Dir => {
                     w.push_archive_entry::<fs::File>(entry, None).map_err(|err| err.to_string())?;
                 }
-                Kind::File(_) => {
+                Kind::File(size) => {
+                    // Each file gets its own LZMA2 encoder, and setting up the
+                    // default 8 MB dictionary took most of the time for small
+                    // files. Like 7-Zip, use no more dictionary than the file.
+                    let mut lzma2 = Lzma2Options::default();
+                    lzma2.set_dictionary_size(size.max(1).next_power_of_two().min(8 << 20) as u32);
+                    let mut methods = Vec::new();
+                    if let Some(pw) = &password {
+                        methods.push(AesEncoderOptions::new(pw.as_str().into()).into());
+                    }
+                    methods.push(lzma2.into());
+                    w.set_content_methods(methods);
                     let f = fs::File::open(&e.abs).map_err(|err| read_err(e, err))?;
                     w.push_archive_entry(entry, Some(f)).map_err(|err| read_err(e, err))?;
                 }
@@ -763,6 +790,51 @@ mod tests {
 
         let inner = list_zip(Path::new(&out), "sub", &format!("{out}/sub")).unwrap();
         assert_eq!(inner.entries[0].name, "nested.txt");
+    }
+
+    #[test]
+    fn seven_zip_round_trips_files_of_every_size() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir(&src).unwrap();
+        // Empty, tiny, and one past a dictionary-size step.
+        fs::write(src.join("empty"), b"").unwrap();
+        fs::write(src.join("tiny.txt"), b"hi").unwrap();
+        let big: Vec<u8> = (0..300_001u32).map(|i| (i * 7 % 251) as u8).collect();
+        fs::write(src.join("big.bin"), &big).unwrap();
+        let z = compress_7z(&[s(&src)], dir.path(), None).unwrap();
+        let out = dir.path().join("x");
+        sevenz_rust2::decompress_file(&z, &out).unwrap();
+        assert_eq!(fs::read(out.join("src/empty")).unwrap(), b"");
+        assert_eq!(fs::read(out.join("src/tiny.txt")).unwrap(), b"hi");
+        assert_eq!(fs::read(out.join("src/big.bin")).unwrap(), big);
+    }
+
+    #[test]
+    fn zip_stores_media_as_is_and_deflates_the_rest() {
+        let dir = tempdir().unwrap();
+        // Incompressible bytes, like a real photo's.
+        let mut x = 0x2545F4914F6CDD1Du64;
+        let photo: Vec<u8> = (0..200_000).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
+        fs::write(dir.path().join("photo.JPG"), &photo).unwrap();
+        fs::write(dir.path().join("notes.txt"), "the same line again\n".repeat(5000)).unwrap();
+        let paths = vec![s(&dir.path().join("photo.JPG")), s(&dir.path().join("notes.txt"))];
+        for pw in [None, Some("secret".to_string())] {
+            let out = dir.path().join(if pw.is_some() { "locked" } else { "open" });
+            fs::create_dir(&out).unwrap();
+            let zip = compress_items_sync(&paths, &s(&out), None, pw.clone()).unwrap();
+            let mut ar = zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
+            for (name, method, want) in [("photo.JPG", zip::CompressionMethod::Stored, photo.clone()), ("notes.txt", zip::CompressionMethod::Deflated, "the same line again\n".repeat(5000).into_bytes())] {
+                let mut f = match &pw {
+                    Some(p) => ar.by_name_decrypt(name, p.as_bytes()).unwrap(),
+                    None => ar.by_name(name).unwrap(),
+                };
+                assert_eq!(f.compression(), method, "{name}, password: {}", pw.is_some());
+                let mut got = Vec::new();
+                std::io::Read::read_to_end(&mut f, &mut got).unwrap();
+                assert_eq!(got, want, "{name}");
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
