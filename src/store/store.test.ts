@@ -472,6 +472,40 @@ describe('folder sizes', () => {
     expect(sizesCalls()).toEqual([['folder_sizes', { path: '/dir', only: null }]]);
   });
 
+  it('coming back to a folder shows its last sizes while a fresh walk runs', async () => {
+    useAppStore.setState({ viewMode: 'details' });
+    let walk: Promise<[string, number][]> = Promise.resolve([['/dir/d1', 7], ['/dir/gone', 3]]);
+    let dirs = ['d1', 'gone'];
+    invoke.mockImplementation((cmd: string, args: any) =>
+      cmd === 'folder_sizes' ? walk : Promise.resolve(dirListing(args.path, args.path === '/dir' ? dirs : ['o1'])));
+    await st().navigate('/dir');
+    await vi.waitFor(() => expect(st().folderSizes['/dir/d1']).toBe(7));
+
+    // Leave for /other and come back before its walk is done.
+    let resolveOther!: (v: [string, number][]) => void;
+    walk = new Promise(r => { resolveOther = r; });
+    await st().navigate('/other');
+
+    let resolveAgain!: (v: [string, number][]) => void;
+    walk = new Promise(r => { resolveAgain = r; });
+    dirs = ['d1']; // "gone" was deleted meanwhile
+    invoke.mockClear();
+    await st().navigate('/dir');
+
+    // Straight away: the remembered size, and nothing for the folder that's gone.
+    expect(st().folderSizes).toEqual({ '/dir/d1': 7 });
+    expect(sizesCalls()).toEqual([['folder_sizes', { path: '/dir', only: null }]]);
+
+    // /other's walk finishing late must not take over the list.
+    resolveOther([['/other/o1', 1]]);
+    await new Promise(r => setTimeout(r, 10));
+    expect(st().folderSizes).toEqual({ '/dir/d1': 7 });
+
+    resolveAgain([['/dir/d1', 9]]);
+    await vi.waitFor(() => expect(st().folderSizes['/dir/d1']).toBe(9));
+    expect(st().folderSizesFor).toBe('/dir');
+  });
+
   describe('in-flight walks', () => {
     function deferred<T>() {
       let resolve!: (v: T) => void;

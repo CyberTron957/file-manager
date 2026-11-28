@@ -42,9 +42,24 @@ const paneSlot = (paneId: number | undefined) => (paneId ? { slot: paneId } : un
 /** Each store's folder-size bookkeeping, cleared by the test seam. */
 const sizeResets = new Set<() => void>();
 
+/**
+ * Each folder's child sizes from its last walk, oldest first, shared by this
+ * window's panes. Coming back to a folder shows them at once while a fresh
+ * walk runs, since a big folder can take seconds to add up.
+ */
+const sizeMemory = new Map<string, Record<string, number>>();
+const SIZE_MEMORY_FOLDERS = 40;
+
+function rememberSizes(path: string, sizes: Record<string, number>) {
+  sizeMemory.delete(path);
+  sizeMemory.set(path, sizes);
+  if (sizeMemory.size > SIZE_MEMORY_FOLDERS) sizeMemory.delete(sizeMemory.keys().next().value!);
+}
+
 /** Test seam: clears in-flight walk bookkeeping between cases. */
 export function __resetFolderSizes() {
   for (const reset of sizeResets) reset();
+  sizeMemory.clear();
 }
 
 function fire(cmd: string, args?: Record<string, unknown>) {
@@ -290,10 +305,20 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
         return;
       }
       const forced = !!opts?.force;
+      // A walk still running for another folder means we just came back
+      // here from it: walk afresh (which stops that one, so it can't land
+      // here) rather than trust the sizes from before.
+      const cameBack = walking !== null && walking.path !== path;
       let only: string[] | null = null;
-      if (forced || get().folderSizesFor !== path) {
+      if (forced || cameBack || get().folderSizesFor !== path) {
         // A full walk for this folder is already running — let it finish.
         if (!forced && walking?.path === path && walking.dirs === null) return;
+        // Been here before: show what it added up to then until the walk lands.
+        const known = !forced && sizeMemory.get(path);
+        if (known) {
+          const live = new Set(get().entries.filter(e => e.is_dir).map(e => e.path));
+          set({ folderSizes: Object.fromEntries(Object.entries(known).filter(([d]) => live.has(d))) });
+        }
       } else {
         // Same folder (watcher/op refresh): drop sizes for dirs that vanished
         // and compute only the child dirs we're still missing.
@@ -323,9 +348,11 @@ export const createToolsSlice: SliceCreator<ToolsSlice> = (set, get) => {
         if (seq !== sizesSeq) return;
         if (only) {
           set({ folderSizes: { ...get().folderSizes, ...Object.fromEntries(pairs) } });
+          rememberSizes(path, get().folderSizes);
         } else {
           const sizes = Object.fromEntries(pairs);
           set({ folderSizes: sizes, folderSizesFor: path });
+          rememberSizes(path, sizes);
           // Child dirs created while the walk ran are absent from its result —
           // one incremental pass picks them up (never loops: only after full).
           const missing = get().entries.filter(e => e.is_dir && !(e.path in sizes));
