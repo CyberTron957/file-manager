@@ -5,6 +5,7 @@ import { allStores, restorePanes, useAppStore } from './store';
 import { previewTarget, dirtyPaths } from './store/selectors';
 import { useDragResize } from './hooks/useDragResize';
 import { useModalFocus } from './hooks/useModalFocus';
+import { useMouseHistory } from './hooks/useMouseHistory';
 import { useSidebarWidth } from './hooks/useSidebarWidth';
 import { rowId } from './components/FileList';
 import { PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH, ICON_SIZE_STEP } from './store/settings';
@@ -277,6 +278,7 @@ export default function App() {
   // changes made in Settings reach it.
   useMenuBar({ newItem: setNewItemModal });
   useSettingsListener();
+  useMouseHistory();
 
   // Global keyboard shortcuts
   useEffect(() => {
