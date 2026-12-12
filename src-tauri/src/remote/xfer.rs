@@ -261,7 +261,7 @@ fn totals(fs: &Fs, p: &str, shared: &Shared, rep: &mut Reporter) -> Option<(u64,
     }
     let Ok(Some(it)) = fs.stat(p) else { return Some((0, 0)) };
     rep.emit("scanning", &fs.app_path(p), false);
-    if !it.is_dir {
+    if it.is_symlink || !it.is_dir {
         return Some((1, it.size));
     }
     let mut out = (1, 0);
@@ -305,10 +305,18 @@ fn tree(app: &AppHandle, job_id: &str, shared: &Shared, sfs: &Fs, sp: &str, it: 
         return Step::Cancelled;
     }
     let label = sfs.app_path(sp);
+    if it.is_symlink {
+        fail(rep, label, "Cannot transfer this link safely between filesystems");
+        return Step::Continue;
+    }
     if it.is_dir {
         match dfs.stat(dp) {
-            Ok(Some(d)) if d.is_dir => {}
-            Ok(_) => {
+            Ok(Some(d)) if d.is_dir && !d.is_symlink => {}
+            Ok(Some(_)) => {
+                fail(rep, label, "Destination is not a regular folder");
+                return Step::Continue;
+            }
+            Ok(None) => {
                 if let Err(e) = dfs.mkdir(dp) {
                     fail(rep, label, e);
                     return Step::Continue;
@@ -565,6 +573,41 @@ pub fn run_job(app: AppHandle, job_id: String, shared: Arc<Shared>, sources: Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_server_publish_restores_previous_version() {
+        struct Server;
+        impl Backend for Server {
+            fn stat(&self, p: &str) -> Result<Option<Item>, String> {
+                Ok(local_item(p).ok())
+            }
+            fn rename(&self, from: &str, to: &str) -> Result<(), String> {
+                if from.ends_with(".part") {
+                    return Err("simulated server interruption".into());
+                }
+                crate::util::safe::rename_new(from.as_ref(), to.as_ref()).map_err(|e| e.to_string())
+            }
+            fn remove_file(&self, p: &str) -> Result<(), String> {
+                fs::remove_file(p).map_err(|e| e.to_string())
+            }
+            fn remove_dir(&self, _: &str) -> Result<(), String> { unreachable!() }
+            fn list(&self, _: &str) -> Result<Vec<Item>, String> { unreachable!() }
+            fn mkdir(&self, _: &str) -> Result<(), String> { unreachable!() }
+            fn open(&self, _: &str) -> Result<Box<dyn Read + Send>, String> { unreachable!() }
+            fn upload(&self, _: &str, _: u64, _: &mut dyn Read) -> Result<(), String> { unreachable!() }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("target");
+        fs::write(&path, b"prior").unwrap();
+        for bytes in [&b"new"[..], &b"x"[..]] {
+            let result = stage_upload(&Server, path.to_str().unwrap(), 3, true, |tmp| {
+                fs::write(tmp, bytes).map_err(|e| e.to_string())
+            });
+            assert!(result.is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"prior");
+            assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+        }
+    }
 
     #[test]
     fn interrupted_download_and_name_race_keep_old_file() {
