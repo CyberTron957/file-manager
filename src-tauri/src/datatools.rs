@@ -1072,13 +1072,19 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
-fn backup_root() -> PathBuf {
+fn backup_root() -> Result<PathBuf, String> {
+    #[cfg(not(test))]
     let base = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("com.filemanager.replace-backups");
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    base.join(stamp.to_string())
+    #[cfg(test)]
+    let base = std::env::temp_dir();
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let dir = tempfile::Builder::new().prefix("replace-").tempdir_in(base).map_err(|e| e.to_string())?;
+    crate::util::safe::sync_parent(dir.path()).map_err(|e| e.to_string())?;
+    Ok(dir.keep())
 }
 
 /// Delete backup folders older than two weeks.
+#[cfg(not(test))]
 fn prune_backups() {
     let Some(base) = dirs::cache_dir().map(|c| c.join("com.filemanager.replace-backups")) else { return };
     let Ok(rd) = std::fs::read_dir(&base) else { return };
@@ -1095,7 +1101,7 @@ fn replace_impl(roots: &[String], spec: &ReplaceSpec, apply: bool, only: Option<
     let mut files = Vec::new();
     collect_files(roots, spec, &mut files);
     let mut res = ReplaceResult { truncated: files.len() >= MAX_SCAN, ..Default::default() };
-    let backups = if apply { Some(backup_root()) } else { None };
+    let backups = if apply { Some(backup_root()?) } else { None };
     for (idx, f) in files.iter().enumerate() {
         let fs = f.to_string_lossy().to_string();
         if let Some(only) = only {
@@ -1145,16 +1151,16 @@ fn replace_impl(roots: &[String], spec: &ReplaceSpec, apply: bool, only: Option<
         }
         if let Some(dir) = &backups {
             let new = if spec.regex { re.replace_all(text, spec.replace.as_str()) } else { re.replace_all(text, regex::NoExpand(&spec.replace)) };
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            let backup = dir.join(format!("{idx}-{}", name_of(f)));
-            std::fs::write(&backup, &bytes).map_err(|e| format!("backup failed: {e}"))?;
-            // In-place write keeps the file's permissions, tags and inode.
-            std::fs::write(f, new.as_bytes()).map_err(|e| format!("\"{}\": {e}", name_of(f)))?;
+            let backup = crate::util::safe::backup(dir, &format!("{idx}-"), &bytes)
+                .map_err(|e| format!("backup failed: {e}"))?;
+            crate::util::safe::replace_bytes(f, &meta, new.as_bytes())
+                .map_err(|e| format!("{}: {e}", name_of(f)))?;
             res.swap.push((fs.clone(), backup.to_string_lossy().to_string()));
         }
         res.total += count;
         res.files.push(ReplaceFile { path: fs, count, hits });
     }
+    #[cfg(not(test))]
     if apply {
         prune_backups();
     }

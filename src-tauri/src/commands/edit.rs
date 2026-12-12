@@ -8,20 +8,9 @@
 use crate::models::SaveOutcome;
 use crate::util::{blocking, mtime_secs};
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-/// Distinguishes concurrent saves within this process; the pid covers other
-/// processes sharing the directory.
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// A hidden sibling name, so a temp file left behind by a crash does not show up
-/// in the user's listing.
-fn temp_path(parent: &Path, file_name: &str) -> PathBuf {
-    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    parent.join(format!(".{file_name}.tmp-{}-{n}", std::process::id()))
-}
+use std::path::PathBuf;
+#[cfg(test)]
+use std::path::Path;
 
 pub(crate) fn write_text_file_sync(
     path: String,
@@ -48,46 +37,7 @@ pub(crate) fn write_text_file_sync(
         }
     }
 
-    let parent = target
-        .parent()
-        .ok_or_else(|| format!("\"{path}\" has no parent directory"))?;
-    let file_name = target
-        .file_name()
-        .ok_or_else(|| format!("\"{path}\" has no file name"))?
-        .to_string_lossy()
-        .to_string();
-
-    // The temp file must share a filesystem with the target: `rename` is only
-    // atomic within one, and across devices it fails outright.
-    let tmp = temp_path(parent, &file_name);
-
-    // Any failure past this point must not leave the temp file behind.
-    let written = (|| -> std::io::Result<()> {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(content.as_bytes())?;
-        // Flush to disk before the rename, so a crash immediately after cannot
-        // leave a rename pointing at unwritten data.
-        f.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
-
-    // Carry the original mode across, otherwise saving would silently drop the
-    // executable bit on a script.
-    #[cfg(unix)]
-    if let Err(e) = fs::set_permissions(&tmp, meta.permissions()) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
-
-    if let Err(e) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
+    crate::util::safe::replace_bytes(&target, &meta, content.as_bytes())?;
 
     let new_meta = fs::metadata(&target).map_err(|e| e.to_string())?;
     Ok(SaveOutcome::Saved {

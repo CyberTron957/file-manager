@@ -141,26 +141,31 @@ fn remove_emptied_dirs(pairs: &[(String, String)]) {
     }
 }
 
-/// Trade the contents of each (file, backup) pair in place — writing
-/// rather than renaming keeps the file's inode, permissions and tags, and
-/// works when the backup lives on another volume.
+/// Keep both prior versions intact until a fresh inverse snapshot exists.
+/// The live file and undo cache can be on different volumes.
 fn swap_contents(pairs: &[(String, String)]) -> Result<UndoableOp, String> {
+    let mut done = Vec::new();
     let mut errs = Vec::new();
     for (file, backup) in pairs {
-        let r = (|| -> Result<(), String> {
-            let a = fs::read(file).map_err(|e| e.to_string())?;
+        let result = (|| -> Result<(), String> {
+            let live = Path::new(file);
+            let meta = fs::symlink_metadata(live).map_err(|e| e.to_string())?;
+            let a = fs::read(live).map_err(|e| e.to_string())?;
             let b = fs::read(backup).map_err(|e| e.to_string())?;
-            fs::write(file, &b).map_err(|e| e.to_string())?;
-            fs::write(backup, &a).map_err(|e| e.to_string())
+            let dir = Path::new(backup).parent().ok_or("Missing backup folder")?;
+            let inverse = crate::util::safe::backup(dir, "undo-", &a).map_err(|e| e.to_string())?;
+            crate::util::safe::replace_bytes(live, &meta, &b)?;
+            done.push((file.clone(), inverse.to_string_lossy().into_owned()));
+            Ok(())
         })();
-        if let Err(e) = r {
+        if let Err(e) = result {
             errs.push(format!("{}: {e}", basename(file)));
         }
     }
-    if errs.len() == pairs.len() && !errs.is_empty() {
+    if done.is_empty() && !errs.is_empty() {
         return Err(errs.join("; "));
     }
-    Ok(UndoableOp::Swap { pairs: pairs.to_vec() })
+    Ok(UndoableOp::Swap { pairs: done })
 }
 
 /// Put each file's tags back to the before (undo) or after (redo) list.
@@ -395,6 +400,23 @@ pub fn redo_op(journal: State<'_, Journal>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_redo_keeps_each_version_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let old = dir.path().join("snapshot");
+        fs::write(&live, b"after").unwrap();
+        fs::write(&old, b"before").unwrap();
+        let op = UndoableOp::Swap { pairs: vec![(
+            live.to_string_lossy().into_owned(), old.to_string_lossy().into_owned()
+        )] };
+        let redo = unapply(&op).unwrap();
+        assert_eq!(fs::read(&live).unwrap(), b"before");
+        apply(&redo).unwrap();
+        assert_eq!(fs::read(&live).unwrap(), b"after");
+        assert_eq!(fs::read(&old).unwrap(), b"before");
+    }
 
     #[test]
     fn undoing_a_tidy_up_removes_the_folders_it_made() {
