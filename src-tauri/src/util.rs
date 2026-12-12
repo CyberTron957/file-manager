@@ -2,6 +2,8 @@
 //! `#[tauri::command]`; these are the pure-ish building blocks the commands
 //! compose, which also makes them directly unit-testable.
 
+pub(crate) mod safe;
+
 use crate::models::FileEntry;
 use std::fs;
 use std::io;

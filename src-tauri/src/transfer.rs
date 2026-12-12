@@ -8,7 +8,7 @@
 
 use crate::journal::{Journal, UndoableOp};
 use crate::models::TransferError;
-use crate::util::{is_within, unique_dest};
+use crate::util::{is_within, unique_dest, safe::{self, Stamp}};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -325,6 +325,8 @@ fn copy_file(
         .open(src).map_err(|e| e.to_string())?;
     let mut w = temp.tempfile_in(parent).map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; meta.len().min(COPY_BUF as u64) as usize];
+    // Hash while streaming. Only moves need a read-back before source removal.
+    let mut hash = moving.then(blake3::Hasher::new);
     let mut remaining = meta.len();
     while remaining > 0 {
         if !shared.wait_if_paused() {
@@ -332,6 +334,9 @@ fn copy_file(
         }
         let n = remaining.min(buf.len() as u64) as usize;
         r.read_exact(&mut buf[..n]).map_err(|e| e.to_string())?;
+        if let Some(h) = &mut hash {
+            h.update(&buf[..n]);
+        }
         w.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         remaining -= n as u64;
         on_bytes(n as u64);
@@ -352,8 +357,24 @@ fn copy_file(
             return Err(format!("Could not preserve metadata: {}", std::io::Error::last_os_error()));
         }
     }
-    if moving {
+    if let Some(expected) = hash {
+        use std::io::Seek;
         w.as_file().sync_all().map_err(|e| e.to_string())?;
+        w.rewind().map_err(|e| e.to_string())?;
+        let mut actual = blake3::Hasher::new();
+        let mut left = meta.len();
+        while left > 0 {
+            if !shared.wait_if_paused() {
+                return Err("cancelled".into());
+            }
+            let n = left.min(buf.len() as u64) as usize;
+            w.read_exact(&mut buf[..n]).map_err(|e| e.to_string())?;
+            actual.update(&buf[..n]);
+            left -= n as u64;
+        }
+        if actual.finalize() != expected.finalize() {
+            return Err("Verification failed. Original kept.".into());
+        }
     }
     if w.as_file().metadata().map_err(|e| e.to_string())?.len() != meta.len() {
         return Err("Incomplete destination file".into());
@@ -361,6 +382,10 @@ fn copy_file(
     unchanged(src, &meta)?;
     if !shared.wait_if_paused() {
         return Err("cancelled".into());
+    }
+    // Flush replacement data before giving up the old destination.
+    if replace && !moving {
+        w.as_file().sync_all().map_err(|e| e.to_string())?;
     }
     publish(w.into_temp_path(), dst, replace)
 }
@@ -384,17 +409,7 @@ fn try_move(src: &Path, dst: &Path, replace: bool) -> bool {
     if replace {
         return fs::rename(src, dst).is_ok();
     }
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let (Ok(s), Ok(d)) = (
-            std::ffi::CString::new(src.as_os_str().as_bytes()),
-            std::ffi::CString::new(dst.as_os_str().as_bytes()),
-        ) else { return false };
-        unsafe { libc::renamex_np(s.as_ptr(), d.as_ptr(), libc::RENAME_EXCL) == 0 }
-    }
-    #[cfg(not(target_os = "macos"))]
-    { false }
+    safe::rename_new(src, dst).is_ok()
 }
 
 /// Ask the UI what to do about a name collision, honouring a remembered
@@ -485,14 +500,74 @@ pub(crate) fn ask_conflict(
     answer
 }
 
+/// A crash during copying leaves the source intact. During cleanup the
+/// destination is already complete. Never recursively delete an original.
+struct PendingRemoval {
+    from: PathBuf,
+    to: PathBuf,
+    source: Stamp,
+    destination: Stamp,
+    dir: bool,
+}
+
+impl PendingRemoval {
+    fn check(&self) -> Result<(), String> {
+        self.source.check(&self.from, self.dir)?;
+        self.destination.check(&self.to, self.dir)
+    }
+}
+
+fn cleanup_move(pending: &[PendingRemoval], shared: &Shared) -> Result<(), String> {
+    // Validate the whole set before the first unlink. Recheck each pair
+    // immediately before removing it. Children precede parents.
+    for item in pending {
+        if !shared.wait_if_paused() {
+            return Err("cancelled".into());
+        }
+        item.check()?;
+        if item.dir {
+            fs::File::open(&item.to).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(root) = pending.last() {
+        safe::sync_parent(&root.to).map_err(|e| e.to_string())?;
+    }
+    for item in pending {
+        if !shared.wait_if_paused() {
+            return Err("cancelled".into());
+        }
+        item.check()?;
+        let result = if item.dir { fs::remove_dir(&item.from) } else { fs::remove_file(&item.from) };
+        result.map_err(|e| format!("Copied but could not remove original: {e}"))?;
+    }
+    Ok(())
+}
+
+fn transfer_tree(
+    shared: &Shared,
+    src: &Path,
+    dst: PathBuf,
+    count: Option<Totals>,
+    rep: &mut Reporter,
+) -> Result<Option<PathBuf>, String> {
+    let mut pending = Vec::new();
+    let failures = rep.failed.len();
+    let result = transfer_entry(shared, src, dst, count, rep, &mut pending)?;
+    if rep.failed.len() == failures {
+        cleanup_move(&pending, shared)?;
+    }
+    Ok(result)
+}
+
 /// Top-level entries carry their scan result. Descendants are already
 /// counted in it. Resolve each conflict once, including folder merges.
-fn transfer_tree(
+fn transfer_entry(
     shared: &Shared,
     src: &Path,
     mut dst: PathBuf,
     count: Option<Totals>,
     rep: &mut Reporter,
+    pending: &mut Vec<PendingRemoval>,
 ) -> Result<Option<PathBuf>, String> {
     use std::os::unix::fs::DirBuilderExt;
     if !shared.wait_if_paused() {
@@ -536,7 +611,8 @@ fn transfer_tree(
     }
 
     let merge = replace && meta.is_dir();
-    if !rep.copy && !merge && (count.is_some() || !meta.is_dir()) && try_move(src, &dst, replace) {
+    let renamed = !rep.copy && !merge && count.is_some() && try_move(src, &dst, replace);
+    if renamed {
         rep.done_items += count.map_or(1, |c| c.items);
         rep.done_bytes += count.map_or(meta.len(), |c| c.bytes);
     } else if meta.is_dir() {
@@ -549,11 +625,10 @@ fn transfer_tree(
         if !merge {
             fs::DirBuilder::new().mode(0o700).create(&dst).map_err(|e| e.to_string())?;
         }
-        let failures = rep.failed.len();
         for entry in entries {
             let entry = entry.map_err(|e| e.to_string())?;
             let child = entry.path();
-            match transfer_tree(shared, &child, dst.join(entry.file_name()), None, rep) {
+            match transfer_entry(shared, &child, dst.join(entry.file_name()), None, rep, pending) {
                 Err(e) if e == "cancelled" => return Err(e),
                 Err(error) => rep.failed.push(TransferError {
                     path: child.to_string_lossy().into_owned(),
@@ -565,9 +640,6 @@ fn transfer_tree(
         if !merge {
             fs::set_permissions(&dst, meta.permissions()).map_err(|e| e.to_string())?;
         }
-        if !rep.copy && rep.failed.len() == failures {
-            fs::remove_dir(src).map_err(|e| format!("Could not remove original folder: {e}"))?;
-        }
         rep.done_items += 1;
     } else {
         let moving = !rep.copy;
@@ -576,11 +648,20 @@ fn transfer_tree(
             rep.done_bytes += n;
             rep.emit("running", &current, false);
         })?;
-        if moving {
-            unchanged(src, &meta)?;
-            fs::remove_file(src).map_err(|e| format!("Copied but could not remove original: {e}"))?;
-        }
         rep.done_items += 1;
+    }
+    if !rep.copy && !renamed {
+        let landed = fs::symlink_metadata(&dst).map_err(|e| e.to_string())?;
+        if landed.file_type() != meta.file_type() || (!meta.is_dir() && landed.len() != meta.len()) {
+            return Err("Destination changed. Original kept.".into());
+        }
+        pending.push(PendingRemoval {
+            from: src.to_owned(),
+            to: dst.clone(),
+            source: Stamp::of(&meta),
+            destination: Stamp::of(&landed),
+            dir: meta.is_dir(),
+        });
     }
     rep.emit("running", &dst.to_string_lossy(), false);
     // Undo must never trash a pre-existing merged folder or replacement.
@@ -1088,6 +1169,46 @@ mod tests {
         assert_eq!(fs::read(src).unwrap(), b"new contents");
         assert_eq!(fs::read(dst).unwrap(), b"original");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn same_size_corruption_blocks_a_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&src, b"AAAA").unwrap();
+        fs::write(&dst, b"prior").unwrap();
+        let result = copy_file(&src, &dst, &shared(), false, true, true, |_| {
+            let staged = fs::read_dir(dir.path()).unwrap().flatten()
+                .find(|e| e.file_name().to_string_lossy().starts_with(".transfer-")).unwrap();
+            fs::write(staged.path(), b"BBBB").unwrap();
+        });
+        assert!(result.unwrap_err().contains("Verification failed"));
+        assert_eq!(fs::read(src).unwrap(), b"AAAA");
+        assert_eq!(fs::read(dst).unwrap(), b"prior");
+    }
+
+    #[test]
+    fn stopped_folder_move_preserves_sources_and_rechecks_the_whole_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared();
+        let events = Events::default();
+        let mut rep = reporter(&events, false);
+        let mut pending = vec![];
+        for name in ["a", "b"] {
+            let src = dir.path().join(name);
+            let dst = dir.path().join(format!("{name}.out"));
+            fs::write(&src, name).unwrap();
+            transfer_entry(&sh, &src, dst, None, &mut rep, &mut pending).unwrap();
+        }
+        sh.cancel.store(true, Ordering::Relaxed);
+        assert!(cleanup_move(&pending, &sh).is_err());
+        sh.cancel.store(false, Ordering::Relaxed);
+        fs::remove_file(dir.path().join("b.out")).unwrap();
+        assert!(cleanup_move(&pending, &sh).is_err());
+        for name in ["a", "b"] {
+            assert_eq!(fs::read(dir.path().join(name)).unwrap(), name.as_bytes());
+        }
     }
 
     #[test]
