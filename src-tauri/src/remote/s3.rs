@@ -384,7 +384,14 @@ impl S3 {
 
     fn copy_key(&self, bucket: &str, from: &str, to: &str) -> Result<(), String> {
         let source = format!("/{}/{}", enc(bucket, false), enc(from, true));
-        self.call("PUT", Some(bucket), to, &[], &[("x-amz-copy-source", &source)], Some(&[])).map(|_| ())
+        let response = self.call("PUT", Some(bucket), to, &[], &[("x-amz-copy-source", &source)], Some(&[]))?;
+        // A server-side copy can report an error inside a successful HTTP response.
+        let body = String::from_utf8_lossy(&response.body);
+        let doc = roxmltree::Document::parse(body.trim()).map_err(|e| e.to_string())?;
+        if doc.root_element().tag_name().name() != "CopyObjectResult" {
+            return Err("S3 did not confirm the copy. Original kept.".into());
+        }
+        Ok(())
     }
 
     fn put_parts(&self, bucket: &str, key: &str, size: u64, first: Vec<u8>, src: &mut dyn Read) -> Result<(), String> {
@@ -429,7 +436,10 @@ impl S3 {
             .call("POST", Some(bucket), key, &[("uploadId", &upload_id)], &[("content-type", "application/xml")], Some(xml.as_bytes()))
             .map_err(&abort)?;
         // A completion can fail with a 200 that carries an error.
-        if String::from_utf8_lossy(&r.body).contains("<Error>") {
+        let body = String::from_utf8_lossy(&r.body);
+        if !roxmltree::Document::parse(body.trim()).is_ok_and(|doc| {
+            doc.root_element().tag_name().name() == "CompleteMultipartUploadResult"
+        }) {
             return Err(abort(error_of(&Resp { status: 500, ..r })));
         }
         Ok(())
@@ -443,6 +453,8 @@ fn read_up_to(src: &mut dyn Read, n: usize) -> Result<Vec<u8>, String> {
 }
 
 impl Backend for S3 {
+    fn atomic_upload(&self) -> bool { true }
+
     fn list(&self, dir: &str) -> Result<Vec<Item>, String> {
         let (bucket, key) = self.locate(dir);
         let Some(bucket) = bucket else { return self.list_buckets() };

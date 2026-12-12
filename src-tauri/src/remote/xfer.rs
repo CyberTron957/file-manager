@@ -96,20 +96,35 @@ impl Fs {
         }
     }
 
-    fn write(&self, p: &str, size: u64, src: &mut dyn Read) -> Result<(), String> {
+    fn write(&self, p: &str, size: u64, src: &mut dyn Read, replace: bool) -> Result<(), String> {
         match self {
             Fs::Local => {
-                let mut w = fs::File::create(p).map_err(|e| e.to_string())?;
+                let path = std::path::Path::new(p);
+                let mut staged = tempfile::Builder::new().prefix(".download-")
+                    .tempfile_in(parent(p)).map_err(|e| e.to_string())?;
                 let mut buf = vec![0u8; BUF];
-                loop {
-                    let n = src.read(&mut buf).map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        return Ok(());
-                    }
-                    w.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                let mut remaining = size;
+                while remaining != 0 {
+                    let n = remaining.min(BUF as u64) as usize;
+                    src.read_exact(&mut buf[..n]).map_err(|e| e.to_string())?;
+                    staged.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                    remaining -= n as u64;
                 }
+                if src.read(&mut buf[..1]).map_err(|e| e.to_string())? != 0 {
+                    return Err("Download length changed".into());
+                }
+                staged.as_file().sync_all().map_err(|e| e.to_string())?;
+                if replace {
+                    staged.persist(path)
+                } else {
+                    staged.persist_noclobber(path)
+                }.map_err(|e| e.error.to_string())?;
+                crate::util::safe::sync_parent(path).map_err(|e| e.to_string())
             }
-            Fs::Remote { b, .. } => b.upload(p, size, src),
+            Fs::Remote { b, .. } if b.atomic_upload() => b.upload(p, size, src),
+            Fs::Remote { b, .. } => {
+                stage_upload(b.as_ref(), p, size, replace, |tmp| b.upload(tmp, size, src))
+            }
         }
     }
 
@@ -127,19 +142,9 @@ impl Fs {
         }
     }
 
-    fn remove_tree(&self, p: &str) -> Result<(), String> {
-        match self {
-            Fs::Local => {
-                let m = fs::symlink_metadata(p).map_err(|e| e.to_string())?;
-                if m.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) }.map_err(|e| e.to_string())
-            }
-            Fs::Remote { b, .. } => super::remove_tree(b.as_ref(), p),
-        }
-    }
-
     fn rename(&self, from: &str, to: &str) -> Result<(), String> {
         match self {
-            Fs::Local => fs::rename(from, to).map_err(|e| e.to_string()),
+            Fs::Local => crate::util::safe::rename_new(from.as_ref(), to.as_ref()).map_err(|e| e.to_string()),
             Fs::Remote { b, .. } => b.rename(from, to),
         }
     }
@@ -168,6 +173,51 @@ impl Fs {
     }
 }
 
+/// Protocols without atomic PUT need a sibling upload. If a server cannot
+/// overwrite by rename, keep the previous file recoverable until the new
+/// name is confirmed. On ambiguous errors never delete the final name.
+fn stage_upload(
+    b: &dyn Backend, path: &str, size: u64, replace: bool,
+    upload: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let nonce = unsafe { (u64::from(libc::arc4random()) << 32) | u64::from(libc::arc4random()) };
+    let tmp = child(&parent(path), &format!("fm-upload-{nonce:x}.part"));
+    let backup = child(&parent(path), &format!("fm-recovery-{nonce:x}"));
+    if b.stat(&tmp)?.is_some() || b.stat(&backup)?.is_some() {
+        return Err("Transfer name already taken".into());
+    }
+    let result = (|| {
+        upload(&tmp)?;
+        if !b.stat(&tmp)?.is_some_and(|f| !f.is_dir && f.size == size) {
+            return Err("Server did not confirm the complete upload".into());
+        }
+        let existing = b.stat(path)?;
+        if let Some(ref old) = existing {
+            if !replace || old.is_dir || old.is_symlink {
+                return Err("Destination changed before upload completed".into());
+            }
+            b.rename(path, &backup)?;
+        }
+        if let Err(e) = b.rename(&tmp, path) {
+            if existing.is_some() && (!matches!(b.stat(path), Ok(None)) || b.rename(&backup, path).is_err()) {
+                return Err(format!("{e}. Check the previous version at {backup}"));
+            }
+            return Err(e);
+        }
+        if existing.is_some() {
+            if !matches!(b.stat(path), Ok(Some(f)) if !f.is_dir && f.size == size) {
+                return Err(format!("Upload unconfirmed. Previous version at {backup}"));
+            }
+            b.remove_file(&backup).map_err(|e| format!("{e}. Previous version retained at {backup}"))?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = b.remove_file(&tmp);
+    }
+    result
+}
+
 /// Reads a file through the job: counts bytes, reports progress, and stops
 /// on pause or cancel.
 struct Counted<'a, 'b> {
@@ -176,6 +226,7 @@ struct Counted<'a, 'b> {
     rep: &'a mut Reporter<'b>,
     label: &'a str,
     read: u64,
+    expected: u64,
 }
 
 impl Read for Counted<'_, '_> {
@@ -184,6 +235,9 @@ impl Read for Counted<'_, '_> {
             return Err(io::Error::other(CANCELLED));
         }
         let n = self.inner.read(buf)?;
+        if (n == 0 && !buf.is_empty() && self.read < self.expected) || self.read + n as u64 > self.expected {
+            return Err(io::Error::other("Source length changed"));
+        }
         self.read += n as u64;
         self.rep.done_bytes += n as u64;
         self.rep.emit("running", self.label, false);
@@ -219,8 +273,8 @@ fn totals(fs: &Fs, p: &str, shared: &Shared, rep: &mut Reporter) -> Option<(u64,
     Some(out)
 }
 
-fn copy_file(app_label: &str, sfs: &Fs, sp: &str, size: u64, dfs: &Fs, dp: &str, shared: &Shared, rep: &mut Reporter) -> Result<(), String> {
-    if sfs.same(dfs) {
+fn copy_file(app_label: &str, sfs: &Fs, sp: &str, size: u64, dfs: &Fs, dp: &str, replace: bool, shared: &Shared, rep: &mut Reporter) -> Result<(), String> {
+    if sfs.same(dfs) && !replace {
         if let Some(r) = sfs.server_copy(sp, dp) {
             if r.is_ok() {
                 rep.done_bytes += size;
@@ -231,21 +285,22 @@ fn copy_file(app_label: &str, sfs: &Fs, sp: &str, size: u64, dfs: &Fs, dp: &str,
         }
     }
     let reader = sfs.open(sp)?;
-    let mut counted = Counted { inner: reader, shared, rep, label: app_label, read: 0 };
-    let r = dfs.write(dp, size, &mut counted);
+    let mut counted = Counted { inner: reader, shared, rep, label: app_label, read: 0, expected: size };
+    let r = dfs.write(dp, size, &mut counted, replace);
     let read = counted.read;
     if let Err(e) = r {
-        // Don't leave half a file behind.
-        let _ = dfs.remove_file(dp);
         rep.done_bytes = rep.done_bytes.saturating_sub(read);
         return Err(if e.contains(CANCELLED) { CANCELLED.into() } else { e });
+    }
+    if read != size {
+        return Err("Transfer incomplete. Original kept.".into());
     }
     rep.done_items += 1;
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tree(app: &AppHandle, job_id: &str, shared: &Shared, sfs: &Fs, sp: &str, it: &Item, dfs: &Fs, dp: &str, copy: bool, rep: &mut Reporter) -> Step {
+fn tree(app: &AppHandle, job_id: &str, shared: &Shared, sfs: &Fs, sp: &str, it: &Item, dfs: &Fs, dp: &str, copy: bool, mut replace: bool, rep: &mut Reporter) -> Step {
     if shared.is_cancelled() || !shared.wait_if_paused() {
         return Step::Cancelled;
     }
@@ -274,7 +329,7 @@ fn tree(app: &AppHandle, job_id: &str, shared: &Shared, sfs: &Fs, sp: &str, it: 
         let mut all_moved = true;
         for c in children {
             let failed_before = rep.failed.len();
-            if let Step::Cancelled = tree(app, job_id, shared, sfs, &child(sp, &c.name), &c, dfs, &child(dp, &c.name), copy, rep) {
+            if let Step::Cancelled = tree(app, job_id, shared, sfs, &child(sp, &c.name), &c, dfs, &child(dp, &c.name), copy, false, rep) {
                 return Step::Cancelled;
             }
             all_moved &= rep.failed.len() == failed_before;
@@ -288,7 +343,14 @@ fn tree(app: &AppHandle, job_id: &str, shared: &Shared, sfs: &Fs, sp: &str, it: 
         return Step::Continue;
     }
     // A file inside a folder being merged may meet one already there.
-    if let Ok(Some(d)) = dfs.stat(dp) {
+    let destination = match dfs.stat(dp) {
+        Ok(d) => d,
+        Err(e) => {
+            fail(rep, label, e);
+            return Step::Continue;
+        }
+    };
+    if let Some(d) = destination.filter(|_| !replace) {
         let answer = ask_conflict(
             app,
             job_id,
@@ -306,20 +368,28 @@ fn tree(app: &AppHandle, job_id: &str, shared: &Shared, sfs: &Fs, sp: &str, it: 
             }
             Some(ConflictAction::KeepBoth) => {
                 let fresh = dfs.unique(&parent(dp), &base_name(dp));
-                return tree(app, job_id, shared, sfs, sp, it, dfs, &fresh, copy, rep);
+                return tree(app, job_id, shared, sfs, sp, it, dfs, &fresh, copy, false, rep);
             }
-            Some(ConflictAction::Replace) => {
-                if let Err(e) = dfs.remove_tree(dp) {
-                    fail(rep, dfs.app_path(dp), format!("Cannot replace: {e}"));
-                    return Step::Continue;
-                }
+            Some(ConflictAction::Replace) if d.is_dir => {
+                fail(rep, label, "Cannot replace a directory with a file");
+                return Step::Continue;
             }
+            Some(ConflictAction::Replace) => replace = true,
             None => return Step::Cancelled,
         }
     }
-    match copy_file(&label, sfs, sp, it.size, dfs, dp, shared, rep) {
+    match copy_file(&label, sfs, sp, it.size, dfs, dp, replace, shared, rep) {
         Ok(()) => {
             if !copy {
+                if !shared.wait_if_paused() {
+                    return Step::Cancelled;
+                }
+                if !matches!(dfs.stat(dp), Ok(Some(d)) if !d.is_dir && d.size == it.size)
+                    || !matches!(sfs.stat(sp), Ok(Some(s)) if s.size == it.size && s.modified == it.modified)
+                {
+                    fail(rep, label, "Could not confirm both files. Original kept.");
+                    return Step::Continue;
+                }
                 if let Err(e) = sfs.remove_file(sp) {
                     fail(rep, label, format!("Copied but could not remove the original: {e}"));
                 }
@@ -418,6 +488,7 @@ pub fn run_job(app: AppHandle, job_id: String, shared: Arc<Shared>, sources: Vec
 
         let mut target = dst.clone();
         let mut merge = false;
+        let mut replace = false;
         match dfs.stat(&dst) {
             Ok(Some(d)) => {
                 let answer = ask_conflict(
@@ -443,12 +514,11 @@ pub fn run_job(app: AppHandle, job_id: String, shared: Arc<Shared>, sources: Vec
                         rep.done_bytes += bytes;
                         continue;
                     }
-                    Some(ConflictAction::Replace) => {
-                        if let Err(e) = dfs.remove_tree(&dst) {
-                            fail(&mut rep, dfs.app_path(&dst), format!("Cannot replace: {e}"));
-                            continue;
-                        }
+                    Some(ConflictAction::Replace) if d.is_dir || it.is_dir => {
+                        fail(&mut rep, app_src, "Cannot replace a file with a directory or vice versa");
+                        continue;
                     }
+                    Some(ConflictAction::Replace) => replace = true,
                     None => {
                         cancelled = true;
                         break;
@@ -463,7 +533,7 @@ pub fn run_job(app: AppHandle, job_id: String, shared: Arc<Shared>, sources: Vec
         }
 
         // Moving within one server: a rename, when nothing has to merge.
-        if same && !copy && !merge && sfs.rename(sp, &target).is_ok() {
+        if same && !copy && !merge && !replace && sfs.rename(sp, &target).is_ok() {
             rep.done_items += items;
             rep.done_bytes += bytes;
             rep.moved.push(dfs.app_path(&target));
@@ -471,11 +541,12 @@ pub fn run_job(app: AppHandle, job_id: String, shared: Arc<Shared>, sources: Vec
             continue;
         }
 
-        if let Step::Cancelled = tree(&app, &job_id, &shared, sfs, sp, &it, &dfs, &target, copy, &mut rep) {
+        let failures = rep.failed.len();
+        if let Step::Cancelled = tree(&app, &job_id, &shared, sfs, sp, &it, &dfs, &target, copy, replace, &mut rep) {
             cancelled = true;
             break;
         }
-        if matches!(dfs.stat(&target), Ok(Some(_))) {
+        if rep.failed.len() == failures && matches!(dfs.stat(&target), Ok(Some(_))) {
             rep.moved.push(dfs.app_path(&target));
         }
         rep.emit("running", &dfs.app_path(&target), true);
@@ -489,4 +560,23 @@ pub fn run_job(app: AppHandle, job_id: String, shared: Arc<Shared>, sources: Vec
         "done"
     };
     finish(&app, &rep, outcome);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_download_and_name_race_keep_old_file() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("target");
+        let p = path.to_str().unwrap();
+        fs::write(&path, b"prior").unwrap();
+        assert!(Fs::Local.write(p, 9, &mut &b"short"[..], true).is_err());
+        assert!(Fs::Local.write(p, 3, &mut &b"new"[..], false).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"prior");
+        Fs::Local.write(p, 3, &mut &b"new"[..], true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    }
 }

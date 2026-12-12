@@ -111,6 +111,8 @@ pub trait Backend: Send + Sync {
     fn open(&self, path: &str) -> Result<Box<dyn Read + Send>, String>;
     /// Writes `size` bytes read from `src` to `path`, replacing what's there.
     fn upload(&self, path: &str, size: u64, src: &mut dyn Read) -> Result<(), String>;
+    /// True when a PUT or multipart completion already publishes atomically.
+    fn atomic_upload(&self) -> bool { false }
     /// Where browsing starts.
     fn home(&self) -> Result<String, String> {
         Ok("/".into())
