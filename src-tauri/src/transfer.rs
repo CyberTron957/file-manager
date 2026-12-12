@@ -252,8 +252,9 @@ fn scan_sources(sources: &[PathBuf], move_to: Option<&Path>, shared: &Shared) ->
 
 /// Publish a completed sibling in one rename. A destination created during
 /// the copy must survive unless the user explicitly chose Replace.
-fn publish(path: tempfile::TempPath, dst: &Path, replace: bool) -> Result<(), String> {
-    if replace {
+fn publish(path: tempfile::TempPath, dst: &Path, previous: Option<Stamp>) -> Result<(), String> {
+    if let Some(stamp) = previous {
+        stamp.check(dst, false)?;
         path.persist(dst)
     } else {
         path.persist_noclobber(dst)
@@ -292,6 +293,11 @@ fn copy_file(
     }
     let parent = dst.parent().ok_or("Missing destination folder")?;
     let meta = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    let previous = if replace {
+        Some(Stamp::of(&fs::symlink_metadata(dst).map_err(|e| e.to_string())?))
+    } else {
+        None
+    };
     let mut temp = tempfile::Builder::new();
     temp.prefix(".transfer-");
     if meta.is_symlink() {
@@ -299,7 +305,7 @@ fn copy_file(
         let target = fs::read_link(src).map_err(|e| e.to_string())?;
         let link = temp.make_in(parent, |p| std::os::unix::fs::symlink(&target, p))
             .map_err(|e| e.to_string())?;
-        publish(link.into_temp_path(), dst, replace)?;
+        publish(link.into_temp_path(), dst, previous)?;
         progress(meta.len(), "running");
         return Ok(());
     }
@@ -316,7 +322,7 @@ fn copy_file(
             if let Ok(clone) = temp.make_in(parent, |p| {
                 if clone_file(src, p) { Ok(()) } else { Err(std::io::Error::last_os_error()) }
             }) {
-                publish(clone.into_temp_path(), dst, true)?;
+                publish(clone.into_temp_path(), dst, previous)?;
                 progress(meta.len(), "running");
                 return Ok(());
             }
@@ -391,7 +397,10 @@ fn copy_file(
     if replace && !moving {
         w.as_file().sync_all().map_err(|e| e.to_string())?;
     }
-    publish(w.into_temp_path(), dst, replace)
+    let written = Stamp::of(&w.as_file().metadata().map_err(|e| e.to_string())?);
+    written.check(w.path(), false)?;
+    publish(w.into_temp_path(), dst, previous)?;
+    written.check(dst, false)
 }
 
 /// A copy-on-write clone of `src` at `dst` (APFS). False when the volume
@@ -604,6 +613,8 @@ fn transfer_entry(
                 dst = unique_dest(dst.parent().ok_or("Missing destination folder")?, &file_name(&dst));
             }
             Some(ConflictAction::Replace) => {
+                Stamp::of(&other).check(&dst, other.is_dir())?;
+                Stamp::of(&meta).check(src, meta.is_dir())?;
                 if same_file(&meta, &other) {
                     return Err("Cannot replace an item with itself".into());
                 }
@@ -1236,6 +1247,23 @@ mod tests {
         assert_eq!(fs::read(src).unwrap(), b"new contents");
         assert_eq!(fs::read(dst).unwrap(), b"original");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn replacement_preserves_a_concurrent_edit_during_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&src, b"source").unwrap();
+        fs::write(&dst, b"old").unwrap();
+        let result = copy_file(&src, &dst, &shared(), false, true, true, |_, phase| {
+            if phase == "verifying" {
+                fs::write(&dst, b"edited externally").unwrap();
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(src).unwrap(), b"source");
+        assert_eq!(fs::read(dst).unwrap(), b"edited externally");
     }
 
     #[test]
