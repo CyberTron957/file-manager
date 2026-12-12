@@ -67,6 +67,14 @@ describe('TransferPanel', () => {
     expect(container.querySelector('.transfer-panel')).not.toBeNull();
   });
 
+  it.each(['verifying', 'finishing'] as const)('keeps %s active until the move is safe', phase => {
+    useAppStore.setState({ jobs: [job({ phase, copy: false, doneBytes: 10 })] });
+    render(<TransferPanel />);
+    expect(screen.getByText('Keep both drives connected until done.')).toBeInTheDocument();
+    expect(screen.getByTitle('Cancel')).toBeInTheDocument();
+    expect(screen.queryByText(/100%/)).toBeNull();
+  });
+
   it('shows a failure straight away', () => {
     useAppStore.setState({ jobs: [job({ id: 'bad', startedAt: Date.now(), phase: 'failed', failedCount: 2 })] });
     render(<TransferPanel />);

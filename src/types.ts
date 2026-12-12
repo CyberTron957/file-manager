@@ -101,7 +101,7 @@ export interface ContextMenuState {
 
 /** Mirrors `transfer-progress` events from Rust. */
 export type TransferPhase =
-  | 'scanning' | 'running' | 'paused' | 'conflict'
+  | 'scanning' | 'running' | 'verifying' | 'finishing' | 'paused' | 'conflict'
   | 'done' | 'cancelled' | 'failed';
 
 export interface TransferJob {

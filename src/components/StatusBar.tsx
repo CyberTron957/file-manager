@@ -46,7 +46,7 @@ export function StatusBar() {
   }, [entries, searchQuery, totalItems]);
 
   const activeJobs = jobs.filter(j =>
-    j.phase === 'running' || j.phase === 'scanning' || j.phase === 'paused' || j.phase === 'conflict'
+    j.phase === 'running' || j.phase === 'verifying' || j.phase === 'finishing' || j.phase === 'scanning' || j.phase === 'paused' || j.phase === 'conflict'
   );
   const leadJob = activeJobs[0];
 
@@ -134,9 +134,9 @@ export function StatusBar() {
 
       {leadJob && (
         <span className="status-transfer" title={leadJob.label}>
-          {leadJob.copy ? 'Copying' : 'Moving'} {leadJob.label}
-          {leadJob.totalBytes > 0 &&
-            ` · ${Math.round((leadJob.doneBytes / leadJob.totalBytes) * 100)}%`}
+          {leadJob.phase === 'verifying' ? 'Verifying' : leadJob.phase === 'finishing' ? 'Finishing' : leadJob.copy ? 'Copying' : 'Moving'} {leadJob.label}
+          {leadJob.phase === 'running' && leadJob.totalBytes > 0 &&
+            ` · ${Math.min(99, Math.round((leadJob.doneBytes / leadJob.totalBytes) * 100))}%`}
           {activeJobs.length > 1 && ` (+${activeJobs.length - 1})`}
         </span>
       )}

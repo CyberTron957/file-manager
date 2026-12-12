@@ -13,7 +13,10 @@ export const SHOW_AFTER_MS = 700;
 /** In a window this small the panel starts as one line. */
 const SMALL = '(max-width: 760px), (max-height: 540px)';
 
+const isChecking = (j: TransferJob) => j.phase === 'verifying' || j.phase === 'finishing';
+
 const isActive = (j: TransferJob) =>
+  isChecking(j) ||
   j.phase === 'running' || j.phase === 'scanning' || j.phase === 'paused' || j.phase === 'conflict';
 
 /** Problems show at once and wait for the user. */
@@ -31,6 +34,8 @@ function smallWindow(): boolean {
 
 /** "Copying" while it runs, "Copied" once done, plain "Copy" if it stopped. */
 function verbFor(job: TransferJob, active: boolean): string {
+  if (job.phase === 'verifying') return 'Verifying';
+  if (job.phase === 'finishing') return 'Finishing';
   if (active) return job.copy ? 'Copying' : 'Moving';
   if (job.phase === 'done') return job.copy ? 'Copied' : 'Moved';
   return job.copy ? 'Copy' : 'Move';
@@ -51,7 +56,7 @@ function phaseText(job: TransferJob): string {
 
 function JobRow({ job }: { job: TransferJob }) {
   const { pauseJob, resumeJob, cancelJob, dismissJob } = useAppStore.getState();
-  const running = job.phase === 'running' || job.phase === 'scanning';
+  const running = isChecking(job) || job.phase === 'running' || job.phase === 'scanning';
   const paused = job.phase === 'paused';
   const active = running || paused || job.phase === 'conflict';
   const pct = job.totalBytes > 0
@@ -68,14 +73,15 @@ function JobRow({ job }: { job: TransferJob }) {
           <span className="transfer-label" title={job.label}>{job.label}</span>
         </div>
         <div className="transfer-sub">
-          {active && job.totalItems > 0 && (
+          {active && !isChecking(job) && job.totalItems > 0 && (
             <>{job.doneItems}/{job.totalItems} items · {formatSize(job.doneBytes, false)}/{formatSize(job.totalBytes, false)}</>
           )}
-          {active && job.bytesPerSec > 0 && <> · {formatSize(job.bytesPerSec, false)}/s</>}
+          {isChecking(job) && 'Keep both drives connected until done.'}
+          {active && !isChecking(job) && job.bytesPerSec > 0 && <> · {formatSize(job.bytesPerSec, false)}/s</>}
           {!active && phaseText(job)}
           {job.failedCount > 0 && active && <> · {job.failedCount} failed</>}
         </div>
-        {job.phase === 'scanning' ? (
+        {job.phase === 'scanning' || isChecking(job) ? (
           <div className="transfer-bar"><div className="transfer-bar-fill indeterminate" /></div>
         ) : (
           <div className="transfer-bar">
@@ -185,7 +191,7 @@ export function TransferPanel() {
   const active = visible.filter(isActive);
   const failed = visible.filter(j => j.failedCount > 0 || j.phase === 'failed').length;
   const total = active.reduce((n, j) => n + j.totalBytes, 0);
-  const pct = total > 0 ? Math.min(100, Math.round((active.reduce((n, j) => n + j.doneBytes, 0) / total) * 100)) : null;
+  const pct = total > 0 && !active.some(isChecking) ? Math.min(99, Math.round((active.reduce((n, j) => n + j.doneBytes, 0) / total) * 100)) : null;
   const collapsed = collapsedPick ?? small;
 
   return (
@@ -205,7 +211,7 @@ export function TransferPanel() {
       >
         <span className="transfer-panel-title">
           <span className="transfer-panel-what">
-            {active.length === 1 ? `${active[0].copy ? 'Copying' : 'Moving'} ${active[0].label}`
+            {active.length === 1 ? `${verbFor(active[0], true)} ${active[0].label}`
               : active.length ? `${active.length} transfers` : 'Transfers'}
           </span>
           {/* Non-breaking: a flex item drops a leading plain space. */}

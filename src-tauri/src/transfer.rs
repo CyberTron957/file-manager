@@ -31,7 +31,7 @@ const PROGRESS_EMIT_MS: u128 = 80;
 #[serde(rename_all = "camelCase")]
 pub struct ProgressEvent {
     pub job_id: String,
-    /// scanning | running | paused | conflict | done | cancelled | failed
+    /// scanning | running | verifying | finishing | paused | conflict | done | cancelled | failed
     pub phase: String,
     pub label: String,
     pub copy: bool,
@@ -284,7 +284,7 @@ fn copy_file(
     allow_clone: bool,
     replace: bool,
     moving: bool,
-    mut on_bytes: impl FnMut(u64),
+    mut progress: impl FnMut(u64, &'static str),
 ) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     if !shared.wait_if_paused() {
@@ -300,7 +300,7 @@ fn copy_file(
         let link = temp.make_in(parent, |p| std::os::unix::fs::symlink(&target, p))
             .map_err(|e| e.to_string())?;
         publish(link.into_temp_path(), dst, replace)?;
-        on_bytes(meta.len());
+        progress(meta.len(), "running");
         return Ok(());
     }
     if !meta.is_file() {
@@ -309,7 +309,7 @@ fn copy_file(
     #[cfg(target_os = "macos")]
     if allow_clone {
         if !replace && clone_file(src, dst) {
-            on_bytes(meta.len());
+            progress(meta.len(), "running");
             return Ok(());
         }
         if replace {
@@ -317,7 +317,7 @@ fn copy_file(
                 if clone_file(src, p) { Ok(()) } else { Err(std::io::Error::last_os_error()) }
             }) {
                 publish(clone.into_temp_path(), dst, true)?;
-                on_bytes(meta.len());
+                progress(meta.len(), "running");
                 return Ok(());
             }
         }
@@ -341,7 +341,7 @@ fn copy_file(
         }
         w.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         remaining -= n as u64;
-        on_bytes(n as u64);
+        progress(n as u64, "running");
     }
     if !shared.wait_if_paused() {
         return Err("cancelled".into());
@@ -361,6 +361,7 @@ fn copy_file(
     }
     if let Some(expected) = hash {
         use std::io::Seek;
+        progress(0, "verifying");
         w.as_file().sync_all().map_err(|e| e.to_string())?;
         w.rewind().map_err(|e| e.to_string())?;
         let mut actual = blake3::Hasher::new();
@@ -372,6 +373,7 @@ fn copy_file(
             let n = left.min(buf.len() as u64) as usize;
             w.read_exact(&mut buf[..n]).map_err(|e| e.to_string())?;
             actual.update(&buf[..n]);
+            progress(0, "verifying");
             left -= n as u64;
         }
         if actual.finalize() != expected.finalize() {
@@ -519,10 +521,11 @@ impl PendingRemoval {
     }
 }
 
-fn cleanup_move(pending: &[PendingRemoval], shared: &Shared) -> Result<(), String> {
+fn cleanup_move(pending: &[PendingRemoval], shared: &Shared, rep: &mut Reporter) -> Result<(), String> {
     // Validate the whole set before the first unlink. Recheck each pair
     // immediately before removing it. Children precede parents.
     for item in pending {
+        rep.emit("finishing", "", false);
         if !shared.wait_if_paused() {
             return Err("cancelled".into());
         }
@@ -535,6 +538,7 @@ fn cleanup_move(pending: &[PendingRemoval], shared: &Shared) -> Result<(), Strin
         safe::sync_parent(&root.to).map_err(|e| e.to_string())?;
     }
     for item in pending {
+        rep.emit("finishing", "", false);
         if !shared.wait_if_paused() {
             return Err("cancelled".into());
         }
@@ -556,7 +560,7 @@ fn transfer_tree(
     let failures = rep.failed.len();
     let result = transfer_entry(shared, src, dst, count, rep, &mut pending)?;
     if rep.failed.len() == failures {
-        cleanup_move(&pending, shared)?;
+        cleanup_move(&pending, shared, rep)?;
     }
     Ok(result)
 }
@@ -649,9 +653,9 @@ fn transfer_entry(
     } else {
         let moving = !rep.copy;
         let current = src.to_string_lossy();
-        copy_file(src, &dst, shared, true, replace, moving, |n| {
+        copy_file(src, &dst, shared, true, replace, moving, |n, phase| {
             rep.done_bytes += n;
-            rep.emit("running", &current, false);
+            rep.emit(phase, &current, false);
         })?;
         rep.done_items += 1;
     }
@@ -1037,7 +1041,7 @@ mod tests {
         let sh = shared();
         let mut heard = 0;
         let start = Instant::now();
-        copy_file(&src, &dst, &sh, false, false, true, |n| {
+        copy_file(&src, &dst, &sh, false, false, true, |n, _| {
             assert!(n <= COPY_BUF as u64);
             heard += n;
         }).unwrap();
@@ -1088,7 +1092,7 @@ mod tests {
         if let Some(root) = std::env::var_os(CHILD) {
             let root = PathBuf::from(root);
             let _ = copy_file(&root.join("source"), &root.join("target"),
-                &shared(), false, true, true, |_| {
+                &shared(), false, true, true, |_, _| {
                     // No destructors, no normal cancellation or cleanup.
                     unsafe { libc::raise(libc::SIGKILL); }
                 });
@@ -1107,7 +1111,7 @@ mod tests {
         assert_eq!(fs::read(dir.path().join("target")).unwrap(), b"original");
         // Retrying never reuses a stale staging file.
         copy_file(&dir.path().join("source"), &dir.path().join("target"),
-            &shared(), false, true, true, |_| {}).unwrap();
+            &shared(), false, true, true, |_, _| {}).unwrap();
         assert_eq!(fs::read(dir.path().join("target")).unwrap(), data);
     }
 
@@ -1145,7 +1149,7 @@ mod tests {
             let dst = dir.path().join(format!("out-{clone}/copy.bin"));
             fs::create_dir_all(dst.parent().unwrap()).unwrap();
             let mut heard = 0;
-            copy_file(&src, &dst, &shared(), clone, false, false, |n| heard += n).unwrap();
+            copy_file(&src, &dst, &shared(), clone, false, false, |n, _| heard += n).unwrap();
             assert_eq!(fs::read(&dst).unwrap(), data, "clone: {clone}");
             assert_eq!(heard, data.len() as u64, "clone: {clone}");
             assert_eq!(fs::metadata(&dst).unwrap().modified().unwrap(), old, "clone: {clone}");
@@ -1162,13 +1166,13 @@ mod tests {
         sh.cancel.store(true, Ordering::Relaxed);
         for clone in [true, false] {
             let dst = dir.path().join(format!("dst-{clone}.bin"));
-            assert_eq!(copy_file(&src, &dst, &sh, clone, false, false, |_| {}), Err("cancelled".to_string()));
+            assert_eq!(copy_file(&src, &dst, &sh, clone, false, false, |_, _| {}), Err("cancelled".to_string()));
             assert!(!dst.exists());
         }
         // Cancelled midway through the chunks.
         let sh = shared();
         let dst = dir.path().join("half.bin");
-        let r = copy_file(&src, &dst, &sh, false, false, false, |_| sh.cancel.store(true, Ordering::Relaxed));
+        let r = copy_file(&src, &dst, &sh, false, false, false, |_, _| sh.cancel.store(true, Ordering::Relaxed));
         assert_eq!(r, Err("cancelled".to_string()));
         assert!(!dst.exists());
     }
@@ -1200,7 +1204,7 @@ mod tests {
         for cancel in [true, false] {
             fs::write(&src, vec![7; COPY_BUF + 1]).unwrap();
             let sh = shared();
-            let result = copy_file(&src, &dst, &sh, false, true, true, |_| {
+            let result = copy_file(&src, &dst, &sh, false, true, true, |_, _| {
                 assert_eq!(fs::read(&dst).unwrap(), b"original");
                 if cancel {
                     sh.cancel.store(true, Ordering::Relaxed);
@@ -1222,7 +1226,8 @@ mod tests {
         let dst = dir.path().join("dst");
         fs::write(&src, b"new contents").unwrap();
         fs::write(&dst, b"original").unwrap();
-        let result = copy_file(&src, &dst, &shared(), false, true, true, |_| {
+        let result = copy_file(&src, &dst, &shared(), false, true, true, |_, phase| {
+            if phase != "running" { return; }
             let staged = fs::read_dir(dir.path()).unwrap().flatten()
                 .find(|e| e.file_name().to_string_lossy().starts_with(".transfer-")).unwrap();
             fs::File::create(staged.path()).unwrap();
@@ -1240,7 +1245,8 @@ mod tests {
         let dst = dir.path().join("dst");
         fs::write(&src, b"AAAA").unwrap();
         fs::write(&dst, b"prior").unwrap();
-        let result = copy_file(&src, &dst, &shared(), false, true, true, |_| {
+        let result = copy_file(&src, &dst, &shared(), false, true, true, |_, phase| {
+            if phase != "running" { return; }
             let staged = fs::read_dir(dir.path()).unwrap().flatten()
                 .find(|e| e.file_name().to_string_lossy().starts_with(".transfer-")).unwrap();
             fs::write(staged.path(), b"BBBB").unwrap();
@@ -1264,10 +1270,10 @@ mod tests {
             transfer_entry(&sh, &src, dst, None, &mut rep, &mut pending).unwrap();
         }
         sh.cancel.store(true, Ordering::Relaxed);
-        assert!(cleanup_move(&pending, &sh).is_err());
+        assert!(cleanup_move(&pending, &sh, &mut rep).is_err());
         sh.cancel.store(false, Ordering::Relaxed);
         fs::remove_file(dir.path().join("b.out")).unwrap();
-        assert!(cleanup_move(&pending, &sh).is_err());
+        assert!(cleanup_move(&pending, &sh, &mut rep).is_err());
         for name in ["a", "b"] {
             assert_eq!(fs::read(dir.path().join(name)).unwrap(), name.as_bytes());
         }
@@ -1279,7 +1285,7 @@ mod tests {
         let src = dir.path().join("src");
         let dst = dir.path().join("dst");
         fs::write(&src, b"contents").unwrap();
-        let result = copy_file(&src, &dst, &shared(), false, false, false, |_| {
+        let result = copy_file(&src, &dst, &shared(), false, false, false, |_, _| {
             fs::write(&dst, b"someone else").unwrap();
         });
         assert!(result.is_err());
@@ -1294,7 +1300,7 @@ mod tests {
         let src = dir.path().join("src");
         let dst = dir.path().join("dst");
         std::os::unix::fs::symlink(".", &src).unwrap();
-        copy_file(&src, &dst, &shared(), true, false, false, |_| {}).unwrap();
+        copy_file(&src, &dst, &shared(), true, false, false, |_, _| {}).unwrap();
         assert_eq!(fs::read_link(dst).unwrap(), Path::new("."));
     }
 
@@ -1305,7 +1311,7 @@ mod tests {
         let dst = dir.path().join("dst.txt");
         fs::write(&src, b"new contents").unwrap();
         fs::write(&dst, b"old contents that are longer").unwrap();
-        copy_file(&src, &dst, &shared(), true, true, false, |_| {}).unwrap();
+        copy_file(&src, &dst, &shared(), true, true, false, |_, _| {}).unwrap();
         assert_eq!(fs::read(&dst).unwrap(), b"new contents");
     }
 }
