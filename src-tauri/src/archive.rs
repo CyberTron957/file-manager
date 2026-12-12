@@ -364,15 +364,19 @@ fn compress_items_sync(
     zip_pack(paths, Path::new(dest_dir), level, password, &Pack::default())
 }
 
-/// Removes a half-written archive when packing fails.
-fn finish_or_remove(out: &Path, res: Result<(), String>) -> Result<String, String> {
-    match res {
-        Ok(()) => Ok(out.to_string_lossy().to_string()),
-        Err(e) => {
-            let _ = fs::remove_file(out);
-            Err(e)
-        }
-    }
+/// Only publish an archive once its footer is written and synced. Never
+/// delete the final name on error: another process may have claimed it.
+fn finish_archive(out: &Path, temp: tempfile::NamedTempFile, result: Result<(), String>) -> Result<String, String> {
+    result?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist_noclobber(out).map_err(|e| e.error.to_string())?;
+    crate::util::safe::sync_parent(out).map_err(|e| e.to_string())?;
+    Ok(out.to_string_lossy().into_owned())
+}
+
+fn stage_archive(out: &Path) -> Result<tempfile::NamedTempFile, String> {
+    tempfile::Builder::new().prefix(".packing-")
+        .tempfile_in(out.parent().ok_or("Missing archive folder")?).map_err(|e| e.to_string())
 }
 
 fn zip_pack(paths: &[String], dest: &Path, level: Option<i64>, password: Option<String>, pack: &Pack) -> Result<String, String> {
@@ -385,7 +389,8 @@ fn zip_pack(paths: &[String], dest: &Path, level: Option<i64>, password: Option<
     }
     let walk = crate::packfilter::walk(paths, &pack.skip)?;
     let out = crate::util::unique_dest(dest, &pack.file_name(paths, "zip"));
-    let file = fs::File::create(&out).map_err(|e| e.to_string())?;
+    let temp = stage_archive(&out)?;
+    let file = temp.as_file().try_clone().map_err(|e| e.to_string())?;
     let mut zw = zip::ZipWriter::new(file);
     let pw = password.as_deref();
     let res = (|| -> Result<(), String> {
@@ -407,7 +412,7 @@ fn zip_pack(paths: &[String], dest: &Path, level: Option<i64>, password: Option<
         }
         zw.finish().map(|_| ()).map_err(|e| e.to_string())
     })();
-    finish_or_remove(&out, res)
+    finish_archive(&out, temp, res)
 }
 
 /// Base name for an archive of `paths`.
@@ -428,7 +433,8 @@ fn tar_gz_pack(paths: &[String], dest_dir: &Path, level: Option<i64>, pack: &Pac
     use crate::packfilter::Kind;
     let walk = crate::packfilter::walk(paths, &pack.skip)?;
     let out = crate::util::unique_dest(dest_dir, &pack.file_name(paths, "tar.gz"));
-    let file = fs::File::create(&out).map_err(|e| e.to_string())?;
+    let temp = stage_archive(&out)?;
+    let file = temp.as_file().try_clone().map_err(|e| e.to_string())?;
     let lvl = level.map(|l| flate2::Compression::new(l.clamp(1, 9) as u32)).unwrap_or_default();
     let mut tb = tar::Builder::new(flate2::write::GzEncoder::new(file, lvl));
     tb.follow_symlinks(false);
@@ -442,7 +448,7 @@ fn tar_gz_pack(paths: &[String], dest_dir: &Path, level: Option<i64>, pack: &Pac
         tb.into_inner().and_then(|gz| gz.finish()).map_err(|e| e.to_string())?;
         Ok(())
     })();
-    finish_or_remove(&out, res)
+    finish_archive(&out, temp, res)
 }
 
 /// .7z (LZMA2), optionally AES-256 encrypted. Links are left out.
@@ -454,9 +460,10 @@ fn sevenz_pack(paths: &[String], dest_dir: &Path, password: Option<String>, pack
     use crate::packfilter::Kind;
     let walk = crate::packfilter::walk(paths, &pack.skip)?;
     let out = crate::util::unique_dest(dest_dir, &pack.file_name(paths, "7z"));
+    let temp = stage_archive(&out)?;
     let res = (|| -> Result<(), String> {
         use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
-        let mut w = sevenz_rust2::ArchiveWriter::create(&out).map_err(|e| e.to_string())?;
+        let mut w = sevenz_rust2::ArchiveWriter::new(temp.as_file().try_clone().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let password = password.filter(|p| !p.is_empty());
         for e in &walk.entries {
             let entry = sevenz_rust2::ArchiveEntry::from_path(&e.abs, e.rel.clone());
@@ -485,7 +492,7 @@ fn sevenz_pack(paths: &[String], dest_dir: &Path, password: Option<String>, pack
         w.finish().map_err(|e| e.to_string())?;
         Ok(())
     })();
-    finish_or_remove(&out, res)
+    finish_archive(&out, temp, res)
 }
 
 #[tauri::command]
@@ -645,6 +652,8 @@ pub async fn extract_archive(path: String) -> Result<String, String> {
             })
             .unwrap_or_else(|| "Archive".to_string());
         let dest = crate::util::unique_dest(parent, &stem);
+        let staging = tempfile::Builder::new().prefix(".extracting-").tempdir_in(parent)
+            .map_err(|e| e.to_string())?;
 
         let lower = name.to_lowercase();
         let status = if lower.ends_with(".zip") {
@@ -652,25 +661,26 @@ pub async fn extract_archive(path: String) -> Result<String, String> {
                 .arg("-x")
                 .arg("-k")
                 .arg(&archive)
-                .arg(&dest)
+                .arg(staging.path())
                 .status()
                 .map_err(|e| e.to_string())?
         } else {
             // bsdtar auto-detects the compression format.
-            fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
             Command::new("tar")
                 .arg("-xf")
                 .arg(&archive)
                 .arg("-C")
-                .arg(&dest)
+                .arg(staging.path())
                 .status()
                 .map_err(|e| e.to_string())?
         };
 
         if !status.success() {
-            let _ = fs::remove_dir_all(&dest);
             return Err(format!("Extraction failed ({status})"));
         }
+        crate::util::safe::rename_new(staging.path(), &dest).map_err(|e| e.to_string())?;
+        let _ = staging.keep();
+        crate::util::safe::sync_parent(&dest).map_err(|e| e.to_string())?;
         Ok(dest.to_string_lossy().to_string())
     })
     .await
@@ -748,6 +758,18 @@ mod tests {
         let (arc, inner) = split_archive_path(&format!("{}/dir/f.txt", s(&zip_path))).unwrap();
         assert_eq!(arc, zip_path);
         assert_eq!(inner, "dir/f.txt");
+    }
+
+    #[test]
+    fn failed_packing_never_deletes_a_competing_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("archive.zip");
+        let temp = stage_archive(&out).unwrap();
+        fs::write(&out, b"existing").unwrap();
+        assert!(finish_archive(&out, temp, Err("interrupted".into())).is_err());
+        assert!(finish_archive(&out, stage_archive(&out).unwrap(), Ok(())).is_err());
+        assert_eq!(fs::read(out).unwrap(), b"existing");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
