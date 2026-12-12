@@ -223,19 +223,7 @@ pub fn last_opened(_path: &Path) -> u64 {
 }
 
 pub fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
-    if src.is_dir() {
-        fs::create_dir_all(dst)?;
-        for entry in fs::read_dir(src)? {
-            let entry = entry?;
-            copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
-        }
-    } else {
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(src, dst)?;
-    }
-    Ok(())
+    crate::transfer::transfer_new(src, dst, true).map_err(io::Error::other)
 }
 
 /// Sums the sizes of every file beneath `path`. Unreadable subtrees contribute
@@ -312,14 +300,12 @@ pub fn is_within(child: &Path, ancestor: &Path) -> bool {
 /// Move a single path, falling back to copy-then-delete across devices where
 /// `rename` cannot work.
 pub fn move_one(from: &Path, to: &Path) -> Result<(), String> {
-    if fs::rename(from, to).is_ok() {
-        return Ok(());
-    }
-    copy_recursive(from, to).map_err(|e| e.to_string())?;
-    if from.is_dir() {
-        fs::remove_dir_all(from).map_err(|e| e.to_string())
-    } else {
-        fs::remove_file(from).map_err(|e| e.to_string())
+    match safe::rename_new(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            crate::transfer::transfer_new(from, to, false)
+        }
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -666,6 +652,19 @@ mod tests {
     }
 
     // ── move_one ───────────────────────────────────────────
+
+    #[test]
+    fn background_operations_never_replace_an_unexpected_destination() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&src, b"source").unwrap();
+        fs::write(&dst, b"existing").unwrap();
+        assert!(copy_recursive(&src, &dst).is_err());
+        assert!(move_one(&src, &dst).is_err());
+        assert_eq!(fs::read(src).unwrap(), b"source");
+        assert_eq!(fs::read(dst).unwrap(), b"existing");
+    }
 
     #[test]
     fn move_one_relocates_a_file_and_removes_the_source() {

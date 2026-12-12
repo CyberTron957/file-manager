@@ -85,6 +85,7 @@ pub enum ConflictAction {
 
 /// Shared control surface for one job. The worker thread owns the walk; the
 /// UI reaches in through these flags/channels.
+#[derive(Default)]
 pub(crate) struct Shared {
     pub(crate) cancel: AtomicBool,
     /// true while the job is paused; workers block on `pause_cv`.
@@ -133,6 +134,7 @@ impl TransferManager {
 pub(crate) trait TransferEvents: Sync {
     fn progress(&self, event: ProgressEvent);
     fn conflict(&self, event: ConflictEvent);
+    fn interactive(&self) -> bool { true }
 }
 
 impl TransferEvents for AppHandle {
@@ -581,6 +583,9 @@ fn transfer_entry(
         Err(e) => return Err(e.to_string()),
     };
     if let Some(other) = existing {
+        if !rep.app.interactive() {
+            return Err(format!("{} already exists", dst.display()));
+        }
         match resolve_conflict(rep.app, &rep.job_id, shared, src, &dst) {
             Some(ConflictAction::Skip) => {
                 let skipped = match count {
@@ -675,6 +680,45 @@ fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default()
+}
+
+/// Non-interactive operations (undo, redo, organize, rules) must not
+/// fall back to recursive deletion or answer Replace on a stale plan.
+pub(crate) fn transfer_new(src: &Path, dst: &Path, copy: bool) -> Result<(), String> {
+    struct Quiet;
+    impl TransferEvents for Quiet {
+        fn interactive(&self) -> bool { false }
+        fn progress(&self, _: ProgressEvent) {}
+        fn conflict(&self, _: ConflictEvent) { unreachable!() }
+    }
+    let parent = dst.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if fs::symlink_metadata(src).map_err(|e| e.to_string())?.is_dir() {
+        let root = fs::canonicalize(src).map_err(|e| e.to_string())?;
+        if fs::canonicalize(parent).map_err(|e| e.to_string())?.starts_with(root) {
+            return Err("Cannot transfer a folder into itself".into());
+        }
+    }
+    let mut rep = Reporter {
+        app: &Quiet,
+        job_id: String::new(),
+        label: String::new(),
+        copy,
+        dest_dir: String::new(),
+        total_items: 0,
+        total_bytes: 0,
+        done_items: 0,
+        done_bytes: 0,
+        moved: Vec::new(),
+        failed: Vec::new(),
+        started: Instant::now(),
+        last_emit: Instant::now(),
+    };
+    transfer_tree(&Shared::default(), src, dst.to_owned(), Some(Totals::default()), &mut rep)?;
+    if let Some(failure) = rep.failed.first() {
+        return Err(format!("{}: {}", failure.path, failure.error));
+    }
+    Ok(())
 }
 
 fn run_job(
@@ -826,13 +870,7 @@ pub fn start_transfer(
         format!("job-{}", *n)
     };
 
-    let shared = Arc::new(Shared {
-        cancel: AtomicBool::new(false),
-        paused: Mutex::new(false),
-        pause_cv: Condvar::new(),
-        conflict_tx: Mutex::new(None),
-        remembered: Mutex::new(None),
-    });
+    let shared = Arc::new(Shared::default());
 
     {
         let mut jobs = manager.jobs.lock().map_err(|e| e.to_string())?;
@@ -1040,13 +1078,37 @@ mod tests {
     }
 
     fn shared() -> Shared {
-        Shared {
-            cancel: AtomicBool::new(false),
-            paused: Mutex::new(false),
-            pause_cv: Condvar::new(),
-            conflict_tx: Mutex::new(None),
-            remembered: Mutex::new(None),
+        Shared::default()
+    }
+
+    #[test]
+    fn hard_stop_during_stream_never_truncates_either_user_file() {
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "FM_TEST_CRASH_FIXTURE";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(root);
+            let _ = copy_file(&root.join("source"), &root.join("target"),
+                &shared(), false, true, true, |_| {
+                    // No destructors, no normal cancellation or cleanup.
+                    unsafe { libc::raise(libc::SIGKILL); }
+                });
+            panic!("child did not stop during the write");
         }
+        let dir = tempfile::tempdir().unwrap();
+        let data = vec![7; COPY_BUF + 1];
+        fs::write(dir.path().join("source"), &data).unwrap();
+        fs::write(dir.path().join("target"), b"original").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "transfer::tests::hard_stop_during_stream_never_truncates_either_user_file"])
+            .env(CHILD, dir.path())
+            .status().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert_eq!(fs::read(dir.path().join("source")).unwrap(), data);
+        assert_eq!(fs::read(dir.path().join("target")).unwrap(), b"original");
+        // Retrying never reuses a stale staging file.
+        copy_file(&dir.path().join("source"), &dir.path().join("target"),
+            &shared(), false, true, true, |_| {}).unwrap();
+        assert_eq!(fs::read(dir.path().join("target")).unwrap(), data);
     }
 
     #[cfg(target_os = "macos")]
