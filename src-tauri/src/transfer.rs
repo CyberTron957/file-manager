@@ -343,11 +343,20 @@ fn copy_file(
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
-        // Some external filesystems cannot represent all macOS metadata.
-        unsafe { libc::fcopyfile(r.as_raw_fd(), w.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_METADATA) };
+        // A move must keep its source if the other volume cannot keep
+        // metadata (including resource forks). Copies retain the original.
+        let status = unsafe {
+            libc::fcopyfile(r.as_raw_fd(), w.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_METADATA)
+        };
+        if moving && status != 0 {
+            return Err(format!("Could not preserve metadata: {}", std::io::Error::last_os_error()));
+        }
     }
     if moving {
         w.as_file().sync_all().map_err(|e| e.to_string())?;
+    }
+    if w.as_file().metadata().map_err(|e| e.to_string())?.len() != meta.len() {
+        return Err("Incomplete destination file".into());
     }
     unchanged(src, &meta)?;
     if !shared.wait_if_paused() {
@@ -1061,6 +1070,24 @@ mod tests {
             assert_eq!(fs::read(&dst).unwrap(), b"original");
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
         }
+    }
+
+    #[test]
+    fn a_truncated_staging_file_does_not_replace_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&src, b"new contents").unwrap();
+        fs::write(&dst, b"original").unwrap();
+        let result = copy_file(&src, &dst, &shared(), false, true, true, |_| {
+            let staged = fs::read_dir(dir.path()).unwrap().flatten()
+                .find(|e| e.file_name().to_string_lossy().starts_with(".transfer-")).unwrap();
+            fs::File::create(staged.path()).unwrap();
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(src).unwrap(), b"new contents");
+        assert_eq!(fs::read(dst).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
