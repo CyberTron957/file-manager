@@ -1,7 +1,7 @@
 //! Batch rename with live preview — Finder's three modes (Replace Text,
 //! Add Text, Format) plus a regex option. `rename_preview` computes the
 //! mapping and flags collisions before anything touches disk; `apply_renames`
-//! executes through temporary names so swaps like a→b + b→a don't collide.
+//! uses exclusive renames and atomic exchanges, including cycles.
 
 use crate::util::blocking;
 use crate::models::TransferError;
@@ -168,60 +168,75 @@ pub async fn rename_preview(
     blocking(move || compute(&paths, &rule)).await
 }
 
-/// Two-phase rename: everything to unique temp names first, then to finals.
-/// Handles cyclic renames (a→b, b→a) and never overwrites anything:
-/// `std::fs::rename` silently replaces an existing destination on Unix, so
-/// the final step refuses any target that still exists once every source in
-/// the batch has moved out of the way (i.e. a file that isn't being renamed,
-/// or a duplicate target within the batch), and puts the source back.
+/// Each source and destination occurs at most once. Work backwards along
+/// chains into a free name. Rotate cycles by exchanging two existing names
+/// at a time. Even a hard stop between steps leaves every item visible.
 fn apply_pairs(pairs: Vec<(String, String)>) -> RenameResult {
-    let mut temp_pairs: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new(); // (from, temp, to)
+    use crate::util::safe::{exchange, rename_new};
+    use std::collections::HashSet;
     let mut renamed = Vec::new();
     let mut failed = Vec::new();
-
+    let mut next = HashMap::new();
+    let mut claimed = HashSet::new();
     for (i, (from, to)) in pairs.iter().enumerate() {
-        let src = PathBuf::from(from);
-        let dst = PathBuf::from(to);
-        let tmp = src.with_file_name(format!(
-            ".fm-rename-{}-{i}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0)
-        ));
-        match std::fs::rename(&src, &tmp) {
-            Ok(()) => temp_pairs.push((src, tmp, dst)),
-            Err(e) => failed.push(TransferError {
-                path: from.clone(),
-                error: e.to_string(),
-            }),
+        if next.contains_key(from) || !claimed.insert(to) {
+            failed.push(TransferError { path: from.clone(), error: "Duplicate name in batch".into() });
+        } else {
+            next.insert(from, i);
         }
     }
 
-    for (src, tmp, dst) in temp_pairs {
-        // symlink_metadata so a dangling symlink at the target counts too.
-        let result = if std::fs::symlink_metadata(&dst).is_ok() {
-            Err(format!(
-                "\"{}\" already exists",
-                dst.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
-            ))
-        } else {
-            std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())
-        };
-        match result {
-            Ok(()) => renamed.push((
-                src.to_string_lossy().to_string(),
-                dst.to_string_lossy().to_string(),
-            )),
-            Err(error) => {
-                // Put the file back — a failed rename must not strand it
-                // under a temp name.
-                let _ = std::fs::rename(&tmp, &src);
-                failed.push(TransferError {
-                    path: src.to_string_lossy().to_string(),
-                    error,
-                });
+    for (start, _) in &pairs {
+        let mut chain = Vec::new();
+        let mut current = start;
+        while let Some(i) = next.remove(current) {
+            chain.push(i);
+            current = &pairs[i].1;
+        }
+        if chain.is_empty() {
+            continue;
+        }
+        if current == start && chain.len() > 1 {
+            let pivot = Path::new(start);
+            let mut completed = 0;
+            let mut failure = None;
+            for &i in &chain[1..] {
+                if let Err(e) = exchange(pivot, Path::new(&pairs[i].0)) {
+                    failure = Some(e.to_string());
+                    break;
+                }
+                completed += 1;
+            }
+            if let Some(mut error) = failure {
+                for &i in chain[1..1 + completed].iter().rev() {
+                    if exchange(pivot, Path::new(&pairs[i].0)).is_err() {
+                        error.push_str(". Some names changed. Check the folder.");
+                        break;
+                    }
+                }
+                for i in chain {
+                    failed.push(TransferError { path: pairs[i].0.clone(), error: error.clone() });
+                }
+            } else {
+                renamed.extend(chain.into_iter().map(|i| pairs[i].clone()));
+            }
+            continue;
+        }
+        for i in chain.into_iter().rev() {
+            let (from, to) = &pairs[i];
+            let result = if from == to {
+                std::fs::symlink_metadata(from).map(|_| ())
+            } else {
+                rename_new(Path::new(from), Path::new(to))
+            };
+            match result {
+                Ok(()) => renamed.push(pairs[i].clone()),
+                Err(e) => failed.push(TransferError {
+                    path: from.clone(),
+                    error: if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        format!("{} already exists", Path::new(to).file_name().unwrap_or_default().to_string_lossy())
+                    } else { e.to_string() },
+                }),
             }
         }
     }
@@ -335,6 +350,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(items[0].error.as_deref(), Some("a file with that name already exists"));
+    }
+
+    #[test]
+    fn blocked_chain_never_overwrites_an_earlier_source() {
+        let d = tempdir().unwrap();
+        let path = |n: &str| d.path().join(n).to_string_lossy().into_owned();
+        for name in ["a", "b", "c"] {
+            std::fs::write(path(name), name).unwrap();
+        }
+        let result = apply_pairs(vec![(path("a"), path("b")), (path("b"), path("c"))]);
+        assert_eq!(result.failed.len(), 2);
+        for name in ["a", "b", "c"] {
+            assert_eq!(std::fs::read(path(name)).unwrap(), name.as_bytes());
+        }
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 3);
     }
 
     #[test]

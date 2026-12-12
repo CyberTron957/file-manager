@@ -242,7 +242,7 @@ fn apply(op: &UndoableOp) -> Result<UndoableOp, String> {
                 let r = if *is_dir {
                     fs::create_dir_all(p).map(|_| ())
                 } else {
-                    fs::File::create(p).map(|_| ())
+                    fs::File::create_new(p).map(|_| ())
                 };
                 match r {
                     Ok(()) => done.push((path.clone(), *is_dir)),

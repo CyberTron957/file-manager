@@ -170,7 +170,7 @@ pub async fn create_file(path: String) -> Result<(), String> {
     if crate::remote::is_remote(&path) {
         return blocking(move || crate::remote::create_file(&path)).await;
     }
-    fs::File::create(&path).map(|_| ()).map_err(|e| e.to_string())
+    fs::File::create_new(&path).map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -188,7 +188,10 @@ fn rename_local(from: String, to: String) -> Result<(), String> {
         let name = to_path.file_name().unwrap_or_default().to_string_lossy();
         return Err(format!("\"{name}\" already exists"));
     }
-    fs::rename(&from, &to).map_err(|e| e.to_string())
+    if Path::new(&from) == to_path {
+        return fs::symlink_metadata(&from).map(|_| ()).map_err(|e| e.to_string());
+    }
+    crate::util::safe::rename_new(Path::new(&from), to_path).map_err(|e| e.to_string())
 }
 
 /// Moves one item to the Trash, returning where it landed. NSFileManager's
