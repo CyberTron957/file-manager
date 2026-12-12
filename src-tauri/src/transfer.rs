@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-const COPY_BUF: usize = 256 * 1024;
+const COPY_BUF: usize = 1024 * 1024;
 /// Progress events are emitted at most this often while a job runs, so
 /// copying many small files can't flood IPC.
 const PROGRESS_EMIT_MS: u128 = 80;
@@ -234,76 +234,112 @@ fn scan_sources(sources: &[PathBuf], move_to: Option<&Path>, shared: &Shared) ->
     Some(totals)
 }
 
-/// Copy one file, honouring pause/cancel and feeding progress.
-fn copy_file_progress(
-    src: &Path,
-    dst: &Path,
-    shared: &Shared,
-    rep: &mut Reporter,
-) -> Result<(), String> {
-    copy_file(src, dst, shared, true, |n| {
-        rep.done_bytes += n;
-        rep.emit("running", &src.to_string_lossy(), false);
-    })?;
-    rep.done_items += 1;
+/// Publish a completed sibling in one rename. A destination created during
+/// the copy must survive unless the user explicitly chose Replace.
+fn publish(path: tempfile::TempPath, dst: &Path, replace: bool) -> Result<(), String> {
+    if replace {
+        path.persist(dst)
+    } else {
+        path.persist_noclobber(dst)
+    }.map_err(|e| e.error.to_string())
+}
+
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+fn unchanged(src: &Path, before: &fs::Metadata) -> Result<(), String> {
+    let after = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    if !same_file(before, &after) || after.len() != before.len()
+        || after.modified().ok() != before.modified().ok()
+    {
+        return Err("Source changed during transfer".into());
+    }
     Ok(())
 }
 
-/// Copy `src` to a new file at `dst` with its dates, tags and permissions,
-/// as Finder's copy does. On one APFS volume (and `allow_clone`) that's a
-/// clone: instant, and no extra space until either copy changes. Otherwise
-/// the data goes across in chunks, checking for pause/cancel between them;
-/// a cancelled copy leaves no partial file. `on_bytes` hears each chunk.
+/// APFS clones are atomic for a new name. For replacements, stage the clone
+/// beside the destination, just like the bounded streaming fallback.
 fn copy_file(
     src: &Path,
     dst: &Path,
     shared: &Shared,
     allow_clone: bool,
+    replace: bool,
+    moving: bool,
     mut on_bytes: impl FnMut(u64),
 ) -> Result<(), String> {
-    let mut r = fs::File::open(src).map_err(|e| e.to_string())?;
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    if shared.is_cancelled() || !shared.wait_if_paused() {
+    use std::os::unix::fs::OpenOptionsExt;
+    if !shared.wait_if_paused() {
         return Err("cancelled".into());
     }
-    #[cfg(target_os = "macos")]
-    if allow_clone && clone_file(src, dst) {
-        on_bytes(r.metadata().map(|m| m.len()).unwrap_or(0));
+    let parent = dst.parent().ok_or("Missing destination folder")?;
+    let meta = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    let mut temp = tempfile::Builder::new();
+    temp.prefix(".transfer-");
+    if meta.is_symlink() {
+        // Copy the link itself, never the potentially private tree it points to.
+        let target = fs::read_link(src).map_err(|e| e.to_string())?;
+        let link = temp.make_in(parent, |p| std::os::unix::fs::symlink(&target, p))
+            .map_err(|e| e.to_string())?;
+        publish(link.into_temp_path(), dst, replace)?;
+        on_bytes(meta.len());
         return Ok(());
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = allow_clone;
-
-    let mut w = fs::File::create(dst).map_err(|e| e.to_string())?;
-    // Carry permissions; a plain File::create would land on umask defaults.
-    if let Ok(meta) = r.metadata() {
-        let _ = w.set_permissions(meta.permissions());
+    if !meta.is_file() {
+        return Err("Cannot copy a special file".into());
     }
-    let mut buf = vec![0u8; COPY_BUF];
-    loop {
-        if shared.is_cancelled() || !shared.wait_if_paused() {
-            drop(w);
-            let _ = fs::remove_file(dst); // don't leave a partial file behind
+    #[cfg(target_os = "macos")]
+    if allow_clone {
+        if !replace && clone_file(src, dst) {
+            on_bytes(meta.len());
+            return Ok(());
+        }
+        if replace {
+            if let Ok(clone) = temp.make_in(parent, |p| {
+                if clone_file(src, p) { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+            }) {
+                publish(clone.into_temp_path(), dst, true)?;
+                on_bytes(meta.len());
+                return Ok(());
+            }
+        }
+    }
+
+    let mut r = fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW)
+        .open(src).map_err(|e| e.to_string())?;
+    let mut w = temp.tempfile_in(parent).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; meta.len().min(COPY_BUF as u64) as usize];
+    let mut remaining = meta.len();
+    while remaining > 0 {
+        if !shared.wait_if_paused() {
             return Err("cancelled".into());
         }
-        let n = r.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
+        let n = remaining.min(buf.len() as u64) as usize;
+        r.read_exact(&mut buf[..n]).map_err(|e| e.to_string())?;
         w.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        remaining -= n as u64;
         on_bytes(n as u64);
     }
-    // What a clone would have carried: dates, tags and the rest of the
-    // extended attributes, permissions and flags. Last, so writing the data
-    // doesn't move the modified date on again.
+    if !shared.wait_if_paused() {
+        return Err("cancelled".into());
+    }
+    w.as_file().set_permissions(meta.permissions()).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
+        // Some external filesystems cannot represent all macOS metadata.
         unsafe { libc::fcopyfile(r.as_raw_fd(), w.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_METADATA) };
     }
-    Ok(())
+    if moving {
+        w.as_file().sync_all().map_err(|e| e.to_string())?;
+    }
+    unchanged(src, &meta)?;
+    if !shared.wait_if_paused() {
+        return Err("cancelled".into());
+    }
+    publish(w.into_temp_path(), dst, replace)
 }
 
 /// A copy-on-write clone of `src` at `dst` (APFS). False when the volume
@@ -320,9 +356,22 @@ fn clone_file(src: &Path, dst: &Path) -> bool {
     unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0) == 0 }
 }
 
-enum Outcome {
-    Continue,
-    Cancelled,
+/// Never overwrite a name that appeared after the conflict check.
+fn try_move(src: &Path, dst: &Path, replace: bool) -> bool {
+    if replace {
+        return fs::rename(src, dst).is_ok();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let (Ok(s), Ok(d)) = (
+            std::ffi::CString::new(src.as_os_str().as_bytes()),
+            std::ffi::CString::new(dst.as_os_str().as_bytes()),
+        ) else { return false };
+        unsafe { libc::renamex_np(s.as_ptr(), d.as_ptr(), libc::RENAME_EXCL) == 0 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    { false }
 }
 
 /// Ask the UI what to do about a name collision, honouring a remembered
@@ -335,7 +384,7 @@ fn resolve_conflict(
     dst: &Path,
 ) -> Option<ConflictAction> {
     let meta_of = |p: &Path| -> (u64, u64, bool) {
-        let m = fs::metadata(p).ok();
+        let m = fs::symlink_metadata(p).ok();
         (
             m.as_ref().map(|m| m.len()).unwrap_or(0),
             m.as_ref()
@@ -414,152 +463,109 @@ pub(crate) fn ask_conflict(
     answer
 }
 
-/// Copy or move a tree, recursing into directories. Conflicts inside a
-/// merged directory are answered per item (or by the remembered action).
+/// Top-level entries carry their scan result. Descendants are already
+/// counted in it. Resolve each conflict once, including folder merges.
 fn transfer_tree(
-    app: &AppHandle,
-    job_id: &str,
     shared: &Shared,
     src: &Path,
-    dst: &Path,
-    copy: bool,
+    mut dst: PathBuf,
+    count: Option<Totals>,
     rep: &mut Reporter,
-) -> Outcome {
-    if shared.is_cancelled() || !shared.wait_if_paused() {
-        return Outcome::Cancelled;
+) -> Result<Option<PathBuf>, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    if !shared.wait_if_paused() {
+        return Err("cancelled".into());
     }
-
-    if dst.exists() {
-        match resolve_conflict(app, job_id, shared, src, dst) {
+    let meta = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    let mut replace = false;
+    let existing = match fs::symlink_metadata(&dst) {
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    if let Some(other) = existing {
+        match resolve_conflict(rep.app, &rep.job_id, shared, src, &dst) {
             Some(ConflictAction::Skip) => {
-                // Count the skipped subtree as done so the bar still finishes.
-                let (items, bytes) = tree_totals(src);
-                rep.done_items += items;
-                rep.done_bytes += bytes;
-                rep.emit("running", &src.to_string_lossy(), false);
-                return Outcome::Continue;
+                let skipped = match count {
+                    Some(c) => c,
+                    None => scan_sources(&[src.to_owned()], None, shared).ok_or("cancelled")?[0],
+                };
+                rep.done_items += skipped.items;
+                rep.done_bytes += skipped.bytes;
+                return Ok(None);
             }
             Some(ConflictAction::KeepBoth) => {
-                let fresh = unique_dest(dst.parent().unwrap_or(dst), &file_name(dst));
-                return transfer_tree(app, job_id, shared, src, &fresh, copy, rep);
+                dst = unique_dest(dst.parent().ok_or("Missing destination folder")?, &file_name(&dst));
             }
             Some(ConflictAction::Replace) => {
-                if src.is_dir() && dst.is_dir() {
-                    // Merge: children resolve their own collisions below.
-                } else if let Err(e) = remove_any(dst) {
-                    rep.failed.push(TransferError {
-                        path: dst.to_string_lossy().to_string(),
-                        error: format!("Cannot replace: {e}"),
-                    });
-                    return Outcome::Continue;
+                if same_file(&meta, &other) {
+                    return Err("Cannot replace an item with itself".into());
                 }
+                if meta.is_dir() != other.is_dir() {
+                    return Err("Cannot replace a folder with a file or vice versa. Choose Keep Both.".into());
+                }
+                replace = true;
             }
-            None => return Outcome::Cancelled,
+            None => return Err("cancelled".into()),
         }
     }
+    if !shared.wait_if_paused() {
+        return Err("cancelled".into());
+    }
 
-    if src.is_dir() {
-        if let Err(e) = fs::create_dir_all(dst) {
-            rep.failed.push(TransferError {
-                path: src.to_string_lossy().to_string(),
-                error: e.to_string(),
-            });
-            return Outcome::Continue;
+    let merge = replace && meta.is_dir();
+    if !rep.copy && !merge && (count.is_some() || !meta.is_dir()) && try_move(src, &dst, replace) {
+        rep.done_items += count.map_or(1, |c| c.items);
+        rep.done_bytes += count.map_or(meta.len(), |c| c.bytes);
+    } else if meta.is_dir() {
+        if count.is_some_and(|c| c.deferred) {
+            let full = scan_sources(&[src.to_owned()], None, shared).ok_or("cancelled")?[0];
+            rep.total_items += full.items.saturating_sub(1);
+            rep.total_bytes += full.bytes;
         }
-        let rd = match fs::read_dir(src) {
-            Ok(rd) => rd,
-            Err(e) => {
-                rep.failed.push(TransferError {
-                    path: src.to_string_lossy().to_string(),
-                    error: e.to_string(),
-                });
-                return Outcome::Continue;
-            }
-        };
-        for entry in rd.flatten() {
-            if let Outcome::Cancelled = transfer_tree(
-                app,
-                job_id,
-                shared,
-                &entry.path(),
-                &dst.join(entry.file_name()),
-                copy,
-                rep,
-            ) {
-                return Outcome::Cancelled;
+        let entries = fs::read_dir(src).map_err(|e| e.to_string())?;
+        if !merge {
+            fs::DirBuilder::new().mode(0o700).create(&dst).map_err(|e| e.to_string())?;
+        }
+        let failures = rep.failed.len();
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let child = entry.path();
+            match transfer_tree(shared, &child, dst.join(entry.file_name()), None, rep) {
+                Err(e) if e == "cancelled" => return Err(e),
+                Err(error) => rep.failed.push(TransferError {
+                    path: child.to_string_lossy().into_owned(),
+                    error,
+                }),
+                Ok(_) => {}
             }
         }
-        if !copy {
-            // The tree was moved file-by-file; remove the emptied directory.
-            if let Err(e) = fs::remove_dir(src) {
-                rep.failed.push(TransferError {
-                    path: src.to_string_lossy().to_string(),
-                    error: format!("Copied but could not remove original: {e}"),
-                });
-            }
+        if !merge {
+            fs::set_permissions(&dst, meta.permissions()).map_err(|e| e.to_string())?;
+        }
+        if !rep.copy && rep.failed.len() == failures {
+            fs::remove_dir(src).map_err(|e| format!("Could not remove original folder: {e}"))?;
         }
         rep.done_items += 1;
-        Outcome::Continue
     } else {
-        // A move tries rename first — instant on the same volume and it
-        // preserves everything, including things chunk-copy would lose.
-        if !copy && fs::rename(src, dst).is_ok() {
-            rep.done_items += 1;
-            rep.done_bytes += fs::metadata(dst).map(|m| m.len()).unwrap_or(0);
-            rep.emit("running", &dst.to_string_lossy(), false);
-            return Outcome::Continue;
+        let moving = !rep.copy;
+        let current = src.to_string_lossy();
+        copy_file(src, &dst, shared, true, replace, moving, |n| {
+            rep.done_bytes += n;
+            rep.emit("running", &current, false);
+        })?;
+        if moving {
+            unchanged(src, &meta)?;
+            fs::remove_file(src).map_err(|e| format!("Copied but could not remove original: {e}"))?;
         }
-        match copy_file_progress(src, dst, shared, rep) {
-            Ok(()) => {
-                if !copy {
-                    if let Err(e) = fs::remove_file(src) {
-                        rep.failed.push(TransferError {
-                            path: src.to_string_lossy().to_string(),
-                            error: format!("Copied but could not remove original: {e}"),
-                        });
-                    }
-                }
-                Outcome::Continue
-            }
-            Err(e) if e == "cancelled" => Outcome::Cancelled,
-            Err(e) => {
-                rep.failed.push(TransferError {
-                    path: src.to_string_lossy().to_string(),
-                    error: e,
-                });
-                Outcome::Continue
-            }
-        }
+        rep.done_items += 1;
     }
-}
-
-fn tree_totals(p: &Path) -> (u64, u64) {
-    let meta = match fs::symlink_metadata(p) {
-        Ok(m) => m,
-        Err(_) => return (0, 0),
-    };
-    if meta.is_dir() {
-        let mut items = 1;
-        let mut bytes = 0;
-        if let Ok(rd) = fs::read_dir(p) {
-            for e in rd.flatten() {
-                let (i, b) = tree_totals(&e.path());
-                items += i;
-                bytes += b;
-            }
-        }
-        (items, bytes)
-    } else {
-        (1, meta.len())
+    rep.emit("running", &dst.to_string_lossy(), false);
+    // Undo must never trash a pre-existing merged folder or replacement.
+    if count.is_some() {
+        rep.moved.push(dst.to_string_lossy().into_owned());
     }
-}
-
-fn remove_any(p: &Path) -> std::io::Result<()> {
-    if p.is_dir() {
-        fs::remove_dir_all(p)
-    } else {
-        fs::remove_file(p)
-    }
+    Ok((!replace).then_some(dst))
 }
 
 fn file_name(p: &Path) -> String {
@@ -618,106 +624,40 @@ fn run_job(
             cancelled = true;
             break;
         }
-        if !src.exists() {
-            rep.failed.push(TransferError {
-                path: src.to_string_lossy().to_string(),
-                error: "Source no longer exists".into(),
-            });
-            continue;
-        }
-        let name = file_name(src);
-        let dst = dest_dir.join(&name);
-
-        if src.is_dir() && is_within(&dst, src) {
-            rep.failed.push(TransferError {
-                path: src.to_string_lossy().to_string(),
-                error: format!("Cannot move \"{name}\" into itself"),
-            });
-            continue;
-        }
-        // Same-parent move is a no-op; copy falls through to a real conflict.
-        let same_parent = src.parent().map(|p| p == dest_dir.as_path()).unwrap_or(false);
-        if same_parent && !copy {
+        if !copy && src.parent() == Some(dest_dir.as_path()) {
             rep.done_items += count.items;
             rep.done_bytes += count.bytes;
             continue;
         }
+        let dst = dest_dir.join(file_name(src));
+        if fs::symlink_metadata(src).is_ok_and(|m| m.is_dir())
+            && (is_within(&dest_dir, src)
+                || fs::canonicalize(src).and_then(|root| {
+                    fs::canonicalize(&dest_dir).map(|d| is_within(&d, &root))
+                }).unwrap_or(true))
+        {
+            rep.failed.push(TransferError {
+                path: src.to_string_lossy().into_owned(),
+                error: "Cannot transfer a folder into itself".into(),
+            });
+            continue;
+        }
 
-        // Decide the destination: clear path, or ask on collision.
-        let target: Option<PathBuf> = if dst.exists() {
-            match resolve_conflict(&app, &job_id, &shared, src, &dst) {
-                Some(ConflictAction::Skip) => {
-                    rep.done_items += count.items;
-                    rep.done_bytes += count.bytes;
-                    rep.emit("running", &dst.to_string_lossy(), false);
-                    continue;
-                }
-                Some(ConflictAction::KeepBoth) => Some(unique_dest(&dest_dir, &name)),
-                Some(ConflictAction::Replace) => {
-                    if src.is_dir() && dst.is_dir() {
-                        Some(dst) // merge: children resolve their own conflicts
-                    } else {
-                        match remove_any(&dst) {
-                            Ok(()) => Some(dst),
-                            Err(e) => {
-                                rep.failed.push(TransferError {
-                                    path: dst.to_string_lossy().to_string(),
-                                    error: format!("Cannot replace: {e}"),
-                                });
-                                continue;
-                            }
-                        }
-                    }
-                }
-                None => {
-                    cancelled = true;
-                    break;
-                }
+        let failures = rep.failed.len();
+        match transfer_tree(&shared, src, dst, Some(count), &mut rep) {
+            Ok(Some(target)) if rep.failed.len() == failures => {
+                pairs.push((src.to_string_lossy().into_owned(), target.to_string_lossy().into_owned()));
             }
-        } else {
-            Some(dst)
-        };
-        let target = match target {
-            Some(t) => t,
-            None => continue,
-        };
-
-        // Fast path for moves: rename is atomic and instant on one volume.
-        // Only when nothing will be merged or written under it.
-        if !copy && fs::rename(src, &target).is_ok() {
-            rep.done_items += count.items;
-            rep.done_bytes += count.bytes;
-            rep.moved.push(target.to_string_lossy().to_string());
-            pairs.push((
-                src.to_string_lossy().to_string(),
-                target.to_string_lossy().to_string(),
-            ));
-            rep.emit("running", &target.to_string_lossy(), false);
-            continue;
-        }
-
-        if count.deferred {
-            let Some(full) = scan_sources(std::slice::from_ref(src), None, &shared) else {
+            Ok(_) => {}
+            Err(e) if e == "cancelled" => {
                 cancelled = true;
                 break;
-            };
-            rep.total_items += full[0].items.saturating_sub(1);
-            rep.total_bytes += full[0].bytes;
+            }
+            Err(error) => rep.failed.push(TransferError {
+                path: src.to_string_lossy().into_owned(),
+                error,
+            }),
         }
-        if let Outcome::Cancelled =
-            transfer_tree(&app, &job_id, &shared, src, &target, copy, &mut rep)
-        {
-            cancelled = true;
-            break;
-        }
-        if target.exists() {
-            rep.moved.push(target.to_string_lossy().to_string());
-            pairs.push((
-                src.to_string_lossy().to_string(),
-                target.to_string_lossy().to_string(),
-            ));
-        }
-        rep.emit("running", &target.to_string_lossy(), false);
     }
 
     let outcome = if cancelled || shared.is_cancelled() {
@@ -728,8 +668,7 @@ fn run_job(
         "done"
     };
 
-    // Journal whatever actually happened — including a partial run — so undo
-    // can unwind exactly the files that moved/copied.
+    // Only complete, newly created targets can be safely undone as a unit.
     if !pairs.is_empty() {
         app.state::<Journal>().record(
             UndoableOp::Transfer { pairs, copy },
@@ -913,8 +852,9 @@ mod tests {
 
         for clone in [true, false] {
             let dst = dir.path().join(format!("out-{clone}/copy.bin"));
+            fs::create_dir_all(dst.parent().unwrap()).unwrap();
             let mut heard = 0;
-            copy_file(&src, &dst, &shared(), clone, |n| heard += n).unwrap();
+            copy_file(&src, &dst, &shared(), clone, false, false, |n| heard += n).unwrap();
             assert_eq!(fs::read(&dst).unwrap(), data, "clone: {clone}");
             assert_eq!(heard, data.len() as u64, "clone: {clone}");
             assert_eq!(fs::metadata(&dst).unwrap().modified().unwrap(), old, "clone: {clone}");
@@ -931,13 +871,13 @@ mod tests {
         sh.cancel.store(true, Ordering::Relaxed);
         for clone in [true, false] {
             let dst = dir.path().join(format!("dst-{clone}.bin"));
-            assert_eq!(copy_file(&src, &dst, &sh, clone, |_| {}), Err("cancelled".to_string()));
+            assert_eq!(copy_file(&src, &dst, &sh, clone, false, false, |_| {}), Err("cancelled".to_string()));
             assert!(!dst.exists());
         }
         // Cancelled midway through the chunks.
         let sh = shared();
         let dst = dir.path().join("half.bin");
-        let r = copy_file(&src, &dst, &sh, false, |_| sh.cancel.store(true, Ordering::Relaxed));
+        let r = copy_file(&src, &dst, &sh, false, false, false, |_| sh.cancel.store(true, Ordering::Relaxed));
         assert_eq!(r, Err("cancelled".to_string()));
         assert!(!dst.exists());
     }
@@ -961,13 +901,62 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_replacement_preserves_destination_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&dst, b"original").unwrap();
+        for cancel in [true, false] {
+            fs::write(&src, vec![7; COPY_BUF + 1]).unwrap();
+            let sh = shared();
+            let result = copy_file(&src, &dst, &sh, false, true, true, |_| {
+                assert_eq!(fs::read(&dst).unwrap(), b"original");
+                if cancel {
+                    sh.cancel.store(true, Ordering::Relaxed);
+                } else {
+                    fs::write(&src, b"changed").unwrap();
+                }
+            });
+            assert!(result.is_err());
+            assert!(src.exists());
+            assert_eq!(fs::read(&dst).unwrap(), b"original");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
+    fn a_new_destination_cannot_be_clobbered_mid_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&src, b"contents").unwrap();
+        let result = copy_file(&src, &dst, &shared(), false, false, false, |_| {
+            fs::write(&dst, b"someone else").unwrap();
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"someone else");
+        assert!(!try_move(&src, &dst, false));
+        assert_eq!(fs::read(&src).unwrap(), b"contents");
+    }
+
+    #[test]
+    fn directory_links_stay_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        std::os::unix::fs::symlink(".", &src).unwrap();
+        copy_file(&src, &dst, &shared(), true, false, false, |_| {}).unwrap();
+        assert_eq!(fs::read_link(dst).unwrap(), Path::new("."));
+    }
+
+    #[test]
     fn copying_onto_an_existing_file_replaces_it() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.txt");
         let dst = dir.path().join("dst.txt");
         fs::write(&src, b"new contents").unwrap();
         fs::write(&dst, b"old contents that are longer").unwrap();
-        copy_file(&src, &dst, &shared(), true, |_| {}).unwrap();
+        copy_file(&src, &dst, &shared(), true, true, false, |_| {}).unwrap();
         assert_eq!(fs::read(&dst).unwrap(), b"new contents");
     }
 }
