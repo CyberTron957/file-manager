@@ -151,6 +151,7 @@ impl<'a> Reporter<'a> {
         if !force && self.last_emit.elapsed().as_millis() < PROGRESS_EMIT_MS {
             return;
         }
+        self.last_emit = Instant::now();
         self.emit_force(phase, current);
     }
 
@@ -179,34 +180,58 @@ impl<'a> Reporter<'a> {
 
 // ── The worker ─────────────────────────────────────────────
 
-/// Count files and bytes under each source so progress has a denominator.
-/// Runs before any mutation; cancellable between entries.
-fn scan_sources(sources: &[PathBuf], shared: &Shared, rep: &mut Reporter) -> bool {
-    fn walk(p: &Path, shared: &Shared, rep: &mut Reporter) -> bool {
-        if shared.is_cancelled() {
-            return false;
-        }
-        let meta = match fs::symlink_metadata(p) {
-            Ok(m) => m,
-            Err(_) => return true, // unreadable items fail later, not at scan
-        };
-        rep.total_items += 1;
-        if meta.is_dir() {
-            if let Ok(rd) = fs::read_dir(p) {
-                for e in rd.flatten() {
-                    if !walk(&e.path(), shared, rep) {
-                        return false;
-                    }
-                }
-            }
-        } else {
-            rep.total_bytes += meta.len();
-        }
-        rep.emit("scanning", &p.to_string_lossy(), false);
-        true
-    }
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Totals {
+    items: u64,
+    bytes: u64,
+    deferred: bool,
+}
 
-    sources.iter().all(|src| walk(src, shared, rep))
+/// Count a folder move as one operation when rename should suffice. If it
+/// turns into a merge or a cross-device copy, expand it before transferring.
+fn scan_sources(sources: &[PathBuf], move_to: Option<&Path>, shared: &Shared) -> Option<Vec<Totals>> {
+    use std::os::unix::fs::MetadataExt;
+    let device = move_to.and_then(|d| fs::metadata(d).ok()).map(|m| m.dev());
+    let mut totals = vec![Totals::default(); sources.len()];
+    let mut roots = Vec::new();
+    let mut indices = Vec::new();
+    for (index, path) in sources.iter().enumerate() {
+        if !shared.wait_if_paused() {
+            return None;
+        }
+        let Ok(meta) = fs::symlink_metadata(path) else { continue };
+        let count = &mut totals[index];
+        count.items = 1;
+        if !meta.is_dir() {
+            count.bytes = meta.len();
+        } else if device == Some(meta.dev()) {
+            count.deferred = true;
+        } else {
+            roots.push(path.clone());
+            indices.push(index);
+        }
+    }
+    if roots.is_empty() {
+        return Some(totals);
+    }
+    // Bulk metadata reads, no per-file path allocations or UI events.
+    let parts = crate::bulkdir::walk(
+        &roots,
+        &shared.cancel,
+        || vec![(0u64, 0u64); roots.len()],
+        |counts, root, _, entry| {
+            counts[root].0 += 1;
+            counts[root].1 += entry.size;
+            true
+        },
+    )?;
+    for part in parts {
+        for (&index, (items, bytes)) in indices.iter().zip(part) {
+            totals[index].items += items;
+            totals[index].bytes += bytes;
+        }
+    }
+    Some(totals)
 }
 
 /// Copy one file, honouring pause/cancel and feeding progress.
@@ -573,9 +598,14 @@ fn run_job(
     };
 
     rep.emit("scanning", "", true);
-    if !scan_sources(&sources, &shared, &mut rep) {
+    let move_to = (!copy).then_some(dest_dir.as_path());
+    let Some(totals) = scan_sources(&sources, move_to, &shared) else {
         finish(&app, &rep, "cancelled");
         return;
+    };
+    for count in &totals {
+        rep.total_items += count.items;
+        rep.total_bytes += count.bytes;
     }
     rep.emit("running", "", true);
 
@@ -583,8 +613,8 @@ fn run_job(
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut cancelled = false;
 
-    for src in &sources {
-        if shared.is_cancelled() {
+    for (src, count) in sources.iter().zip(totals) {
+        if !shared.wait_if_paused() {
             cancelled = true;
             break;
         }
@@ -608,9 +638,8 @@ fn run_job(
         // Same-parent move is a no-op; copy falls through to a real conflict.
         let same_parent = src.parent().map(|p| p == dest_dir.as_path()).unwrap_or(false);
         if same_parent && !copy {
-            let (i, b) = tree_totals(src);
-            rep.done_items += i;
-            rep.done_bytes += b;
+            rep.done_items += count.items;
+            rep.done_bytes += count.bytes;
             continue;
         }
 
@@ -618,9 +647,8 @@ fn run_job(
         let target: Option<PathBuf> = if dst.exists() {
             match resolve_conflict(&app, &job_id, &shared, src, &dst) {
                 Some(ConflictAction::Skip) => {
-                    let (i, b) = tree_totals(src);
-                    rep.done_items += i;
-                    rep.done_bytes += b;
+                    rep.done_items += count.items;
+                    rep.done_bytes += count.bytes;
                     rep.emit("running", &dst.to_string_lossy(), false);
                     continue;
                 }
@@ -657,18 +685,25 @@ fn run_job(
         // Fast path for moves: rename is atomic and instant on one volume.
         // Only when nothing will be merged or written under it.
         if !copy && fs::rename(src, &target).is_ok() {
-            let (i, b) = tree_totals(&target);
-            rep.done_items += i;
-            rep.done_bytes += b;
+            rep.done_items += count.items;
+            rep.done_bytes += count.bytes;
             rep.moved.push(target.to_string_lossy().to_string());
             pairs.push((
                 src.to_string_lossy().to_string(),
                 target.to_string_lossy().to_string(),
             ));
-            rep.emit("running", &target.to_string_lossy(), true);
+            rep.emit("running", &target.to_string_lossy(), false);
             continue;
         }
 
+        if count.deferred {
+            let Some(full) = scan_sources(std::slice::from_ref(src), None, &shared) else {
+                cancelled = true;
+                break;
+            };
+            rep.total_items += full[0].items.saturating_sub(1);
+            rep.total_bytes += full[0].bytes;
+        }
         if let Outcome::Cancelled =
             transfer_tree(&app, &job_id, &shared, src, &target, copy, &mut rep)
         {
@@ -682,7 +717,7 @@ fn run_job(
                 target.to_string_lossy().to_string(),
             ));
         }
-        rep.emit("running", &target.to_string_lossy(), true);
+        rep.emit("running", &target.to_string_lossy(), false);
     }
 
     let outcome = if cancelled || shared.is_cancelled() {
@@ -905,6 +940,24 @@ mod tests {
         let r = copy_file(&src, &dst, &sh, false, |_| sh.cancel.store(true, Ordering::Relaxed));
         assert_eq!(r, Err("cancelled".to_string()));
         assert!(!dst.exists());
+    }
+
+    #[test]
+    fn scan_defers_folder_moves_and_counts_large_copies_without_following_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(root.join("nested")).unwrap();
+        let size = (5u64 << 30) + 127;
+        fs::File::create(root.join("nested/data")).unwrap().set_len(size).unwrap();
+        std::os::unix::fs::symlink("nested", root.join("link")).unwrap();
+        let sources = [root];
+        let sh = shared();
+        let fast = scan_sources(&sources, Some(dir.path()), &sh).unwrap();
+        assert_eq!(fast, [Totals { items: 1, bytes: 0, deferred: true }]);
+        let full = scan_sources(&sources, None, &sh).unwrap();
+        assert_eq!(full, [Totals { items: 4, bytes: size + 6, deferred: false }]);
+        sh.cancel.store(true, Ordering::Relaxed);
+        assert!(scan_sources(&sources, None, &sh).is_none());
     }
 
     #[test]
