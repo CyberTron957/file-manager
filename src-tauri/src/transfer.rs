@@ -130,8 +130,23 @@ impl TransferManager {
 
 // ── Progress reporting ─────────────────────────────────────
 
+pub(crate) trait TransferEvents: Sync {
+    fn progress(&self, event: ProgressEvent);
+    fn conflict(&self, event: ConflictEvent);
+}
+
+impl TransferEvents for AppHandle {
+    fn progress(&self, event: ProgressEvent) {
+        let _ = self.emit("transfer-progress", event);
+    }
+
+    fn conflict(&self, event: ConflictEvent) {
+        let _ = self.emit("transfer-conflict", event);
+    }
+}
+
 pub(crate) struct Reporter<'a> {
-    pub(crate) app: &'a AppHandle,
+    pub(crate) app: &'a dyn TransferEvents,
     pub(crate) job_id: String,
     pub(crate) label: String,
     pub(crate) copy: bool,
@@ -157,8 +172,7 @@ impl<'a> Reporter<'a> {
 
     pub(crate) fn emit_force(&self, phase: &str, current: &str) {
         let secs = self.started.elapsed().as_secs_f64();
-        let _ = self.app.emit(
-            "transfer-progress",
+        self.app.progress(
             ProgressEvent {
                 job_id: self.job_id.clone(),
                 phase: phase.to_string(),
@@ -377,7 +391,7 @@ fn try_move(src: &Path, dst: &Path, replace: bool) -> bool {
 /// Ask the UI what to do about a name collision, honouring a remembered
 /// "apply to all" answer and job cancellation while blocked.
 fn resolve_conflict(
-    app: &AppHandle,
+    app: &dyn TransferEvents,
     job_id: &str,
     shared: &Shared,
     src: &Path,
@@ -410,7 +424,7 @@ fn resolve_conflict(
 /// (size, modified, is folder), and waits for the answer. Servers use this
 /// directly with what they report.
 pub(crate) fn ask_conflict(
-    app: &AppHandle,
+    app: &dyn TransferEvents,
     job_id: &str,
     shared: &Shared,
     src: &str,
@@ -424,8 +438,14 @@ pub(crate) fn ask_conflict(
         }
     }
 
-    let _ = app.emit(
-        "transfer-conflict",
+    let (tx, rx) = channel();
+    if let Ok(mut slot) = shared.conflict_tx.lock() {
+        *slot = Some(tx);
+    } else {
+        return None;
+    }
+
+    app.conflict(
         ConflictEvent {
             job_id: job_id.to_string(),
             src: src.to_string(),
@@ -437,13 +457,6 @@ pub(crate) fn ask_conflict(
             both_dirs: src_dir && dst_dir,
         },
     );
-
-    let (tx, rx) = channel();
-    if let Ok(mut slot) = shared.conflict_tx.lock() {
-        *slot = Some(tx);
-    } else {
-        return None;
-    }
 
     // recv_timeout so cancel still lands while the dialog is up.
     let answer = loop {
@@ -809,6 +822,132 @@ pub fn resolve_transfer_conflict(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Events(std::sync::atomic::AtomicUsize);
+
+    impl TransferEvents for Events {
+        fn progress(&self, _: ProgressEvent) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn conflict(&self, _: ConflictEvent) {
+            panic!("unexpected conflict");
+        }
+    }
+
+    fn reporter(events: &Events, copy: bool) -> Reporter<'_> {
+        Reporter {
+            app: events,
+            job_id: String::new(),
+            label: String::new(),
+            copy,
+            dest_dir: String::new(),
+            total_items: 1,
+            total_bytes: 0,
+            done_items: 0,
+            done_bytes: 0,
+            moved: vec![],
+            failed: vec![],
+            started: Instant::now(),
+            last_emit: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn repeated_progress_is_throttled_but_phase_changes_are_immediate() {
+        let events = Events::default();
+        let mut rep = reporter(&events, true);
+        rep.last_emit -= Duration::from_secs(1);
+        rep.emit("running", "", false);
+        rep.emit("running", "", false);
+        rep.emit("done", "", true);
+        assert_eq!(events.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_merge_preserves_siblings_and_is_never_undone_as_one_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        fs::write(src.join("a"), b"new").unwrap();
+        fs::write(dst.join("a"), b"old").unwrap();
+        fs::write(dst.join("b"), b"unrelated").unwrap();
+        let sh = shared();
+        *sh.remembered.lock().unwrap() = Some(ConflictAction::Replace);
+        let events = Events::default();
+        let mut rep = reporter(&events, false);
+        let count = scan_sources(&[src.clone()], Some(dir.path()), &sh).unwrap()[0];
+        let undo = transfer_tree(&sh, &src, dst.clone(), Some(count), &mut rep).unwrap();
+        assert!(undo.is_none());
+        assert!(rep.failed.is_empty());
+        assert_eq!((rep.done_items, rep.done_bytes), (2, 3));
+        assert_eq!((rep.total_items, rep.total_bytes), (2, 3));
+        assert!(!src.exists());
+        assert_eq!(fs::read(dst.join("a")).unwrap(), b"new");
+        assert_eq!(fs::read(dst.join("b")).unwrap(), b"unrelated");
+    }
+
+    #[test]
+    #[ignore = "writes 6 GiB of synthetic data to the temporary volume"]
+    fn multi_gib_stream_and_folder_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("folder");
+        fs::create_dir(&root).unwrap();
+        let src = root.join("data");
+        let dst = dir.path().join("copy");
+        let mut block = vec![0x5a; 1 << 20];
+        let mut file = fs::File::create(&src).unwrap();
+        for i in 0u64..3072 {
+            block[..8].copy_from_slice(&i.to_le_bytes());
+            file.write_all(&block).unwrap();
+        }
+        file.write_all(&block[..97]).unwrap();
+        drop(file);
+        let size = (3u64 << 30) + 97;
+        let sh = shared();
+        let mut heard = 0;
+        let start = Instant::now();
+        copy_file(&src, &dst, &sh, false, false, true, |n| {
+            assert!(n <= COPY_BUF as u64);
+            heard += n;
+        }).unwrap();
+        eprintln!("stream including sync: {:?}", start.elapsed());
+        assert_eq!(heard, size);
+        assert_eq!(fs::metadata(&dst).unwrap().len(), size);
+        let mut a = fs::File::open(&src).unwrap();
+        let mut b = fs::File::open(&dst).unwrap();
+        let mut other = vec![0; block.len()];
+        loop {
+            let n = a.read(&mut block).unwrap();
+            if n == 0 { break; }
+            b.read_exact(&mut other[..n]).unwrap();
+            assert!(block[..n] == other[..n]);
+        }
+
+        for i in 0..10000 {
+            fs::File::create(root.join(i.to_string())).unwrap();
+        }
+        let events = Events::default();
+        let mut rep = reporter(&events, false);
+        let moved = dir.path().join("moved");
+        let roots = [root.clone()];
+        let start = Instant::now();
+        let full = scan_sources(&roots, None, &sh).unwrap()[0];
+        eprintln!("bulk copy scan: {:?}", start.elapsed());
+        assert_eq!((full.items, full.bytes), (10002, size));
+        let start = Instant::now();
+        let count = scan_sources(&roots, Some(dir.path()), &sh).unwrap()[0];
+        assert!(count.deferred);
+        transfer_tree(&sh, &root, moved.clone(), Some(count), &mut rep).unwrap();
+        eprintln!("folder move with preflight: {:?}", start.elapsed());
+        assert_eq!(rep.done_items, 1);
+        assert!(rep.failed.is_empty());
+        assert!(!root.exists());
+        assert_eq!(fs::read_dir(&moved).unwrap().count(), 10001);
+        assert_eq!(fs::metadata(moved.join("data")).unwrap().len(), size);
+    }
 
     fn shared() -> Shared {
         Shared {
