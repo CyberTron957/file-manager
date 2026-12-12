@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Files</title>
+  <defs>
+    <linearGradient id="back" x2="0" y2="1">
+      <stop stop-color="#347eb9"/><stop offset="1" stop-color="#103660"/>
+    </linearGradient>
+    <linearGradient id="front" x2="0.24" y2="1">
+      <stop stop-color="#91dcfc"/><stop offset="1" stop-color="#3994df"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#fffef9"/><stop offset=".64" stop-color="#dfedf6"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x2="0" y2="1">
+      <stop stop-color="#ffba59"/><stop offset=".36" stop-color="#ff8c40"/><stop offset="1" stop-color="#f86137"/>
+    </linearGradient>
+    <filter id="shade" x="-25%" y="-25%" width="150%" height="160%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+    <path id="pocket" d="M96 533Q96 485 144 485H416C454 485 474 474 505 445L527 425C556 399 573 394 608 394H880Q928 394 928 442V727C928 834 874 888 768 888H256C150 888 96 834 96 727Z"/>
+    <path id="mark" d="M675 394H798V635Q798 652 784 644L737 614L689 644Q675 652 675 635Z"/>
+  </defs>
+  <use href="#pocket" fill="#0a305b" opacity=".25" transform="translate(0 15)" filter="url(#shade)"/>
+  <path fill="url(#back)" stroke="#2b659a" stroke-width="6" d="M103 700V263Q103 136 232 136H354C403 136 421 146 453 179L502 228H787Q921 228 921 362V700Z"/>
+  <path d="M108 264Q108 142 232 142H354C400 142 419 152 450 184L499 233H787Q916 233 916 362" fill="none" stroke="#80c8ea" stroke-width="6" opacity=".7"/>
+  <rect x="162" y="292" width="700" height="450" rx="54" fill="#b3d2ed" transform="rotate(-5 512 512)"/>
+  <rect x="158" y="322" width="704" height="460" rx="54" fill="url(#paper)"/>
+  <rect x="218" y="381" width="204" height="31" rx="15.5" fill="#7d9cba"/>
+  <use href="#pocket" fill="#10345c" opacity=".32" filter="url(#shade)"/>
+  <use href="#pocket" fill="url(#front)" stroke="#257dc0" stroke-width="6"/>
+  <path d="M102 536Q102 491 144 491H416C456 491 478 480 509 450L531 430C559 405 574 400 608 400H880Q922 400 922 442" fill="none" stroke="#cbf2ff" stroke-width="8"/>
+  <use href="#mark" fill="#133965" transform="translate(0 10)" opacity=".25" filter="url(#shade)"/>
+  <use href="#mark" fill="url(#ribbon)" stroke="#dc5a2c" stroke-width="5"/>
+  <path d="M679 399H794" stroke="#ffe2a2" stroke-width="8"/>
+</svg>
