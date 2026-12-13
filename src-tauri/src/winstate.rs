@@ -191,10 +191,54 @@ pub fn restore(win: &WebviewWindow) {
     }
 }
 
+/// AppKit can reset the overlay title bar after the webview sets its inset.
+/// Match the 52-point toolbar in layout.css, even when web content is zoomed.
+#[cfg(target_os = "macos")]
+fn align_controls(win: &WebviewWindow) {
+    use objc2_app_kit::{NSWindow, NSWindowButton};
+    let w = win.clone();
+    // Wait for AppKit to finish laying out the overlay on focus changes.
+    let Ok(when) = dispatch2::DispatchTime::try_from(Duration::from_millis(50)) else { return };
+    let _ = dispatch2::DispatchQueue::main().after(when, move || {
+        if w.is_fullscreen().unwrap_or(true) {
+            return;
+        }
+        let Ok(ptr) = w.ns_window() else { return };
+        // The webview owns this NSWindow. Only access its views on the main thread.
+        let window = unsafe { &*ptr.cast::<NSWindow>() };
+        let Some(close) = window.standardWindowButton(NSWindowButton::CloseButton) else { return };
+        // Use the same title bar container as Wry. Leave the button spacing to AppKit.
+        let Some(bar) = (unsafe { close.superview().and_then(|v| v.superview()) }) else { return };
+        let mut frame = bar.frame();
+        let height = window.frame().size.height;
+        let button = close.convertRect_toView(close.bounds(), None);
+        let center = height - button.origin.y - button.size.height / 2.0;
+        let delta = 26.0 - center;
+        let target = frame.size.height + delta;
+        if delta.abs() < 0.5 || !(24.0..=60.0).contains(&target) {
+            return;
+        }
+        frame.size.height = target;
+        frame.origin.y = height - target;
+        bar.setFrame(frame);
+    });
+}
+
 /// Follows a file window's moves and resizes from now on.
 pub fn track(win: &WebviewWindow) {
     let w = win.clone();
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Listener;
+        align_controls(win);
+        let target = win.clone();
+        win.listen("file-title-updated", move |_| align_controls(&target));
+    }
     win.on_window_event(move |e| {
+        #[cfg(target_os = "macos")]
+        if matches!(e, WindowEvent::Resized(_) | WindowEvent::Focused(_)) {
+            align_controls(&w);
+        }
         if !matches!(e, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
             return;
         }

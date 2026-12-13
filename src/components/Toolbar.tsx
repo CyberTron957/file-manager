@@ -248,7 +248,10 @@ export function Toolbar() {
   useEffect(() => {
     if (!IN_TAURI || !currentPath) return;
     try {
-      void getCurrentWebviewWindow().setTitle(dirTitle(currentPath)).catch(() => {});
+      const win = getCurrentWebviewWindow();
+      void win.setTitle(dirTitle(currentPath))
+        .then(() => win.emitTo(win.label, 'file-title-updated'))
+        .catch(() => {});
     } catch { /* not in the app shell */ }
   }, [currentPath]);
 
