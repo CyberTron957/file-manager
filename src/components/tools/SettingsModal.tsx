@@ -1,3 +1,4 @@
+import { FolderDefault } from './FolderDefault';
 import { useEffect, useId, useState } from 'react';
 import { profileBin, useAppStore } from '../../store';
 import { changeSettings, reloadSettingsIntoStore } from '../../settingsSync';
@@ -189,6 +190,9 @@ function GeneralPane() {
 
   return (
     <>
+      <Group title="Default folder app">
+        <FolderDefault />
+      </Group>
       <Group title="New windows" hint={customLocations.length ? undefined : 'Pinned folders are offered here too.'}>
         <Row label="New windows open in" hint="For ⌘N and File → New Window.">
           {id => (
