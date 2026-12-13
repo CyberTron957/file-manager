@@ -336,6 +336,7 @@ pub fn run() {
             // Menu bar
             appmenu::menu_sync,
             prefs::set_app_theme,
+            prefs::default_folder_app,
             appmenu::menu_native_edit,
             // Windows & shared clipboard
             window::open_new_window,
