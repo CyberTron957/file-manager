@@ -92,3 +92,11 @@
 :root[data-corners='round'] .modal-input { border-radius: 14px; }
 :root[data-corners='square'] .transfer-panel { border-radius: 6px; }
 :root[data-corners='round'] .transfer-panel { border-radius: 22px; }
+
+/* Keep volume names readable at the minimum sidebar width. */
+.sidebar-section[aria-labelledby="sb-locations"] .sidebar-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+.sidebar .sidebar-item.muted .sidebar-name { color: var(--text-secondary); }

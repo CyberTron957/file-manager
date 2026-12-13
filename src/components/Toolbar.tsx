@@ -162,9 +162,7 @@ function PathInput({ value, onChange, onGo, onCancel, inputRef }: {
               title={s.path}
             >
               {s.file ? <FileIcon type={fileTypeForName(s.name)} size={14} /> : (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="var(--color-folder)" aria-hidden="true">
-                  <path d="M10 4H4c-1.11 0-2 .89-2 2v12c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2h-8l-2-2z"/>
-                </svg>
+                <FileIcon type="folder" size={14} />
               )}
               <span className="path-suggest-name">
                 {s.name.slice(0, s.match[0])}
@@ -298,9 +296,7 @@ export function Toolbar() {
           title={`${currentPath} — click to edit (⌘L), right-click for this folder's menu and Folder Tools`}
           aria-label={`${dirTitle(currentPath)} — edit path`}
         >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="var(--color-folder)" aria-hidden="true">
-            <path d="M10 4H4c-1.11 0-2 .89-2 2v12c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2h-8l-2-2z"/>
-          </svg>
+          <FileIcon type="folder" size={15} />
           <span className="toolbar-title-name">{dirTitle(currentPath)}</span>
         </button>
       )}

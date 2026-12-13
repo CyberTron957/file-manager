@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { useAppStore } from '../store';
+import { useAppStore, usePanes } from '../store';
 import { formatSize } from '../utils';
 import { usePrefs } from '../prefs';
 import { ICON_SIZE_MIN, ICON_SIZE_MAX } from '../store/settings';
@@ -27,6 +27,7 @@ export function StatusBar() {
   const iconSize = useAppStore(s => s.iconSize);
   const setIconSize = useAppStore(s => s.setIconSize);
   // Compact layout: one footer line — path on the left, counts on the right.
+  const split = usePanes(s => s.order.length > 1);
   const compact = useAppStore(s => s.density === 'compact');
 
   const [selSize, setSelSize] = useState<number | null>(null);
@@ -125,7 +126,7 @@ export function StatusBar() {
 
   return (
     <div className="status-bar">
-      {compact && (
+      {compact && !split && (
         <nav className="status-crumbs" aria-label="Path">
           <Breadcrumbs />
         </nav>
@@ -141,7 +142,7 @@ export function StatusBar() {
         </span>
       )}
 
-      {!compact && <span className="status-spacer" />}
+      {(!compact || split) && <span className="status-spacer" />}
       {viewMode === 'icons' && (
         <span className="status-icon-size" title="Icon size">
           <svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">

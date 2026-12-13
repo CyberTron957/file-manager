@@ -1,5 +1,6 @@
+import { FileIcon } from './FileIcon';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { useAppStore } from '../store';
+import { useAppStore, usePanes } from '../store';
 import { pathParts } from '../utils';
 import { remoteCrumbs } from '../remote';
 
@@ -15,8 +16,9 @@ import { remoteCrumbs } from '../remote';
  */
 export function PathBar() {
   // In the compact layout the crumbs ride in the status bar instead.
+  const split = usePanes(s => s.order.length > 1);
   const compact = useAppStore(s => s.density === 'compact');
-  if (compact) return null;
+  if (compact || split) return null;
   return (
     <nav className="path-bar" aria-label="Path">
       <Breadcrumbs />
@@ -87,9 +89,7 @@ export function Breadcrumbs() {
             </svg>
             <span className="bc-server-name">{root.label}</span>
           </> : (
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style={{ display: 'block' }} aria-hidden="true">
-              <path d="M20 18c0 1.1-.9 2-2 2H6c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2h12c1.1 0 2 .9 2 2v12zM13 5l-2 2H5v2h14V7h-6z"/>
-            </svg>
+            <FileIcon type="folder" size={14} />
           )}
         </button>
       </li>

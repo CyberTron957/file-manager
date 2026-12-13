@@ -1,3 +1,4 @@
+import { FileIcon } from './FileIcon';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
@@ -54,11 +55,7 @@ const locationIcons: Record<string, React.ReactElement> = {
       <path d="M5 6h14a3 3 0 013 3v6a3 3 0 01-3 3H5a3 3 0 01-3-3V9a3 3 0 013-3zm12 4.5a1.5 1.5 0 100 3 1.5 1.5 0 000-3z"/>
     </svg>
   ),
-  folder: (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
-    </svg>
-  ),
+  folder: <FileIcon type="folder" size={16} />,
   cloud: (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
       <path d="M19.35 10.04A7.49 7.49 0 0012 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 000 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z"/>
@@ -434,7 +431,7 @@ export function Sidebar({ sidebarWidth }: SidebarProps) {
         <span className="sidebar-icon" aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" /></svg>
         </span>
-        <span className="sidebar-name">Connect to Server…</span>
+        <span className="sidebar-name">{sidebarWidth < 190 ? 'Connect…' : 'Connect to Server…'}</span>
       </button>
     </div>
   );
