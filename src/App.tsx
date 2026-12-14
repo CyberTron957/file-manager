@@ -8,7 +8,7 @@ import { useModalFocus } from './hooks/useModalFocus';
 import { useMouseHistory } from './hooks/useMouseHistory';
 import { useSidebarWidth } from './hooks/useSidebarWidth';
 import { rowId } from './components/FileList';
-import { PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH, ICON_SIZE_STEP } from './store/settings';
+import { ICON_SIZE_STEP } from './store/settings';
 import { Sidebar }          from './components/Sidebar';
 import { Toolbar }          from './components/Toolbar';
 import { TabBar }           from './components/TabBar';
@@ -18,7 +18,7 @@ import { PathBar }          from './components/PathBar';
 import { ContextMenu }      from './components/ContextMenu';
 import { ToastContainer }   from './components/Toast';
 import { PropertiesPanel }  from './components/PropertiesPanel';
-import { PreviewPane }      from './components/PreviewPane';
+import { QuickLook, prewarmQuickLook } from './components/QuickLook';
 import { TransferPanel }    from './components/TransferPanel';
 import { ConflictDialog }   from './components/ConflictDialog';
 import { GitPanel }         from './components/GitPanel';
@@ -35,9 +35,6 @@ const SIDEBAR_W_MAX = 380;
 const SIDEBAR_W_DEFAULT = 220;
 /** The compact layout's sidebar: the labels have room to spare at 200. */
 const SIDEBAR_W_COMPACT = 200;
-
-/** The file list never shrinks below this, however wide the preview is dragged. */
-const LIST_W_FLOOR = 260;
 
 // ── New-item dialog modal ─────────────────────────────────
 
@@ -140,8 +137,7 @@ export default function App() {
     propertiesPath,
     createFolder, createFile,
     setContextMenu,
-    previewOpen, previewWidth, togglePreview,
-    setPreviewWidth, commitPreviewWidth,
+    previewOpen, togglePreview,
     initTabs, initTransfers, loadLaunchInfo,
   } = useAppStore();
 
@@ -163,20 +159,6 @@ export default function App() {
     label: 'Resize sidebar',
   });
 
-  const previewResize = useDragResize({
-    value: previewWidth,
-    min: PREVIEW_W_MIN,
-    // Re-read at drag time so the panel can never crowd out the file list,
-    // whatever the window has been resized to since startup.
-    max: () => Math.min(PREVIEW_W_MAX, window.innerWidth - sidebarWidth - LIST_W_FLOOR),
-    onChange: setPreviewWidth,
-    onCommit: commitPreviewWidth,
-    // The divider is on the panel's left edge, so leftward drags widen it.
-    invert: true,
-    resetTo: DEFAULT_PREVIEW_WIDTH,
-    label: 'Resize preview panel',
-  });
-
   // Boot
   useEffect(() => {
     // Dev-driver hook — lets external tooling steer the app (navigation,
@@ -191,6 +173,8 @@ export default function App() {
       await initTabs(home, startDir);
       // …and last session's other panes, unless this window was opened on a folder.
       if (!startDir) await restorePanes();
+      // Once the window has settled, get Quick Look ready in the background.
+      setTimeout(prewarmQuickLook, 2500);
     }
     boot();
     initTransfers();
@@ -306,6 +290,9 @@ export default function App() {
         // this window listener, and clearing the selection here would swap the
         // previewed file out from under the search the user just dismissed.
         if (inInput) return;
+        // Quick Look owns Escape before the selection does — Finder closes the
+        // window and keeps the selection.
+        if (s.previewOpen) { s.setPreviewOpen(false); return; }
         s.clearSelection();
         return;
       }
@@ -479,6 +466,9 @@ export default function App() {
         // A focused button treats Space as activation; don't do both.
         if (el.closest('button')) return;
         e.preventDefault();
+        const s = useAppStore.getState();
+        // Finder's Quick Look does nothing on an empty selection.
+        if (!s.previewOpen && !previewTarget(s)) return;
         togglePreview();
         return;
       }
@@ -520,17 +510,11 @@ export default function App() {
         <Sidebar sidebarWidth={sidebarWidth} />
         <div {...sidebarResize.handleProps} />
         <Panes />
-        {previewOpen && (
-          <>
-            <div {...previewResize.handleProps} />
-            <div className="preview-slot" style={{ width: previewWidth }}>
-              <PreviewPane />
-            </div>
-          </>
-        )}
         <GitPanel />
         <PropertiesPanel />
       </div>
+
+      {previewOpen && <QuickLook />}
 
       <StatusBar />
       <PathBar />

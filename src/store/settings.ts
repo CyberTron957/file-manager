@@ -21,6 +21,7 @@ export interface PersistedSettings {
   columnWidths: ColumnWidths;
   previewOpen: boolean;
   previewWidth: number;
+  previewHeight: number;
   /** Icon-view icon size in CSS px. */
   iconSize: number;
   /** The date column's field while sorting by something else. */
@@ -57,12 +58,22 @@ export function clampIconSize(n: number): number {
  * smaller display than the one it was saved on.
  */
 export const PREVIEW_W_MIN = 260;
-export const PREVIEW_W_MAX = 1000;
+/** Quick Look is its own window, so it may be as big as a large display. */
+export const PREVIEW_W_MAX = 3000;
 export const DEFAULT_PREVIEW_WIDTH = 420;
 
 export function clampPreviewWidth(w: number): number {
   if (!Number.isFinite(w)) return DEFAULT_PREVIEW_WIDTH;
   return Math.round(Math.min(Math.max(w, PREVIEW_W_MIN), PREVIEW_W_MAX));
+}
+
+export const PREVIEW_H_MIN = 200;
+export const PREVIEW_H_MAX = 2000;
+export const DEFAULT_PREVIEW_HEIGHT = 540;
+
+export function clampPreviewHeight(h: number): number {
+  if (!Number.isFinite(h)) return DEFAULT_PREVIEW_HEIGHT;
+  return Math.round(Math.min(Math.max(h, PREVIEW_H_MIN), PREVIEW_H_MAX));
 }
 
 export const DEFAULT_SETTINGS: PersistedSettings = {
@@ -78,6 +89,7 @@ export const DEFAULT_SETTINGS: PersistedSettings = {
   columnWidths: DEFAULT_COLUMN_WIDTHS,
   previewOpen: false,
   previewWidth: DEFAULT_PREVIEW_WIDTH,
+  previewHeight: DEFAULT_PREVIEW_HEIGHT,
   iconSize: DEFAULT_ICON_SIZE,
   dateColumn: 'modified',
   preferredTerminal: 'auto',
@@ -196,6 +208,7 @@ export function loadSettings(): PersistedSettings {
       // and a hand-edited value should never escape the bounds.
       previewOpen: parsed.previewOpen === true,
       previewWidth: clampPreviewWidth(parsed.previewWidth ?? DEFAULT_PREVIEW_WIDTH),
+      previewHeight: clampPreviewHeight(parsed.previewHeight ?? DEFAULT_PREVIEW_HEIGHT),
       iconSize: clampIconSize(parsed.iconSize ?? DEFAULT_ICON_SIZE),
       dateColumn: validDateField(parsed.dateColumn),
       preferredTerminal:
@@ -222,6 +235,7 @@ export function persistSettings(s: PersistedSettings): void {
     columnWidths: s.columnWidths,
     previewOpen: s.previewOpen,
     previewWidth: s.previewWidth,
+    previewHeight: s.previewHeight,
     iconSize: s.iconSize,
     dateColumn: s.dateColumn,
     preferredTerminal: s.preferredTerminal,

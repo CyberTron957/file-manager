@@ -118,7 +118,7 @@ export function ContextMenu() {
     extractArchive, newTab, groupBy, setGroupBy,
     agentProfiles, launchAgent, profileInstalled,
     openToolModal,
-    shareFiles, ensureAiAgents,
+    shareFiles, ensureAiAgents, setPreviewOpen,
   } = useAppStore();
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -307,6 +307,16 @@ export function ContextMenu() {
                 Other…
               </div>
             </Submenu>
+          )}
+
+          {singleSelected && (
+            <div className="ctx-item" onClick={action(() => setPreviewOpen(true))}>
+              <span className="ctx-item-icon">
+                <Icon d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 110-10 5 5 0 010 10zm0-8a3 3 0 100 6 3 3 0 000-6z" />
+              </span>
+              Quick Look
+              <span className="ctx-shortcut">Space</span>
+            </div>
           )}
 
           {targetIsDir && !onServer && (
@@ -645,6 +655,14 @@ export function ContextMenu() {
             Keep folders on top
           </div>
 
+          <div
+            className="ctx-item"
+            onClick={action(() => setDensity(density === 'compact' ? 'comfortable' : 'compact'))}
+          >
+            <span className="ctx-item-icon">{density === 'compact' && <Check />}</span>
+            Compact layout
+          </div>
+
           {viewMode === 'details' && (
             <>
               <div className="ctx-separator" />
@@ -657,14 +675,6 @@ export function ContextMenu() {
               ))}
             </>
           )}
-
-          <div
-            className="ctx-item"
-            onClick={action(() => setDensity(density === 'compact' ? 'comfortable' : 'compact'))}
-          >
-            <span className="ctx-item-icon">{density === 'compact' && <Check />}</span>
-            Compact layout
-          </div>
 
           {viewMode === 'details' && (
             <>

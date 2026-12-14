@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for every Files window (main + spawned win-N) and tool windows (tool-*)",
-  "windows": ["main", "win-*", "tool-*"],
+  "description": "Capability for every Files window (main + spawned win-N), their Quick Look windows (ql-*) and tool windows (tool-*)",
+  "windows": ["main", "win-*", "ql-*", "tool-*"],
   "permissions": [
     "core:default",
     "core:window:allow-destroy",
     "core:window:allow-start-dragging",
+    "core:window:allow-set-title",
     "core:window:allow-internal-toggle-maximize",
     "core:window:allow-set-min-size",
     "core:window:allow-set-size",

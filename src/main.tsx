@@ -7,6 +7,7 @@ import './dev/tauriBrowserShim';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { QuickLookWindow } from './QuickLookWindow';
 import { startToolWindow, ToolWindow } from './ToolWindow';
 import { ErrorBoundary } from './components/ErrorBoundary';
 // After App (which pulls in index.css): the glass layer overrides it.
@@ -29,6 +30,8 @@ document.addEventListener('contextmenu', e => {
   e.preventDefault();
 });
 
+/** Set in a Quick Look window: the label of the file window it belongs to. */
+const qlParent = new URLSearchParams(location.search).get('quicklook');
 /** Set in a tool window, which shows one tool dialog at a time. */
 const toolWin = new URLSearchParams(location.search).has('toolwin');
 if (toolWin) startToolWindow();
@@ -36,7 +39,7 @@ if (toolWin) startToolWindow();
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
-      {toolWin ? <ToolWindow /> : <App />}
+      {toolWin ? <ToolWindow /> : qlParent ? <QuickLookWindow parent={qlParent} /> : <App />}
     </ErrorBoundary>
   </React.StrictMode>
 );

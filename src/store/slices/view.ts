@@ -2,7 +2,7 @@ import type { DateField, Density, FolderSort, GroupBy, SortCol, SortDir, ViewMod
 import type { SliceCreator } from '../types';
 import {
   loadSettings, persistSettings,
-  DEFAULT_COLUMN_WIDTHS, clampPreviewWidth, clampIconSize,
+  DEFAULT_COLUMN_WIDTHS, clampPreviewWidth, clampPreviewHeight, clampIconSize,
   folderDefaults, rememberFor,
 } from '../settings';
 
@@ -20,7 +20,6 @@ export interface ViewSlice {
   defaultSortDir: SortDir;
   folderSorts: Record<string, FolderSort>;
   showHidden: boolean;
-
   foldersFirst: boolean;
   /** The current folder's grouping (its own, or the default). */
   groupBy: GroupBy;
@@ -30,6 +29,7 @@ export interface ViewSlice {
   searchQuery: string;
   previewOpen: boolean;
   previewWidth: number;
+  previewHeight: number;
   iconSize: number;
   /** The date column's field while sorting by a non-date column. */
   dateColumn: DateField;
@@ -59,6 +59,8 @@ export interface ViewSlice {
   setPreviewOpen: (open: boolean) => void;
   setPreviewWidth: (width: number) => void;
   commitPreviewWidth: () => void;
+  setPreviewHeight: (height: number) => void;
+  commitPreviewHeight: () => void;
   setIconSize: (size: number) => void;
 }
 
@@ -94,8 +96,11 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
     folderGroups: initial.folderGroups,
     columnWidths: initial.columnWidths,
     searchQuery: '',
-    previewOpen: initial.previewOpen,
+    // Quick Look is a window of its own now: like Finder's, it starts closed
+    // rather than popping up with every window (and the hidden one) at launch.
+    previewOpen: false,
     previewWidth: initial.previewWidth,
+    previewHeight: initial.previewHeight,
     iconSize: initial.iconSize,
     dateColumn: initial.dateColumn,
 
@@ -193,6 +198,11 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set, get) => {
     setPreviewWidth: (width) => set({ previewWidth: clampPreviewWidth(width) }),
 
     commitPreviewWidth: () => persistSettings(get()),
+
+    // Same live-vs-commit split as the width — see `setPreviewWidth`.
+    setPreviewHeight: (height) => set({ previewHeight: clampPreviewHeight(height) }),
+
+    commitPreviewHeight: () => persistSettings(get()),
 
     setIconSize: (size) => {
       set({ iconSize: clampIconSize(size) });

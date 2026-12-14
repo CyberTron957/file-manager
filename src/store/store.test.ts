@@ -23,7 +23,11 @@ vi.mock('@tauri-apps/api/event', () => ({
 import { useAppStore } from './index';
 import { __resetFsSequencing } from './slices/fs';
 import { __resetFolderSizes } from './slices/tools';
-import { SETTINGS_KEY, loadSettings, PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH } from './settings';
+import {
+  SETTINGS_KEY, loadSettings,
+  PREVIEW_W_MIN, PREVIEW_W_MAX, DEFAULT_PREVIEW_WIDTH,
+  PREVIEW_H_MIN, PREVIEW_H_MAX, DEFAULT_PREVIEW_HEIGHT,
+} from './settings';
 
 function entry(over: Partial<FileEntry> = {}): FileEntry {
   return {
@@ -818,6 +822,23 @@ describe('preview panel', () => {
     st().togglePreview();
 
     expect(loadSettings()).toMatchObject({ previewWidth: 512, previewOpen: true });
+  });
+
+  it('clamps, rounds and persists the height like the width', () => {
+    const st = () => useAppStore.getState();
+
+    st().setPreviewHeight(10);
+    expect(st().previewHeight).toBe(PREVIEW_H_MIN);
+    st().setPreviewHeight(99999);
+    expect(st().previewHeight).toBe(PREVIEW_H_MAX);
+    st().setPreviewHeight(540.4);
+    expect(st().previewHeight).toBe(540);
+
+    st().setPreviewHeight(Number.NaN);
+    expect(st().previewHeight).toBe(DEFAULT_PREVIEW_HEIGHT);
+
+    st().commitPreviewHeight();
+    expect(JSON.parse(localStorage.getItem(SETTINGS_KEY)!).previewHeight).toBe(DEFAULT_PREVIEW_HEIGHT);
   });
 
   it('re-clamps a persisted width that is out of bounds', () => {

@@ -340,6 +340,9 @@ pub fn run() {
             appmenu::menu_native_edit,
             // Windows & shared clipboard
             window::open_new_window,
+            window::quicklook_open,
+            window::quicklook_close,
+            window::quicklook_reveal,
             // Tool dialogs in their own windows
             toolwin::tool_window_open,
             toolwin::tool_window_ready,
